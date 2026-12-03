@@ -21,12 +21,22 @@ umask 077
 if [ ! -f hub/.env ]; then
   ADMIN="$(openssl rand -hex 32)"
   CODEX="$(openssl rand -hex 32)"
-  printf 'ZCODE_HUB_ADMIN_TOKEN=%s\nZCODE_HUB_CODEX_TOKEN=%s\n' "${ADMIN}" "${CODEX}" > hub/.env
+  PHONE="$(openssl rand -hex 32)"
+  printf 'ZCODE_HUB_ADMIN_TOKEN=%s\nZCODE_HUB_CODEX_TOKEN=%s\nZCODE_HUB_PHONE_TOKEN=%s\n' "${ADMIN}" "${CODEX}" "${PHONE}" > hub/.env
   printf '%s' "${ADMIN}" > hub/admin.token
   printf '%s' "${CODEX}" > hub/codex-token
-  echo "    已生成管理 token 与 Codex token（hub/admin.token、hub/codex-token，0600）"
+  printf '%s' "${PHONE}" > hub/phone-token
+  echo "    已生成管理/Codex/手机三个 token（hub/*.token，0600）"
 else
-  echo "    沿用已有令牌"
+  # 老部署补手机令牌
+  if ! grep -q ZCODE_HUB_PHONE_TOKEN hub/.env 2>/dev/null; then
+    PHONE="$(openssl rand -hex 32)"
+    printf 'ZCODE_HUB_PHONE_TOKEN=%s\n' "${PHONE}" >> hub/.env
+    printf '%s' "${PHONE}" > hub/phone-token
+    echo "    已补生成手机 token（hub/phone-token，0600）"
+  else
+    echo "    沿用已有令牌"
+  fi
 fi
 sudo install -d -m 700 -o 1000 -g 1000 "${DATA_DIR}"
 

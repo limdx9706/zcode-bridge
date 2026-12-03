@@ -6,6 +6,7 @@ auth.json
 config.json
 hub.json
 codex-token
+phone-token
 chrome-profile/
 
 # 数据与临时产物

@@ -4,20 +4,27 @@
 
 - 阶段 0（本机终端）：已实测通过。
 - 阶段 1（服务器 hub + Codex MCP 工具）：已实测通过。
-- 阶段 2（手机经 hub 接入、多路合流）：未开始。
+- 阶段 2-1（hub 常驻共享桥）：已实测通过。
+- 阶段 2-2（手机端页面）：已实测通过。手机浏览器打开 `https://zcode-bridge.ldx9706.cloud`，填手机令牌即可用（会话列表 / 读对话 / 发消息，含排队与插话）。
 
 ## 架构
 
 ```
-Codex（Mac）──MCP──▶ mcp/server.mjs ──HTTPS+Codex token──▶ 服务器 hub
-                                                         │ 按需充当官方远控终端
-                                                    智谱 relay
-                                                         │
+Codex（Mac）──MCP──▶ mcp/server.mjs ──HTTPS+Codex token──┐
+                                                          │
+手机浏览器 ──HTTPS+手机 token──▶ hub 静态页 + /v1 业务接口 ─┤
+                                                          ▼
+                                              服务器 hub（常驻唯一远控终端，单座共享桥，
+                                              Codex 请求优先于手机请求，按请求 ID 路由）
+                                                          │
+                                                     智谱 relay
+                                                          │
                                               ZCode 桌面端（Mac）
 ```
 
-- hub 在 `https://zcode-bridge.ldx9706.cloud`，替 Codex 持有智谱凭据；Codex 只拿服务器签发的 token。
-- 阶段 1 里 hub 每个请求连一次上游、做完即断，不长期占用终端名额。
+- hub 在 `https://zcode-bridge.ldx9706.cloud`，替 Codex 和手机持有智谱凭据；下游只拿服务器签发的 token。
+- hub 常驻一座共享桥连接桌面端：桌面端一个窗口同一时刻只承认一座桥，所以 Codex 与手机共用这一座，并发请求按 ID 路由、互不干扰，也不会顶掉官方手机远控网页之外的连接。
+- 手机端页面（`web/`）复用官方 `@zcode/ui` 设计系统与 ai-elements 消息组件（原生观感），数据层是 hub 的同源 HTTP 业务接口，不碰官方 relay 协议。
 
 ## 目录
 
@@ -25,7 +32,8 @@ Codex（Mac）──MCP──▶ mcp/server.mjs ──HTTPS+Codex token──▶
 | --- | --- |
 | `bin/zcode-remote.mjs` | 命令行：登录、配对、推送、直接读写会话 |
 | `mcp/server.mjs` | 给 Codex 用的 MCP 工具（stdio，无依赖） |
-| `hub/` | 服务器 hub（`server.mjs`、`Dockerfile`、`compose.yml`） |
+| `hub/` | 服务器 hub（`server.mjs`、`upstream.mjs`、`Dockerfile`、`compose.yml`、`web-dist/`） |
+| `web/` | 手机端页面源码（React + @zcode/ui；`build-web.sh` 在 ZCode monorepo 里构建，产物回 `hub/web-dist/`） |
 | `deploy/deploy.sh` | 在服务器上执行的部署脚本 |
 | `lib/` | 本机用的库：凭据存取、登录、CDP、终端编排、本地库查询 |
 | `vendor/codex-mobile-bridge/` | 协议模块与许可证 |
@@ -72,14 +80,15 @@ node bin/zcode-remote.mjs login --link "<新链接>" --push
 
 - 项目目录 `/opt/zcode-bridge/`，compose 项目名 `zcode-bridge`，容器 `zcode-bridge-hub`，监听 `127.0.0.1:18790`，公网入口走宿主机 Nginx。
 - 数据：`/opt/zcode-bridge/data/credentials.json`（0600，智谱 JWT 与远控链接）。
-- 令牌：`/opt/zcode-bridge/hub/admin.token`（Mac 推送凭据用）、`hub/codex-token`，都在 `.env` 里。
+- 令牌：`/opt/zcode-bridge/hub/admin.token`（Mac 推送凭据用）、`hub/codex-token`、`hub/phone-token`（手机页面用），都在 `.env` 里。
+- 手机页面：`hub/web-dist/` 随仓库走、打进镜像；在 Mac 上改完 `web/` 源码后跑 `bash web/build-web.sh` 重新构建再部署。
 - 证书：Let's Encrypt，`zcode-bridge.ldx9706.cloud`，续期钩子 `/etc/letsencrypt/renewal-hooks/deploy/zcode-bridge-nginx-reload`。
 
 更新或重新部署：
 
 ```sh
 rsync -az --delete --exclude 'hub/.env' --exclude 'hub/*.token' --exclude 'data/' \
-  lib vendor hub deploy bin mcp .dockerignore README.md tencent:/opt/zcode-bridge/
+  lib vendor hub deploy bin mcp web .dockerignore README.md tencent:/opt/zcode-bridge/
 ssh tencent 'cd /opt/zcode-bridge && bash deploy/deploy.sh && sudo /usr/local/bin/release-cleanup.sh'
 ```
 
@@ -110,8 +119,8 @@ ssh tencent 'cd /opt/zcode-bridge && docker compose -f hub/compose.yml restart'
 
 - **闲置会话要先唤醒。** 4.1.x 起会话有显式生命周期，读写前必须调 `ensureSessionReady`，否则报 `-32004 Session runtime is not ready`。工具已内置。
 - **凭据没有过期时间字段。** 只能在智谱返回 401 时发现失效。
-- **终端互踢。** hub 每次连接都会把手机远控网页踢一次，手机 2–5 秒后自动重连；60 秒内第二次被踢才需要手动恢复。阶段 2 的多路合流会消除这一点。
-- **搜会话目前只按标题。** 关键词全文检索依赖 cass（ZCode 支持尚未发布，需从主分支编译）。
+- **终端互踢（已解）。** 阶段 2 起 hub 常驻一座共享桥，Codex 与手机页面都经它中转、不再各占终端名额；官方手机远控网页若同时打开仍会同角色互踢（它重连会顶掉 hub，hub 90 秒内自动重连恢复）。
+- **搜会话目前只按标题。** 关键词全文检索用 cass 主分支（已含 ZCode 连接器，本机已装；发布版 0.11.0 还没有）。
 - **跟版本绑定。** 协议对着 ZCode 4.1.2 / CLI 0.18.3 验证，升级后可能需要同步更新 `vendor/`。
 
 ## 许可证

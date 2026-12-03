@@ -1,0 +1,87 @@
+// hub 的 HTTP 业务接口客户端。token 由用户在页面里填入（存 localStorage），
+// 页面本身静态分发、不含任何凭据；API 一律同源。
+const TOKEN_KEY = "zcode-bridge-token";
+
+export const getToken = (): string => localStorage.getItem(TOKEN_KEY) ?? "";
+export const setToken = (token: string) => localStorage.setItem(TOKEN_KEY, token.trim());
+export const clearToken = () => localStorage.removeItem(TOKEN_KEY);
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly hint?: string;
+  constructor(status: number, code: string, hint?: string) {
+    super(code);
+    this.status = status;
+    this.code = code;
+    this.hint = hint;
+  }
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      cache: "no-store",
+      headers: {
+        authorization: `Bearer ${getToken()}`,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } catch {
+    throw new ApiError(0, "network-error", "网络不通，检查手机网络或 hub 服务");
+  }
+  const data = (await response.json().catch(() => null)) as
+    | ({ ok?: boolean; error?: string; hint?: string } & Record<string, unknown>)
+    | null;
+  if (response.status === 401) {
+    clearToken();
+    throw new ApiError(401, "unauthorized", "令牌无效或已吊销，请重新填入");
+  }
+  if (!response.ok || data?.ok === false) {
+    throw new ApiError(response.status, String(data?.error ?? `http-${response.status}`), data?.hint);
+  }
+  return data as T;
+}
+
+export type SessionSummary = {
+  sessionId: string;
+  title: string;
+  workspacePath: string;
+  archived: boolean;
+  updatedAt: number | null;
+};
+
+export type HubStatus = {
+  ok: true;
+  hub: { version: string };
+  credentials: { present: boolean; linkSaved: boolean };
+  upstream: { connected: boolean; desktopAppVersion: string | null; error: string | null };
+};
+
+// 与 hub 的 full 历史一致：{ info: {messageId, role, time}, parts: [...] }
+export type FullMessage = {
+  info?: { messageId?: string; id?: string; role?: string; time?: { created?: number; completed?: number } };
+  parts?: Array<Record<string, unknown>>;
+};
+
+export type HistoryResult = {
+  ok: true;
+  session: { sessionId: string; workspace: string; title: string | null; status: string | null };
+  totalMessages: number;
+  messages: FullMessage[];
+};
+
+export const api = {
+  status: () => call<HubStatus>("/v1/status"),
+  sessions: (q?: string) =>
+    call<{ ok: true; total: number; sessions: SessionSummary[] }>(
+      `/v1/sessions?limit=100${q ? `&q=${encodeURIComponent(q)}` : ""}`,
+    ),
+  history: (sessionId: string, limit = 80) =>
+    call<HistoryResult>(`/v1/sessions/${sessionId}/history`, { limit, full: true }),
+  send: (sessionId: string, text: string, mode: "send" | "queue" | "guide") =>
+    call<{ ok: true; ack?: unknown }>(`/v1/sessions/${sessionId}/send`, { text, mode }),
+};
