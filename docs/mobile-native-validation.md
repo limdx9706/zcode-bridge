@@ -8,6 +8,15 @@
   （源码 `tools/screenshot-reader.swift`，macOS Vision VNRecognizeTextRequest，输出文本行+几何框+像素采样）。
   该限制与替代方法已记录；若后续获得视觉通道，视觉判断类用例需用真视觉复核。
 
+## 实施事实（源码级，DEV-03+ 的设计依据）
+
+- **上游传输栈**（vendor protocol.mjs）：HTTP `/api/v1/remote/device` 校验设备 → `/api/v1/remote/token`(role=terminal) → WSS `/api/v1/remote/ws2`（JSON 帧 auth_init/auth_ack/pair_status/data）→ `workspace-bridge-open`（bridgeSessionId+workspaceKey）→ `createAcknowledgedWebRemoteControlRelayProtocol`（vendored 官方 ACK relay）→ `ChannelClient` + `ProxyChannel.toService` 得到 8 个服务代理：zcodeAgentService/projectService/zcodeTaskService/modelSelectionService/oauthService/credentialService/providerSettingsService/usageStatsService。
+- **桥只绑本地工作区**：protocol.mjs:106 `workspaces.find(kind==='local' && !workspaceIdentity)` —— 上游桥只挑桌面当前 local 工作区（动态！实测为 draft-e4c49125），`acquireWorkspace` 拒绝 workspaceIdentity/remoteSessionId 的根因在此。远程 scope 接入是 DEV-03/05 的真实工作。
+- **下游网关设计**（S3/DEV-11）：官方浏览器端是 `ChannelClient`(SocketProtocol over binary WS)；`connectViaProtocol` 接受任意 IMessagePassingProtocol（websocket.ts:102）。hub 侧复用 vendored `@zcode/rpc` 的 ChannelServer + `ProxyChannel.toChannel(上游服务代理)`，浏览器↔hub 与 hub↔桌面各是独立终结的协议实例（不做原始字节混流）。
+- **手机壳契约**（WebRemoteControlMobileShell.tsx）：home/chat 双页 + history.state `zcodeMobilePage` 状态机（刷新恢复依据）；props：renderTaskHome/renderChatHeader/chatContent/sidePaneContent/switcher(WebRemoteControlWorkspaceSwitcherApi)；switcher 含 deviceNavigation{chooseOtherDevice}/listWorkspaces/switchWorkspace/markTaskRead/updateMobileTaskView/reconnectWorkspace/startDraft/openProjectDraft。
+- **Root 注入边界**（ui/src/root/types.ts RootProps）：services(IServiceAccessor)/platform/composerClientNamespace(`mobile:${deviceMid}`)/allowRemoteWorkspace/supportsSettings=false(web)/preferDirectoryBrowser/initialTaskDraft/webRemoteControlTerminalTransportState/kicked 状态机 idle..kicked。
+- **官方功能事实**（截图+a11y）：任务菜单=置顶/重命名/标记未读/重启/复制路径/任务路径/日志路径/会话ID；消息=复制/赞/踩/已工作徽章；模型切换是消息流内事件行（显示名如 `ake_code/ake_code`）；设备页含在线/离线分组与账号切换；首页含命令面板/搜索/筛选视图/项目树。
+
 ## PRE 前置检查
 
 | ID | 状态 | 结果摘要 | 证据 |
@@ -29,8 +38,8 @@
 
 | ID | 状态 | 摘要 | 提交/证据 |
 | --- | --- | --- | --- |
-| DEV-01 | TODO | 来源与构建固定 | - |
-| DEV-02 | TODO | 官方功能盘点 | - |
+| DEV-01 | PASS | build-web.sh 加来源校验（HEAD≠固定提交即拒绝）；构建落盘 build-info.json（buildId=bridgeSha短+uiCommit短，含协议 revision）；许可证链已核（根 AGPL+vendor 分层+NOTICE） | 提交 S0 阶段；hub/web-dist/build-info.json |
+| DEV-02 | RUNNING | 官方同状态截图已采集 9 张（登录门/首页/聊天空闲/任务菜单/设备页/返回态，390×844 isMobile，OCR+a11y 结构双证据）；源码功能盘点子代理进行中 | .local/<run>/official-reference/ |
 | DEV-03 | TODO | 最小兼容切片（含 QA 会话 + 2.3 交互触发） | - |
 | DEV-04 | TODO | 目标注册表 | - |
 | DEV-05 | TODO | 工作区作用域 | - |
