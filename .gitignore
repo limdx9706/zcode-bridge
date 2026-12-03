@@ -1,0 +1,18 @@
+# 凭据与令牌（任何情况下都不入库）
+.env
+*.token
+credentials.json
+auth.json
+config.json
+hub.json
+codex-token
+chrome-profile/
+
+# 数据与临时产物
+data/
+*.log
+*.pid
+.DS_Store
+node_modules/
+tmp/
+.tmp/

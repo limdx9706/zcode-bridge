@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# 在服务器上执行：bash deploy/deploy.sh
+# 独立 compose 项目（zcode-bridge），数据在 /opt/zcode-bridge/data，只发布到宿主机回环，公网入口走宿主机 Nginx。
+# 证书：certbot webroot，沿用本机现有的共享 ACME 目录；首次先起 80 端口站点完成验证，再补 443。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DOMAIN="${ZCODE_BRIDGE_DOMAIN:-zcode-bridge.ldx9706.cloud}"
+NAME="zcode-bridge"
+PORT="18790"
+DATA_DIR="/opt/${NAME}/data"
+ACME_WEBROOT="/var/www/leeds-timetable"
+LIVE_DIR="/etc/letsencrypt/live/${DOMAIN}"
+NGINX_SITE="/etc/nginx/sites-available/${DOMAIN}"
+
+cd "${ROOT}"
+[ -f hub/compose.yml ] || { echo "找不到 hub/compose.yml，请在项目目录内执行" >&2; exit 1; }
+
+echo "==> 1/6 令牌与数据目录"
+umask 077
+if [ ! -f hub/.env ]; then
+  ADMIN="$(openssl rand -hex 32)"
+  CODEX="$(openssl rand -hex 32)"
+  printf 'ZCODE_HUB_ADMIN_TOKEN=%s\nZCODE_HUB_CODEX_TOKEN=%s\n' "${ADMIN}" "${CODEX}" > hub/.env
+  printf '%s' "${ADMIN}" > hub/admin.token
+  printf '%s' "${CODEX}" > hub/codex-token
+  echo "    已生成管理 token 与 Codex token（hub/admin.token、hub/codex-token，0600）"
+else
+  echo "    沿用已有令牌"
+fi
+sudo install -d -m 700 -o 1000 -g 1000 "${DATA_DIR}"
+
+echo "==> 2/6 构建并启动容器"
+# 本机磁盘余量小：构建前先清构建缓存（见 AGENTS.md「发布防膨胀机制」）
+docker builder prune -af >/dev/null 2>&1 || true
+docker compose -f hub/compose.yml up -d --build --remove-orphans
+for _ in $(seq 1 30); do
+  if curl -fsS -m 2 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+curl -fsS -m 2 "http://127.0.0.1:${PORT}/healthz" >/dev/null || { docker logs --tail 30 zcode-bridge-hub >&2; exit 1; }
+echo "    hub 已在 127.0.0.1:${PORT} 就绪"
+
+write_nginx() {
+  # $1 = full | http-only
+  sudo tee "${NGINX_SITE}" >/dev/null <<EOF
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    location ^~ /.well-known/acme-challenge/ { root ${ACME_WEBROOT}; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+EOF
+  if [ "$1" = "full" ]; then
+    sudo tee -a "${NGINX_SITE}" >/dev/null <<EOF
+server {
+    listen 443 ssl;
+    server_name ${DOMAIN};
+    ssl_certificate ${LIVE_DIR}/fullchain.pem;
+    ssl_certificate_key ${LIVE_DIR}/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    client_max_body_size 256k;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    location / {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 420s;
+    }
+}
+EOF
+  fi
+  sudo ln -sfn "${NGINX_SITE}" "/etc/nginx/sites-enabled/${DOMAIN}"
+  sudo nginx -t >/dev/null && sudo systemctl reload nginx
+}
+
+echo "==> 3/6 Nginx 站点"
+if sudo test -f "${LIVE_DIR}/fullchain.pem"; then write_nginx full; else write_nginx http-only; fi
+
+echo "==> 4/6 证书"
+if ! sudo test -f "${LIVE_DIR}/fullchain.pem"; then
+  sudo certbot certonly --webroot -w "${ACME_WEBROOT}" -d "${DOMAIN}" --non-interactive --agree-tos --keep-until-expiring
+  write_nginx full
+fi
+echo "    ${DOMAIN} 证书就绪"
+
+echo "==> 5/6 续期钩子"
+sudo tee /etc/letsencrypt/renewal-hooks/deploy/${NAME}-nginx-reload >/dev/null <<'EOF'
+#!/bin/sh
+systemctl reload nginx
+EOF
+sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/${NAME}-nginx-reload
+
+echo "==> 6/6 验证"
+sleep 1
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 10 "https://${DOMAIN}/healthz")"
+[ "${CODE}" = "200" ] || { echo "https://${DOMAIN}/healthz 返回 ${CODE}" >&2; exit 1; }
+echo "完成：https://${DOMAIN}  （管理 token：hub/admin.token，Codex token：hub/codex-token）"

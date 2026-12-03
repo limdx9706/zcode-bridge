@@ -1,0 +1,37 @@
+name: zcode-bridge
+
+services:
+  hub:
+    build:
+      context: ..
+      dockerfile: hub/Dockerfile
+    image: zcode-bridge-hub:local
+    container_name: zcode-bridge-hub
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ZCODE_HUB_DATA: /data
+      ZCODE_HUB_PORT: "18790"
+    ports:
+      # 只发布到宿主机回环，公网入口统一走 Nginx
+      - "127.0.0.1:18790:18790"
+    volumes:
+      - /opt/zcode-bridge/data:/data
+    networks:
+      - zcode-bridge
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+
+networks:
+  zcode-bridge:
+    driver: bridge

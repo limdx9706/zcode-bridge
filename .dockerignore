@@ -1,0 +1,8 @@
+# 镜像里只放进 lib / vendor / hub；其余一律不进构建上下文。
+*
+!lib/
+!vendor/
+!hub/
+hub/.env
+hub/*.token
+**/*.md
