@@ -37,6 +37,7 @@ test('校验非法工具参数和传输值，网络调用之前拒绝', async ()
   for (const [name, args] of [
     ['zcode_read_session', {}], ['zcode_send_message', { session_id: sid, text: 'x', mode: 'typo' }],
     ['zcode_read_session', { session_id: [sid] }],
+    ['zcode_create_session', null],
     ['zcode_send_message', { session_id: sid, text: 'x', wait_seconds: 301 }],
     ['zcode_list_sessions', { limit: 0 }], ['zcode_list_sessions', { limit: 1.2 }],
     ['zcode_read_session', { session_id: sid, full: 'true' }], ['zcode_status', { ignored: true }], ['unknown', {}],
@@ -147,6 +148,7 @@ test('共用发送：投递一次，拒绝也detach；等待带上旧消息边�
   const { environment, service, events, reject } = desktop();
   const sent = await service.send(environment, { session_id: sid, text: 'new', mode: 'queue', wait_seconds: 1 });
   assert.equal(sent.ok, true); assert.equal(sent.reply.target.afterMessageId, 'old');
+  assert.equal(sent.reply.target.inputId.length, 36);
   assert.equal(events.filter(event => event.action === 'send').length, 1);
   assert.equal(events.at(-1).action, 'detach');
   reject(); const failed = await service.send(environment, { session_id: sid, text: 'reject' });
@@ -200,4 +202,16 @@ test('模型发现与原生创建使用准确模型ID；创建不确认时保留
   });
   const bad = await bridge.call('zcode_create_session', { workspace: '/actual', model: 'missing/model', text: 'test' });
   assert.equal(bad.error, 'model-not-found'); assert.ok(bad.expectedSessionId.startsWith('sess_'));
+});
+
+test('排队等待只结算原生命令对应的回复，前一回合的新完成消息也不能冒充', async () => {
+  const firstUser = message('user-a', 'user', 'first');
+  const firstReply = message('reply-a'); firstReply.info.parentMessageId = 'user-a';
+  const ownUser = message('user-b', 'user', 'queued');
+  ownUser.info.metadata = { inputIntent: { sourceCommandId: 'input-b' } };
+  const ownReply = message('reply-b', 'assistant', 'own reply'); ownReply.info.parentMessageId = 'user-b';
+  let reads = 0;
+  const reply = await waitForReply({}, { workspace: '/actual', sessionId: sid, afterMessageId: 'user-a', inputId: 'input-b' }, 0.2,
+    { pollMs: 2, readHistory: async () => ({ messages: ++reads <= 2 ? [firstUser, firstReply] : [firstUser, firstReply, ownUser, ownReply] }) });
+  assert.equal(reply.status, 'replied'); assert.equal(reply.id, 'reply-b'); assert.equal(reply.text, 'own reply');
 });
