@@ -122,6 +122,10 @@ async function handle(message) {
   }
   if (message.method === 'ping') return {};
   if (message.method === 'tools/list') return { tools: TOOLS };
+  // Codex Desktop 状态页会调这几个辅助方法；不答或答错形会被标成异常（WARN: Unexpected response type）。
+  if (message.method === 'resources/list') return { resources: [] };
+  if (message.method === 'resources/templates/list') return { resourceTemplates: [] };
+  if (message.method === 'prompts/list') return { prompts: [] };
   if (message.method === 'tools/call') {
     const { name, arguments: args = {} } = message.params || {};
     try {
