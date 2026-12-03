@@ -17,3 +17,5 @@ data/
 node_modules/
 tmp/
 .tmp/
+.local/
+dist/

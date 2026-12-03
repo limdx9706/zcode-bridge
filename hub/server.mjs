@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// 服务器 hub（阶段 1）：替 Codex 持有智谱凭据，并按需充当官方远控终端。只用 Node 内置模块。
-// 阶段 1 里每个请求连一次上游、做完即断，不长期占用终端名额（否则会把手机远控一直踢掉线）。
+// 常驻共享桥 hub：Codex 与手机复用同一远控连接；业务与 direct 模式共用。
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { timingSafeEqual, randomUUID } from 'node:crypto';
-import { summarizeMessage, waitForReply } from '../lib/terminal.mjs';
-import { Upstream, callNative, resolveWorkspace, wakeSession } from './upstream.mjs';
+import { timingSafeEqual } from 'node:crypto';
+import { createSessionService } from '../lib/session-service.mjs';
+import { Upstream } from './upstream.mjs';
+import { validateTool } from '../lib/bridge.mjs';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -97,71 +97,23 @@ const handlePutCredentials = body => {
   return [200, { ok: true, credentials: credsSummary() }];
 };
 
-const handleListSessions = (query, role) => {
-  const workspace = query.get('workspace') || '';
-  const keyword = (query.get('q') || '').toLowerCase();
-  const limit = Math.min(200, Math.max(1, Number(query.get('limit')) || 50));
-  return callFor(role)(async environment => {
-    const tree = await environment.services.projectService.readTree({});
-    const tasks = tree.tasks
-      .filter(row => !row.deleted && (!row.hostId || row.hostId === 'local')
-        && (!workspace || row.workspacePath === workspace)
-        && (!keyword || String(row.title || '').toLowerCase().includes(keyword)))
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    return [200, {
-      ok: true,
-      total: tasks.length,
-      sessions: tasks.slice(0, limit).map(row => ({
-        sessionId: row.taskId,
-        title: row.title || '',
-        workspacePath: row.workspacePath,
-        archived: Boolean(row.archived),
-        updatedAt: row.updatedAt || null,
-      })),
-    }];
-  });
-};
+const service = createSessionService();
+const handleListSessions = (query, role) => callFor(role)(async environment => [200, await service.list(environment, {
+  workspace: query.get('workspace') || '', q: query.get('q') || '',
+  limit: Math.min(200, Math.max(1, Number(query.get('limit')) || 50)),
+})]);
 
-const handleHistory = (sessionId, body, role) => {
-  const limit = Math.min(200, Math.max(1, Number(body?.limit) || 20));
-  const full = body?.full === true;
-  return callFor(role)(async environment => {
-    const workspace = await resolveWorkspace(environment, sessionId);
-    await wakeSession(environment, { workspace, sessionId });
-    const value = await callNative(environment, 'history', { workspace, sessionId }, 30_000);
-    const messages = Array.isArray(value.messages) ? value.messages : [];
-    const picked = messages.slice(-limit);
-    return [200, {
-      ok: true,
-      session: { sessionId, workspace, title: value.session?.title ?? null, status: value.session?.status ?? null },
-      totalMessages: messages.length,
-      messages: full ? picked : picked.map(summarizeMessage),
-    }];
-  });
-};
+const handleHistory = (sessionId, body, role) => callFor(role)(async environment => [200, await service.history(environment, {
+  session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
+})]);
 
 const handleSend = (sessionId, body, role) => {
   const text = String(body?.text ?? '');
-  const mode = ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send';
-  const waitSeconds = Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0));
   if (!text.trim() || text.length > 100000) return Promise.resolve([400, { ok: false, error: 'invalid-text' }]);
-  return callFor(role)(async environment => {
-    const workspace = await resolveWorkspace(environment, sessionId);
-    await wakeSession(environment, { workspace, sessionId });
-    const ack = await sendTextOnBridge(environment, { workspace, sessionId, text, mode });
-    const reply = waitSeconds > 0 ? await waitForReply(environment, { workspace, sessionId }, waitSeconds) : null;
-    return [200, { ok: true, session: { sessionId, workspace }, mode, ack, reply }];
-  });
-};
-
-// 在共享桥上发消息：attach → sendText → detach。
-const sendTextOnBridge = async (environment, { workspace, sessionId, text, mode }) => {
-  await callNative(environment, 'attach', { workspace, sessionId }, 60_000);
-  try {
-    return await callNative(environment, 'send', { workspace, sessionId, body: { id: randomUUID(), text, mode } });
-  } finally {
-    await callNative(environment, 'detach', { workspace, sessionId }, 5000).catch(() => {});
-  }
+  return callFor(role)(async environment => [200, await service.send(environment, {
+    session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
+    wait_seconds: Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0)),
+  })]);
 };
 
 // ---------- HTTP ----------
@@ -208,7 +160,7 @@ const httpError = error => {
   }
   if (HINTS[code]) return [409, { ok: false, error: code, hint: HINTS[code] }];
   if (/找不到唯一的本机会话/.test(String(error?.message || ''))) return [404, { ok: false, error: 'session-not-found' }];
-  if (['invalid-json', 'body-too-large'].includes(code)) return [400, { ok: false, error: code }];
+  if (['invalid-json', 'body-too-large', 'invalid-arguments', 'model-not-found', 'invalid-effort'].includes(code)) return [400, { ok: false, error: code, message: error.message }];
   return [502, { ok: false, error: code, message: String(error?.message || error).slice(0, 300) }];
 };
 
@@ -262,6 +214,12 @@ const server = http.createServer(async (req, res) => {
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
     if (route === 'GET /v1/status') return send(res, ...handleStatus());
     if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role)));
+    if (route === 'GET /v1/models') return send(res, 200, await callFor(role)(environment => service.models(environment)));
+    if (route === 'POST /v1/sessions') {
+      validateTool('zcode_create_session', body);
+      if (!body.request_id) return send(res, 400, { ok: false, error: 'request-id-required' });
+      return send(res, 200, await callFor(role)(environment => service.create(environment, body)));
+    }
 
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send)$/);
     if (match && SESSION_ID.test(match[1])) {

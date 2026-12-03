@@ -1,227 +1,151 @@
 #!/usr/bin/env node
-// ZCode 远控终端（命令行）。让本机或 Codex 以“官方远控终端”的身份读 ZCode 会话、往已有对话发消息。
-// 凭据只从 ~/.ydt/zcode-remote/auth.json 读，绝不打印。
+// 通用 CLI 与旧 zcode-remote 别名。业务和 MCP 共用传输；登录/配对保留原凭据目录。
 import fs from 'node:fs';
-import { loadAuth, loadLink, localLink, authSummary, loadHub, saveHub, saveCodexToken } from '../lib/auth.mjs';
+import { fileURLToPath } from 'node:url';
+import { loadAuth, loadLink, localLink, loadHub, saveHub, saveCodexToken, home } from '../lib/auth.mjs';
 import { login } from '../lib/login.mjs';
-import { lookupSession, latestSessionId } from '../lib/local.mjs';
-import { withRelay, describeRelay, wake, history, listTasks, sendText, summarizeMessage, waitForReply } from '../lib/terminal.mjs';
+import { createBridge, errorResult } from '../lib/bridge.mjs';
+import { startMcpServer } from '../mcp/server.mjs';
 
-const USAGE = `用法：
-  zcode-remote login [--link <官方远控链接>] [--timeout <分钟>] [--push]
-  zcode-remote status
-  zcode-remote list [--workspace <路径>]
-  zcode-remote history --session <sess_id> [--workspace <路径>] [--limit <条数>] [--full]
-  zcode-remote send --session <sess_id> --text <内容|-> [--mode send|queue|guide] [--workspace <路径>] [--wait <秒>]
-  zcode-remote pair --hub <https://hub地址>      （管理 token 从标准输入读）
-  zcode-remote push                              （把本机凭据与远控链接推给 hub）
-  zcode-remote phone-link                        （打印手机端私密登录链接，发去手机点开即用）`;
-
-const HINTS = {
-  'auth-required': '登录已失效，请先执行 zcode-remote login',
-  'device-offline': 'ZCode 桌面端的 Web 远程控制不在线，请在桌面端打开远控对话框',
-  'device-not-owned': '远控链接与当前登录账号不匹配，请重新复制桌面端的远控链接后 login',
-  'terminal-replaced': '终端被另一个连接顶替（例如手机远控网页），请重试',
-  'connection-timeout': '等待桌面端响应超时',
-  'link-not-this-machine': '远控链接不是这台电脑的，请从本机 ZCode 桌面端重新复制',
+const VERSION = '0.3.0';
+const HELP = {
+  models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
+  create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
+  login: 'login --link <桌面官方远控链接> [--timeout 分钟] [--chrome 浏览器路径] [--port 端口] [--push]\n首次登录必给 --link；后续复用已保存链接。--push 同步到已配对 hub。',
+  status: 'status [--transport auto|direct|hub] [--json]\n检查所选传输与连接；尚未登录时显示配置状态。',
+  list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--transport auto|direct|hub]',
+  history: 'history --session <sess_ID> [--limit 1..200] [--full] [--transport auto|direct|hub]\n按完整会话 ID 找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段。',
+  send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
+  mcp: 'mcp [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。',
+  'mcp-config': 'mcp-config [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
+  pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
+  push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
+  'phone-link': 'phone-link\n输出手机端私密登录链接。',
 };
+const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n兼容入口：zcode-remote；原凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
 
 function parseArgs(argv) {
-  const flags = { boolean: new Set(['--full', '--help', '-h', '--json', '--push']), value: new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub']) };
+  const boolean = new Set(['--full', '--help', '-h', '--json', '--push', '--version']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (flags.value.has(token)) {
-      if (i + 1 >= argv.length) throw new Error(`缺少参数值：${token}`);
-      out[token.slice(2)] = argv[i + 1];
-      i += 1;
-    } else if (flags.boolean.has(token)) {
-      out[token.replace(/^--?/, '')] = true;
-    } else if (token.startsWith('-') && token !== '-') {
-      throw new Error(`未知选项：${token}`);
-    } else {
-      out._.push(token);
-    }
+    if (value.has(token)) {
+      const next = argv[++i];
+      if (next === undefined || token !== '--text' && next.startsWith('--')) throw Object.assign(new Error(`缺少参数值：${token}`), { code: 'invalid-arguments' });
+      out[token.slice(2)] = next;
+    } else if (boolean.has(token)) out[token === '-h' ? 'help' : token.slice(2)] = true;
+    else if (token.startsWith('-') && token !== '-') throw Object.assign(new Error(`未知选项：${token}`), { code: 'invalid-arguments' });
+    else out._.push(token);
   }
   return out;
 }
-
 const emit = value => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-const fail = (code, message) => {
-  process.stderr.write(`${JSON.stringify({ ok: false, error: code, message, hint: HINTS[code] ?? null }, null, 2)}\n`);
-  process.exitCode = 1;
+const reject = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const positive = (value, fallback, label) => {
+  if (value === undefined) return fallback;
+  const result = Number(value);
+  if (!Number.isInteger(result) || result <= 0) reject('invalid-arguments', `${label} 必须为正整数`);
+  return result;
 };
 
-/** 没给 --workspace 时，从本地会话库按 ID 查它属于哪个工作区。 */
-function resolveWorkspace(args, sessionId) {
-  if (args.workspace) return args.workspace;
-  const found = lookupSession(sessionId);
-  if (!found) throw Object.assign(new Error('session-not-found'), { code: 'session-not-found' });
-  return found.directory;
-}
-
-const relayError = error => ({ code: error?.code || error?.reason || error?.message || 'unknown', message: error?.message || String(error) });
-
-// ---------- 服务器 hub ----------
-async function hubRequest(url, token, pathname, { method = 'GET', body, timeoutMs = 30_000 } = {}) {
-  const response = await fetch(url + pathname, {
-    method,
+async function hubRequest(url, token, pathname, { method = 'GET', body } = {}) {
+  let parsed;
+  try { parsed = new URL(url); } catch { reject('invalid-hub-url', 'hub 地址无效'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) reject('invalid-hub-url', 'hub 地址须为不含账号/查询参数/片段的 HTTP(S) 地址');
+  const response = await fetch(String(url).replace(/\/+$/, '') + pathname, { method, redirect: 'error',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw Object.assign(new Error(data.hint || data.message || data.error || `hub-http-${response.status}`), { code: data.error || 'hub-request-failed' });
-  }
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30_000) });
+  const data = await response.json();
+  if (!response.ok || data.ok === false) reject(data.error || 'hub-request-failed', data.hint || data.message || `hub HTTP ${response.status}`);
   return data;
 }
-
-/** 把本机的登录凭据和远控链接推给 hub。 */
 async function pushToHub() {
-  const hub = loadHub();
-  const auth = loadAuth();
-  const link = loadLink();
-  if (!hub?.url || !hub?.adminToken) throw Object.assign(new Error('尚未配对 hub，请先执行 zcode-remote pair --hub <地址>'), { code: 'hub-not-paired' });
-  if (!auth || !link) throw Object.assign(new Error('本机尚未登录或没有远控链接'), { code: 'auth-required' });
-  return hubRequest(hub.url, hub.adminToken, '/v1/admin/credentials', {
-    method: 'PUT',
-    body: { jwt: auth.jwt, provider: auth.provider, name: auth.name, link },
-  });
-}
-
-/** 与 hub 配对：管理 token 从标准输入进入（不放在参数里），验证后保存，并取回 Codex token。 */
-async function pair(args) {
-  if (!args.hub) throw Object.assign(new Error('请用 --hub 指定 hub 地址'), { code: 'hub-required' });
-  const adminToken = fs.readFileSync(0, 'utf8').trim();
-  if (adminToken.length < 32 || /\s/.test(adminToken)) throw Object.assign(new Error('标准输入里的管理 token 无效'), { code: 'invalid-admin-token' });
-  const url = String(args.hub).replace(/\/$/, '');
-  await hubRequest(url, adminToken, '/v1/admin/status');
-  const { token } = await hubRequest(url, adminToken, '/v1/admin/codex-token');
-  if (!token) throw Object.assign(new Error('hub 没有返回 Codex token'), { code: 'no-codex-token' });
-  saveHub({ url, adminToken });
-  saveCodexToken(token);
-  return { url, codexTokenSaved: true };
+  const hub = loadHub(); const auth = loadAuth(); const link = loadLink();
+  if (!hub?.url || !hub.adminToken) reject('hub-not-paired', '先执行 zcode-bridge pair --hub <地址>');
+  if (!auth || !link) reject('auth-required', '本机尚未登录或没有保存远控链接');
+  return hubRequest(hub.url, hub.adminToken, '/v1/admin/credentials', { method: 'PUT', body: { jwt: auth.jwt, provider: auth.provider, name: auth.name, link } });
 }
 
 async function main() {
-  const [command, ...rest] = process.argv.slice(2);
-  if (!command || command === '--help' || command === '-h' || command === 'help') {
-    process.stdout.write(`${USAGE}\n`);
-    return;
+  const argv = process.argv.slice(2);
+  if (!argv.length) { process.stdout.write(`${USAGE}\n`); return; }
+  const args = parseArgs(argv);
+  let command = args._[0];
+  if (args.version) { process.stdout.write(`${VERSION}\n`); return; }
+  if (command === 'help') { command = args._[1]; args.help = true; }
+  if (args.help) {
+    if (command && !Object.hasOwn(HELP, command)) reject('unknown-command', `未知命令：${command}`);
+    process.stdout.write(`${command ? `用法：zcode-bridge ${HELP[command]}` : USAGE}\n`); return;
   }
-  const args = parseArgs(rest);
+  if (!Object.hasOwn(HELP, command)) reject('unknown-command', `未知命令：${command || ''}；使用 --help 查看用法`);
+  if (args._.length !== 1) reject('invalid-arguments', '多余的位置参数；使用 <命令> --help 查看用法');
+  const allowed = {
+    models: [], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
+    login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
+    history: ['session', 'limit', 'full', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'],
+    mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
+  };
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create'].includes(command);
+  for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && key === 'transport')) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
     const link = args.link || loadLink();
-    if (!link) throw Object.assign(new Error('请用 --link 提供本机 ZCode 桌面端的官方远控链接'), { code: 'link-required' });
-    const result = await login({
-      link: localLink(link).url,
-      timeoutMs: (Number(args.timeout) || 15) * 60_000,
-      port: Number(args.port) || 9337,
-      chrome: args.chrome || undefined,
-      onTick: ({ url }) => process.stderr.write(`登录进行中，当前页面：${url}\n`),
-    });
-    emit({ ok: true, command, ...result });
-    if (args.push && loadHub()?.adminToken) {
-      emit({ ok: true, command: 'push', ...(await pushToHub()) });
-    }
-    return;
+    if (!link) reject('link-required', '请用 --link 提供桌面端 Web 远控链接');
+    const result = await login({ link: localLink(link).url, timeoutMs: positive(args.timeout, 15, 'timeout') * 60_000,
+      port: positive(args.port, 9337, 'port'), chrome: args.chrome,
+      onTick: ({ url }) => process.stderr.write(`登录进行中：${url}\n`) });
+    emit({ ok: true, command, ...result, ...(args.push ? { push: await pushToHub() } : {}) }); return;
   }
-
   if (command === 'pair') {
-    emit({ ok: true, command, ...(await pair(args)) });
-    return;
+    if (!args.hub) reject('hub-required', '请用 --hub 指定地址');
+    const token = fs.readFileSync(0, 'utf8').trim();
+    if (token.length < 32 || /\s/.test(token)) reject('invalid-admin-token', '标准输入中的管理 token 无效');
+    const url = args.hub.replace(/\/+$/, '');
+    await hubRequest(url, token, '/v1/admin/status');
+    const { token: toolToken } = await hubRequest(url, token, '/v1/admin/codex-token');
+    if (!toolToken) reject('no-codex-token', 'hub 没有返回工具 token');
+    saveHub({ url, adminToken: token }); saveCodexToken(toolToken);
+    emit({ ok: true, command, url, codexTokenSaved: true }); return;
   }
-
-  if (command === 'push') {
-    emit({ ok: true, command, ...(await pushToHub()) });
-    return;
-  }
-
+  if (command === 'push') { emit({ ok: true, command, ...(await pushToHub()) }); return; }
   if (command === 'phone-link') {
     const hub = loadHub();
-    if (!hub?.url || !hub?.adminToken) throw Object.assign(new Error('尚未配对 hub，请先执行 zcode-remote pair --hub <地址>'), { code: 'hub-not-paired' });
+    if (!hub?.url || !hub.adminToken) reject('hub-not-paired', '请先 pair');
     const { token } = await hubRequest(hub.url, hub.adminToken, '/v1/admin/phone-token');
-    if (!token) throw Object.assign(new Error('hub 没有返回手机 token'), { code: 'no-phone-token' });
-    // 令牌在 URL 片段里：不会发到服务器，不进 Nginx 日志与 Referer
-    emit({ ok: true, command, link: `${hub.url}/#token=${token}`, note: '这条链接等同手机端凭据，只发给你自己的手机' });
-    return;
+    if (!token) reject('no-phone-token', 'hub 没有返回手机 token');
+    emit({ ok: true, command, link: `${hub.url}/#token=${token}` }); return;
   }
-
-  if (command === 'status') {
-    const auth = authSummary();
-    const link = loadLink();
-    if (!auth.loggedIn || !link) {
-      emit({ ok: true, command, auth, link: link ? 'saved' : null });
-      return;
+  const bridge = createBridge({ transport: args.transport });
+  // 启动前检查选择值；mcp 模式不向 stdout 输出 CLI 摘要。
+  bridge.selectedTransport();
+  if (command === 'mcp') { startMcpServer({ bridge }); return; }
+  if (command === 'mcp-config') {
+    const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto'];
+    const env = { ZCODE_REMOTE_HOME: home() };
+    if (args.format === 'toml') {
+      const quoted = value => JSON.stringify(value);
+      process.stdout.write(`[mcp_servers.zcode_bridge]\ncommand = ${quoted(process.execPath)}\nargs = ${JSON.stringify(cliArgs)}\n[mcp_servers.zcode_bridge.env]\nZCODE_REMOTE_HOME = ${quoted(env.ZCODE_REMOTE_HOME)}\n`);
+    } else {
+      if (args.format && args.format !== 'json') reject('invalid-arguments', 'format 必须为 json / toml');
+      emit({ mcpServers: { zcode_bridge: { command: process.execPath, args: cliArgs, env } } });
     }
-    await withRelay({ jwt: loadAuth().jwt, link }, async ({ relay }) => {
-      emit({ ok: true, command, auth, relay: describeRelay(relay) });
-    });
     return;
   }
-
-  const auth = loadAuth();
-  const link = loadLink();
-  if (!auth || !link) throw Object.assign(new Error('尚未登录或未保存远控链接，请先执行 zcode-remote login'), { code: 'auth-required' });
-
-  if (command === 'list') {
-    await withRelay({ jwt: auth.jwt, link }, async ({ relay, environment }) => {
-      const workspace = args.workspace || relay.bridge?.workspaceKey;
-      const sessionId = latestSessionId(workspace);
-      if (!sessionId) throw Object.assign(new Error('该工作区没有可用作锚点的会话'), { code: 'no-anchor-session' });
-      const value = await listTasks(environment, { workspace, sessionId });
-      emit({ ok: true, command, workspace, result: value });
-    });
-    return;
-  }
-
-  if (command === 'history') {
-    if (!args.session) throw Object.assign(new Error('请用 --session 指定会话 ID'), { code: 'session-required' });
-    const workspace = resolveWorkspace(args, args.session);
-    await withRelay({ jwt: auth.jwt, link }, async ({ environment }) => {
-      await wake(environment, { workspace, sessionId: args.session });
-      const value = await history(environment, { workspace, sessionId: args.session });
-      const messages = Array.isArray(value.messages) ? value.messages : [];
-      const limit = Math.max(1, Number(args.limit) || 20);
-      const picked = messages.slice(-limit);
-      emit({
-        ok: true,
-        command,
-        session: value.session ?? null,
-        workspace,
-        totalMessages: messages.length,
-        returned: picked.length,
-        messages: args.full ? picked : picked.map(summarizeMessage),
-      });
-    });
-    return;
-  }
-
-  if (command === 'send') {
-    if (!args.session || args.text === undefined) throw Object.assign(new Error('请用 --session 和 --text 指定目标与内容'), { code: 'arguments-required' });
-    const text = args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text;
-    if (!text.trim()) throw Object.assign(new Error('消息内容为空'), { code: 'empty-text' });
-    const mode = args.mode || 'send';
-    const workspace = resolveWorkspace(args, args.session);
-    const waitSec = Number(args.wait) || 0;
-    await withRelay({ jwt: auth.jwt, link, timeoutMs: 90_000 }, async ({ environment }) => {
-      await wake(environment, { workspace, sessionId: args.session });
-      const ack = await sendText(environment, { workspace, sessionId: args.session, text, mode });
-      const result = { ok: true, command, session: args.session, workspace, mode, ack };
-      if (waitSec > 0) {
-        result.reply = await waitForReply(environment, { workspace, sessionId: args.session }, waitSec);
-      }
-      emit(result);
-    });
-    return;
-  }
-
-  throw Object.assign(new Error(`未知命令：${command}`), { code: 'unknown-command' });
+  if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session' }[command];
+  let params = {};
+  if (command === 'create') params = { workspace: args.workspace, model: args.model,
+    text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
+    ...(args.effort !== undefined ? { effort: args.effort } : {}), ...(args['request-id'] ? { request_id: args['request-id'] } : {}) };
+  if (command === 'list') params = { ...(args.workspace !== undefined ? { workspace: args.workspace } : {}), ...(args.q !== undefined ? { q: args.q } : {}), ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}) };
+  if (command === 'history') params = { session_id: args.session, ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}), ...(args.full ? { full: true } : {}) };
+  if (command === 'send') params = { session_id: args.session, text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
+    ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}) };
+  try {
+    const result = await bridge.call(tool, params);
+    emit({ command, ...result });
+    if (result.ok === false) process.exitCode = 1;
+  } finally { bridge.close(); }
 }
-
-main().catch(error => {
-  const info = relayError(error);
-  fail(HINTS[info.code] ? info.code : (error.code || 'failed'), info.message);
-});
+main().catch(error => { process.stderr.write(`${JSON.stringify(errorResult(error))}\n`); process.exitCode = 1; });

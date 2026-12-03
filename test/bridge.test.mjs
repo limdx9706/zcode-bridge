@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createBridge } from '../lib/bridge.mjs';
+import { createSessionService } from '../lib/session-service.mjs';
+import { waitForReply } from '../lib/terminal.mjs';
+
+const sid = 'sess_ee38a37e-8a14-481b-a576-7c0056f55ddc';
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const config = (hub = null, token = null) => ({
+  loadHub: () => hub, loadCodexToken: () => token,
+  loadAuth: () => ({ jwt: 'fixture-jwt', expiresAt: Date.now() + 10000 }), loadLink: () => 'fixture-link',
+  authSummary: () => ({ loggedIn: true }),
+});
+const message = (id, role = 'assistant', text = 'reply') => ({ info: { id, role, time: { created: 1, completed: 2 } }, parts: [{ type: 'text', text }] });
+
+async function hub(t, handle) {
+  const server = http.createServer(handle);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+function json(res, body, status = 200) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }
+
+test('auto：新用户 direct；既有配对 hub；部分配对清晰失败而不直连', async () => {
+  assert.equal(createBridge({ config: config(), env: {} }).selectedTransport(), 'direct');
+  assert.equal(createBridge({ config: config({ url: 'http://fixture' }, 'token'), env: {} }).selectedTransport(), 'hub');
+  const bridge = createBridge({ config: config({ url: 'http://fixture' }), env: {}, connect: () => { throw Error('must not connect'); } });
+  assert.equal((await bridge.call('zcode_list_sessions')).error, 'hub-not-paired');
+  assert.equal(createBridge({ config: config({ url: 'http://fixture' }, 'token'), env: {}, transport: 'direct' }).selectedTransport(), 'direct');
+  assert.equal(createBridge({ config: config(), env: { ZCODE_TRANSPORT: 'hub' } }).selectedTransport(), 'hub');
+});
+
+test('校验非法工具参数和传输值，网络调用之前拒绝', async () => {
+  let calls = 0;
+  const bridge = createBridge({ config: config(), env: {}, fetcher: () => calls++, connect: () => calls++ });
+  for (const [name, args] of [
+    ['zcode_read_session', {}], ['zcode_send_message', { session_id: sid, text: 'x', mode: 'typo' }],
+    ['zcode_read_session', { session_id: [sid] }],
+    ['zcode_send_message', { session_id: sid, text: 'x', wait_seconds: 301 }],
+    ['zcode_list_sessions', { limit: 0 }], ['zcode_list_sessions', { limit: 1.2 }],
+    ['zcode_read_session', { session_id: sid, full: 'true' }], ['zcode_status', { ignored: true }], ['unknown', {}],
+  ]) assert.equal((await bridge.call(name, args)).ok, false);
+  assert.equal(calls, 0);
+  assert.equal((await createBridge({ transport: 'wrong', env: {}, config: config() }).call('zcode_status')).error, 'invalid-transport');
+});
+
+test('direct 同进程串行释放；一次失败不阻塞后续且不自动重试', async () => {
+  let active = 0; let peak = 0; let released = 0; let connected = 0;
+  const bridge = createBridge({ env: {}, config: config(),
+    connect: async (_options, run) => {
+      active++; peak = Math.max(peak, active); connected++;
+      try { await sleep(10); return await run({ environment: {}, relay: {} }); } finally { active--; released++; }
+    },
+    service: { list: async () => { if (connected === 1) throw Object.assign(Error('offline'), { code: 'device-offline' }); return { ok: true }; } },
+  });
+  const results = await Promise.all([bridge.call('zcode_list_sessions'), bridge.call('zcode_list_sessions')]);
+  assert.equal(results[0].error, 'device-offline'); assert.equal(results[1].ok, true);
+  assert.equal(peak, 1); assert.equal(released, 2); assert.equal(connected, 2);
+  bridge.close(); assert.equal((await bridge.call('zcode_list_sessions')).error, 'bridge-closed');
+});
+
+test('direct 缺登录的 status 可发现；过期登录不连网；关闭会中止连接', async () => {
+  const missing = { ...config(), loadAuth: () => null, loadLink: () => null, authSummary: () => ({ loggedIn: false }) };
+  const bridge = createBridge({ config: missing, env: {} });
+  assert.equal((await bridge.call('zcode_status')).auth.loggedIn, false);
+  assert.equal((await bridge.call('zcode_read_session', { session_id: sid })).error, 'auth-required');
+  assert.equal((await createBridge({ config: { ...config(), loadAuth: () => ({ expiresAt: 1 }) }, env: {} }).call('zcode_status')).error, 'auth-required');
+  let started;
+  const ready = new Promise(resolve => started = resolve);
+  const cancellable = createBridge({ config: config(), env: {}, connect: async ({ signal }) => {
+    started(); await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(Error('closed'), { code: 'cancelled' })), { once: true }));
+  } });
+  const pending = cancellable.call('zcode_list_sessions'); await ready; cancellable.close();
+  assert.equal((await pending).error, 'cancelled');
+});
+
+test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发送只发生一次', async t => {
+  const requests = [];
+  let expired = true;
+  const url = await hub(t, async (req, res) => {
+    const chunks = []; for await (const part of req) chunks.push(part);
+    requests.push({ method: req.method, path: req.url, auth: req.headers.authorization, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
+    if (req.url === '/v1/status' && expired) return json(res, { error: 'upstream-login-required' }, 401);
+    json(res, { ok: true, total: 0, sessions: [], messages: [], ack: { status: 'accepted' } });
+  });
+  const bridge = createBridge({ env: {}, config: config({ url }, 'fixture-token'), connect: () => { throw Error('direct forbidden'); } });
+  const failed = await bridge.call('zcode_status'); assert.equal(failed.error, 'upstream-login-required'); assert.match(failed.hint, /login --push/);
+  expired = false; assert.equal((await bridge.call('zcode_status')).ok, true);
+  await bridge.call('zcode_list_sessions', { workspace: '/a b', q: '中文?', limit: 1 });
+  const query = new URL(requests.at(-1).path, url).searchParams;
+  assert.equal(query.get('workspace'), '/a b'); assert.equal(query.get('q'), '中文?'); assert.equal(query.get('limit'), '1');
+  await bridge.call('zcode_read_session', { session_id: sid, full: true, limit: 2 });
+  assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/history`); assert.deepEqual(requests.at(-1).body, { limit: 2, full: true });
+  await bridge.call('zcode_send_message', { session_id: sid, text: 'hello', mode: 'queue', wait_seconds: 0 });
+  assert.equal(requests.filter(row => row.path.endsWith('/send')).length, 1); assert.equal(requests.at(-1).auth, 'Bearer fixture-token');
+  assert.equal(requests.at(-1).body.mode, 'queue'); bridge.close();
+});
+
+test('hub 发送网络失败不重发、不切 direct；重定向/非JSON失败可辨认', async t => {
+  let received = 0;
+  const url = await hub(t, (req, res) => { received++; req.socket.destroy(); });
+  const bridge = createBridge({ env: {}, config: config({ url }, 'token'), connect: () => { throw Error('direct forbidden'); } });
+  assert.equal((await bridge.call('zcode_send_message', { session_id: sid, text: 'once' })).ok, false);
+  assert.equal(received, 1);
+  const invalid = await hub(t, (_req, res) => res.end('not json'));
+  assert.equal((await createBridge({ env: {}, config: config({ url: invalid }, 'token') }).call('zcode_status')).error, 'invalid-hub-response');
+  const redirect = await hub(t, (_req, res) => { res.writeHead(307, { location: url }); res.end(); });
+  assert.equal((await createBridge({ env: {}, config: config({ url: redirect }, 'token') }).call('zcode_status')).ok, false);
+  assert.equal(received, 1);
+});
+
+function desktop() {
+  const events = [];
+  const old = message('old');
+  const environment = { services: {
+    projectService: { readTree: async () => ({ tasks: [
+      { taskId: sid, title: 'Bridge', workspacePath: '/actual', updatedAt: 2 },
+      { taskId: 'other', title: 'bridge old', workspacePath: '/other', updatedAt: 1, archived: true },
+      { taskId: 'deleted', title: 'Bridge', deleted: true }, { taskId: 'remote', hostId: 'ssh', title: 'Bridge' },
+    ] }) },
+    zcodeAgentService: { ensureSessionReady: async target => events.push({ action: 'wake', ...target }) },
+  } };
+  let rejectSend = false;
+  const service = createSessionService({ request: async request => {
+    events.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'history') return { session: { title: 'Bridge', status: 'idle' }, messages: [old] };
+    if (request.action === 'send') return { status: rejectSend ? 'rejected' : 'accepted' };
+    return {};
+  }, wait: async (_environment, target, seconds) => ({ status: 'timeout', target, seconds }) });
+  return { environment, service, events, reject: () => { rejectSend = true; } };
+}
+
+test('共用桌面业务：全工作区过滤、按sid定位、唤醒、摘要与full', async () => {
+  const { environment, service, events } = desktop();
+  const all = await service.list(environment, { q: 'BRIDGE', limit: 1 });
+  assert.equal(all.total, 2); assert.equal(all.sessions[0].sessionId, sid);
+  assert.equal((await service.list(environment, { workspace: '/other' })).sessions[0].archived, true);
+  const summary = await service.history(environment, { session_id: sid });
+  assert.equal(summary.session.workspace, '/actual'); assert.equal(summary.messages[0].text, 'reply');
+  assert.deepEqual(events.slice(0, 3).map(event => event.action), ['target', 'wake', 'history']);
+  assert.equal((await service.history(environment, { session_id: sid, full: true })).messages[0].info.id, 'old');
+});
+
+test('共用发送：投递一次，拒绝也detach；等待带上旧消息边界', async () => {
+  const { environment, service, events, reject } = desktop();
+  const sent = await service.send(environment, { session_id: sid, text: 'new', mode: 'queue', wait_seconds: 1 });
+  assert.equal(sent.ok, true); assert.equal(sent.reply.target.afterMessageId, 'old');
+  assert.equal(events.filter(event => event.action === 'send').length, 1);
+  assert.equal(events.at(-1).action, 'detach');
+  reject(); const failed = await service.send(environment, { session_id: sid, text: 'reject' });
+  assert.equal(failed.ok, false); assert.equal(failed.ack.status, 'rejected'); assert.equal(events.at(-1).action, 'detach');
+});
+
+test('等待回复：旧助手消息不算新回复，新稳定消息才返回', async () => {
+  const old = message('old');
+  const stale = await waitForReply({}, { workspace: '/actual', sessionId: sid, afterMessageId: 'old' }, 0.03,
+    { pollMs: 2, readHistory: async () => ({ messages: [old] }) });
+  assert.equal(stale.status, 'timeout');
+  const fresh = await waitForReply({}, { workspace: '/actual', sessionId: sid, afterMessageId: 'old' }, 0.1,
+    { pollMs: 2, readHistory: async () => ({ messages: [old, message('new')] }) });
+  assert.equal(fresh.status, 'replied'); assert.equal(fresh.id, 'new');
+});
+
+test('guide 转成桌面原生插话模式；发送异常仍释放附着', async () => {
+  const calls = [];
+  const environment = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  let shouldFail = false;
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'send') {
+      if (shouldFail) throw Error('disconnected after admission');
+      assert.equal(request.body.mode, 'steer'); return { status: 'accepted' };
+    }
+    return {};
+  } });
+  assert.equal((await service.send(environment, { session_id: sid, text: 'guide', mode: 'guide' })).ok, true);
+  shouldFail = true;
+  await assert.rejects(service.send(environment, { session_id: sid, text: 'once', mode: 'guide' }), /disconnected/);
+  assert.equal(calls.filter(call => call.action === 'send').length, 2);
+  assert.equal(calls.at(-1).action, 'detach');
+});
+
+test('模型发现与原生创建使用准确模型ID；创建不确认时保留预期会话ID', async () => {
+  const calls = [];
+  const id = 'ef8073d0-0c9e-4e12-a183-5eb82f33a2fe';
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'account') return { models: [{ id: 'provider/ake', efforts: ['enabled'], defaultEffort: 'enabled' }], currentModel: 'provider/ake' };
+    if (request.action === 'create') return { status: 'accepted', result: { id: `sess_${request.body.id}` } };
+  } });
+  const created = await service.create({}, { workspace: '/actual', model: 'provider/ake', text: 'test only', request_id: id });
+  assert.equal(created.ok, true); assert.equal(created.session.sessionId, `sess_${id}`);
+  assert.equal(calls.at(-1).body.model, 'provider/ake'); assert.equal(calls.at(-1).body.effort, 'enabled');
+  await assert.rejects(service.create({}, { workspace: '/actual', model: 'missing/model' }), error => error.code === 'model-not-found');
+  const bridge = createBridge({ config: config(), env: {}, service,
+    connect: async (_options, run) => run({ environment: {}, relay: {} }),
+  });
+  const bad = await bridge.call('zcode_create_session', { workspace: '/actual', model: 'missing/model', text: 'test' });
+  assert.equal(bad.error, 'model-not-found'); assert.ok(bad.expectedSessionId.startsWith('sess_'));
+});

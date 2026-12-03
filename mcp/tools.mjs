@@ -1,0 +1,67 @@
+// 通用 MCP 工具描述；旧客户端四工具名与参数保持兼容。
+export const TOOLS = [
+  {
+    name: 'zcode_list_models',
+    description: '列出桌面 ZCode 当前可用模型的完整 provider/model 标识与思考等级，供新建对话选模型。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'zcode_create_session',
+    description: '在指定桌面工作区新建持久会话并发送首条消息。先用 zcode_list_models 获取准确模型 ID；只调用一次，结果未知时先按返回的会话 ID 查询。',
+    inputSchema: { type: 'object', required: ['workspace', 'model', 'text'], additionalProperties: false, properties: {
+      workspace: { type: 'string', description: '桌面项目工作区绝对路径' },
+      model: { type: 'string', description: '模型目录返回的 provider/model 完整标识' },
+      effort: { type: 'string', description: '模型目录提供的思考等级，省略时用该模型默认值' },
+      text: { type: 'string', description: '首条消息，会立即启动一次模型回复' },
+      request_id: { type: 'string', description: '可选 UUID，用于确定预期会话 ID；不会自动重试' },
+    } },
+  },
+  {
+    name: 'zcode_status',
+    description: '检查所选 direct / hub 连接、登录与桌面远控状态；不返回密钥。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'zcode_list_sessions',
+    description: '列出桌面 ZCode 的会话（可按工作区路径和标题关键字过滤），返回会话 ID、标题、工作区。拿到 ID 后用 zcode_read_session 读内容。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', description: '只列这个工作区路径下的会话；省略则列全部' },
+        q: { type: 'string', description: '标题关键字（不区分大小写）' },
+        limit: { type: 'integer', description: '最多返回条数，默认 50，最大 200' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'zcode_read_session',
+    description: '读取 ZCode 某个会话最近的可见消息：用户与助手的正文、工具调用及状态、思考过程字数。会先唤醒闲置会话。',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'ZCode 会话 ID，形如 sess_xxxxxxxx-…' },
+        limit: { type: 'integer', description: '返回最近多少条消息，默认 20，最大 200' },
+        full: { type: 'boolean', description: 'true 时返回未压缩的原始消息（含工具输入输出），内容可能很大' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'zcode_send_message',
+    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。可选等待 ZCode 的回复。mode=send 需会话空闲；queue 排队；guide 在回合进行中插话。',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id', 'text'],
+      properties: {
+        session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
+        text: { type: 'string', description: '要发送的消息内容' },
+        mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send' },
+        wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等，最大 300' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
