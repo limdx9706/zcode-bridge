@@ -7,6 +7,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@zcode/client": "workspace:*",
     "@zcode/shared": "workspace:*",
     "@zcode/ui": "workspace:*",
     "lucide-react": "^1.17.0",

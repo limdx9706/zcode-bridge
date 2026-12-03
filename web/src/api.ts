@@ -74,8 +74,19 @@ export type HistoryResult = {
   messages: FullMessage[];
 };
 
+// ws2 ticket（候选页官方 transport 建连用；token 在 Upgrade 时被 hub 原子消费）
+export type WsTicketResult = { ok: true; token: string; expires_in: number; upstreamConnected: boolean };
+// 设备列表（候选页官方设备入口用；hub 唯一受管目标）
+export type DevicesResult = {
+  ok: true;
+  devices: Array<Record<string, unknown>>;
+  connected: boolean;
+};
+
 export const api = {
   status: () => call<HubStatus>("/v1/status"),
+  wsTicket: () => call<WsTicketResult>("/v1/ws-ticket"),
+  devices: () => call<DevicesResult>("/v1/devices"),
   sessions: (q?: string) =>
     call<{ ok: true; total: number; sessions: SessionSummary[] }>(
       `/v1/sessions?limit=100${q ? `&q=${encodeURIComponent(q)}` : ""}`,

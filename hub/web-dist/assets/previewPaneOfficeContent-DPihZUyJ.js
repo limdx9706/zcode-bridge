@@ -1,0 +1,1 @@
+import{t as e}from"./index-CPMEYIWG.js";export{e as PreviewPaneOfficeContent};

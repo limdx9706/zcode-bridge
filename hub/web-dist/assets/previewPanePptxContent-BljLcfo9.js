@@ -1,0 +1,1 @@
+import{n as e}from"./index-CPMEYIWG.js";export{e as PptxPreviewContent};

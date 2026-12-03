@@ -1,1 +1,0 @@
-import{o as e}from"./chunk-BO2N2NFS-cZuxW-bc.js";export{e as Mermaid};

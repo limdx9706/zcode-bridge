@@ -1,50 +1,61 @@
-// 聚焦的手机页面：列表 + 会话两个视图，状态机是我们自己的（不迁就官方远控那套）。
-import { useCallback, useEffect, useState } from "react";
-import { useTheme } from "@zcode/ui/useTheme";
-import { ZCodeIntlProvider } from "@/i18n/index";
-import { ApiError, getToken } from "./api";
+// 候选页 App：hub 手机令牌门 → 官方远控入口（设备列表 → 配对 → 官方 Root）。
+// 旧简化列表/聊天页已下线（git 历史保留）；业务全部走官方组件 + hub 桥。
+import { useEffect, useRef, useState } from "react";
+import { getToken, api } from "./api";
 import { LoginGate } from "./pages/LoginGate";
-import { SessionListPage } from "./pages/SessionListPage";
-import { SessionPage } from "./pages/SessionPage";
+import { createRemoteSession, type RemoteSessionHandle } from "./remote/remoteSession";
 
-type Route = { name: "list" } | { name: "session"; sessionId: string; title: string };
-
-function Shell() {
-  useTheme(); // 负责把主题落到 <html> 的 class 与 meta
-  const [authed, setAuthed] = useState(() => Boolean(getToken()));
-  const [route, setRoute] = useState<Route>({ name: "list" });
-
-  const onAuthError = useCallback((error: unknown) => {
-    if (error instanceof ApiError && error.status === 401) setAuthed(false);
-  }, []);
+// 首次挂载时校验令牌有效性（不通过则回登录门），通过后把页面交给官方入口状态机。
+export function App() {
+  const [phase, setPhase] = useState<"checking" | "login" | "remote">(
+    getToken() ? "checking" : "login",
+  );
 
   useEffect(() => {
-    document.title = route.name === "session" ? route.title || "ZCode" : "ZCode";
-  }, [route]);
+    if (phase !== "checking") return;
+    let cancelled = false;
+    api
+      .status()
+      .then(() => {
+        if (!cancelled) setPhase("remote");
+      })
+      .catch(() => {
+        if (!cancelled) setPhase("login");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [phase]);
 
-  if (!authed) return <LoginGate onReady={() => setAuthed(true)} />;
-
-  return route.name === "list" ? (
-    <SessionListPage
-      onOpen={(sessionId, title) => setRoute({ name: "session", sessionId, title })}
-      onAuthError={onAuthError}
-      onSignOut={() => setAuthed(false)}
-    />
-  ) : (
-    <SessionPage
-      sessionId={route.sessionId}
-      initialTitle={route.title}
-      onBack={() => setRoute({ name: "list" })}
-      onAuthError={onAuthError}
-    />
-  );
+  if (phase === "checking") {
+    return <div className="min-h-dvh bg-background" />;
+  }
+  if (phase === "login") {
+    return <LoginGate onReady={() => setPhase("remote")} />;
+  }
+  return <RemoteHost onLoginRequested={() => setPhase("login")} />;
 }
 
-export function App() {
-  // Reasoning 等官方组件依赖 intl 上下文；不带服务的 Provider 回退到浏览器语言。
-  return (
-    <ZCodeIntlProvider>
-      <Shell />
-    </ZCodeIntlProvider>
-  );
+/** 独立 React root 容器：入口/加载/桥接后的官方 Root 都由远控会话命令式渲染。 */
+function RemoteHost({ onLoginRequested }: { onLoginRequested: () => void }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<RemoteSessionHandle | null>(null);
+  const loginCbRef = useRef(onLoginRequested);
+  loginCbRef.current = onLoginRequested;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const handle = createRemoteSession(container, {
+      requestLoginView: () => loginCbRef.current(),
+    });
+    handleRef.current = handle;
+    handle.start();
+    return () => {
+      handleRef.current = null;
+      handle.dispose();
+    };
+  }, []);
+
+  return <div ref={containerRef} />;
 }

@@ -1,8 +1,44 @@
 import "@zcode/ui/styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { resolveWebRemoteControlInitialTheme } from "../../web/src/web-remote-control/index.js";
 import { App } from "./app";
 import { setToken } from "./api";
+
+// 官方 main.tsx 模块级主题块等价：默认 Zai dark，后续由 Root 的 useTheme 接管。
+{
+  const saved = (() => {
+    try {
+      return resolveWebRemoteControlInitialTheme({
+        storedTheme: localStorage.getItem("zcode-theme"),
+        defaultTheme: "zai-dark",
+      });
+    } catch {
+      return "zai-dark" as const;
+    }
+  })();
+  const resolved =
+    saved === "system"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light"
+      : saved === "dark" || saved === "zai-dark"
+        ? "dark"
+        : "light";
+  const appliedTheme =
+    saved === "system"
+      ? resolved === "dark"
+        ? "zai-dark"
+        : "zai-light"
+      : saved === "dark"
+        ? "zai-dark"
+        : saved === "light"
+          ? "zai-light"
+          : saved;
+  document.documentElement.classList.toggle("dark", resolved === "dark");
+  document.documentElement.classList.toggle("theme-zai-light", appliedTheme === "zai-light");
+  document.documentElement.classList.toggle("theme-zai-dark", appliedTheme === "zai-dark");
+}
 
 // 私密链接登录：#token=<手机令牌>。片段不会发到服务器（不进日志/Referer），
 // 读出来存 localStorage 后立刻从地址栏抹掉，避免截图/转发泄露。
