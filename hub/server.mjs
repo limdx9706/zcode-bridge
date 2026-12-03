@@ -321,8 +321,19 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, ...ws2Service.tickets.issue(), upstreamConnected: snap.connected });
     }
     if (route === 'GET /v1/devices') {
-      // 手机入口 devices() 端口：hub 当前唯一受管目标（与 ws2/ticket 同一连接快照）
-      const snap = getUpstream().snapshot();
+      // 手机入口 devices() 端口：hub 当前唯一受管目标（与 ws2/ticket 同一连接快照）。
+      // 必须触发首连并等待（DEF-004）：devices 只读快照会让官方设备入口死锁——
+      // 页面先看设备列表才走 ws-ticket，而 ws-ticket 之前无人触发 connect，列表永远为空。
+      const up = getUpstream();
+      let snap = up.snapshot();
+      if (!snap.connected && !snap.connecting) void up.connect().catch(() => { /* 结果由快照反映 */ });
+      const deadline = Date.now() + 20_000;
+      while (!snap.connected && !up.closed && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 400));
+        snap = up.snapshot();
+        if (snap.connected) break;
+        if (snap.error === 'auth-required') break; // 凭据问题等不到连接，直接回空列表
+      }
       const device = {
         device_sid: 'hub-local',
         device_mid: 'hub-local',

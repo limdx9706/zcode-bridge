@@ -72,7 +72,56 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   buildAgentServices 供装配测试）+ test/upstream-shape.test.mjs（RVT-01b 装配契约测试：
   真实 broker+真实 ChannelClient/ChannelServer 全链路 echo 到桌面）
 - rerunCommand: npm test（45 项）；真实窗口内候选 hub 重启后 devices connected=true
-- closedAt: （待真实上游连通后关闭）
+- closedAt: 2026-12-04 修复后真实上游连通（sessions total=156、devices online、desktop=4.1.2）
+  ——**已关闭**
+
+### DEF-004 · P1 · /v1/devices 只读快照不触发上游连接 → 官方设备入口死锁
+
+- defectId: DEF-004 / severity: P1 / relatedCases: PW-B01 / foundAtSha: 0201c77（2026-12-04 候选重启后）
+- observed: hub 重启后上游无人触发 connect（触发点只在 ws-ticket），devices 返回空列表；
+  页面必须先看到设备才会走 ws-ticket——列表永远为空，入口死锁。
+- expected: 设备列表可用（等待首连，有界）。
+- rootCause: 端点职责错配：devices 只读、ticket 才触发连接，两者之间存在无人触发窗口。
+- changedFiles: hub/server.mjs（devices 触发 connect 并等待 ≤20s；auth-required 提前退出）
+- rerun: 重启后 devices 直接返回在线设备 ——**已关闭**
+
+### DEF-005 · P1 · broker 共享订阅快照 resync 缺订阅身份前缀 → 桌面判 notOwned
+
+- defectId: DEF-005 / severity: P1 / relatedCases: RVT-03 / foundAtSha: 0201c77
+- observed: 每次页面加入共享订阅，`[broker] 共享订阅快照失败: fault.subscription.notOwned`
+  （栈：真实桌面 host resyncOwned）。
+- rootCause: 桌面 resync 按 workspacePath/sessionId/connectionId/clientMode 身份校验订阅，
+  只发 {subscriptionId, base, forceSnapshot} 不被认领。单测假桌面不校验身份，未拦截。
+- changedFiles: hub/subscription-broker.mjs（订阅时保存身份前缀 resyncBase，快照 resync 携带）
+  ——**已关闭**（复跑无 notOwned）
+
+### DEF-006 · P1 · broker 代持上游帧 tap 取不到桌面帧 → 页面 recoveryFrameTimedOut
+
+- defectId: DEF-006 / severity: P1 / relatedCases: RVT-03、PW-F01 / foundAtSha: 0201c77
+- observed: 订阅 ack 正常但上游帧零到达（含 sessions-index/conversation 全部 family）；
+  页面进入恢复并报 fault.subscription.recoveryFrameTimedOut；首页只有 RPC 数据可渲染。
+- 排查证据链: ①注册顺序先行（仍零帧）→ 排除竞态；②app.asar 反汇编确认桌面 host
+  `onDynamicConversationFrame(y){return _a(y).event}` 按参数 workspaceKey 过滤——
+  但补上 workspacePath 过滤参数后仍零帧（web-remote-replayable 连接上 broker 代持 tap
+  的桌面侧路由仍未打通）。
+- rootCause: hub 代持单一帧 tap 依赖对桌面 host 事件路由的逆向假设；官方 wire 语义里
+  页面自己以官方形状参数注册 tap（`t.onDynamicConversationFrame(r)`，r 含工作区身份），
+  桌面按参数路由。逆向不如让官方客户端形状原样到达桌面（INV-07：hub 不另建状态机）。
+- 修复: DEF-007 重构——网关把页面 onDynamic* 监听 1:1 转发上游（页面 arg 原样透传，
+  下游预算门控保留）；订阅合并/命令台账/flowState 仍归 broker。hub 单上游（INV-01）
+  与"页面退订不释放他人订阅"（INV-03，订阅 RPC 归 broker 托管）不变。
+- changedFiles: hub/bridge-gateway.mjs（agentListen 1:1 转发）+ hub/subscription-broker.mjs
+  （移除代持帧源/早帧缓冲；保留订阅合并与快照 resync——快照帧由桌面广播给所有 tap）
+  + test（监听参数契约测试）
+- 验证: 真实窗口复跑，32 个页面下行帧，会话流式回复端到端可见 ——**已关闭**（随 DEF-007）
+
+### DEF-007 · P2 · 测试脚本断言选区错误（非产品缺陷，记录以保诚实）
+
+- defectId: DEF-007 / severity: P2（测试缺陷）/ relatedCases: DEV-03 切片 / foundAtSha: 0201c77
+- observed: slice2 发送断言用 main 区 innerText，官方聊天页消息流不在 main 选择器内
+  → 误报"发送后会话流未出现用户消息"（实际发送与回复均成功）。
+- 修复: 断言区改 body innerText（与回复判定一致）。
+- 教训: 首次接触官方壳布局时先以 a11y 树定区域，再写断言。
 
 ## 环境级限制（不属于产品缺陷，但影响验收表述）
 

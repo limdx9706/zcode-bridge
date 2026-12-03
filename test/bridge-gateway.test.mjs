@@ -58,6 +58,7 @@ function startFakeDesktop({ upstreamClientId }) {
   const server = new ChannelServer(desktopAdapter.protocol, 'fake-desktop');
   const onDidPing = new Emitter();
   const conversationFrames = new Emitter();
+  const frameListenArgs = [];
   let subCounter = 0;
   server.registerChannel(ServiceChannels.ZCodeAgent, ProxyChannel.fromService({
     async helloConversationV4() {
@@ -81,11 +82,13 @@ function startFakeDesktop({ upstreamClientId }) {
     async echo({ text }) { facts.received.push(text); return { said: text }; },
     async failAlways() { throw new Error('desktop exploded'); },
     onDidPing: onDidPing.event,
-    // onDynamic* 是"方法返回 Event"签名（fromService 的 bl 分支：f.call(a, arg)），不是裸 event 属性
-    onDynamicConversationFrame: () => conversationFrames.event,
+    // onDynamic* 是"方法带过滤参数返回 Event"签名（fromService 的 bl 分支：f.call(a, arg)），
+    // 不是裸 event 属性；官方桌面按参数里的 workspaceKey 过滤（app.asar host _a(y)/Ie(y)）。
+    onDynamicConversationFrame: arg => { frameListenArgs.push(arg); return conversationFrames.event; },
     async firePing({ n }) { onDidPing.fire({ n }); return { fired: n }; },
     async fireConversationFrame(wire) { conversationFrames.fire(wire); return { fired: true }; },
   }));
+  facts.frameListenArgs = frameListenArgs;
   return { facts, upstreamClient, desktop: { fireConversationFrame: wire => conversationFrames.fire(wire) }, server };
 }
 
@@ -305,4 +308,15 @@ test('dispose：bridge-degraded 通知页面且帧出口关闭（保持 v1 行�
   assert.ok(degraded, 'dispose 应向页面发 bridge-degraded');
   assert.equal(degraded.reason, 'upstream-generation-changed');
   assert.equal(link.gateway.degraded, false, '主动 dispose 不等于 degraded');
+});
+
+test('DEF-006：broker 的 onDynamic* 监听参数必须带工作区过滤（桌面按 workspaceKey 路由帧）', async () => {
+  const link = await startLink();
+  const agent = ProxyChannel.toService(link.pageClient.getChannel(ServiceChannels.ZCodeAgent));
+  await agent.subscribeConversationV4({ workspacePath: '/tmp/proj', sessionId: 'sess_x' });
+  await sleep(50);
+  assert.equal(link.up.facts.frameListenArgs.length >= 1, true, '必须注册过 onDynamicConversationFrame 监听');
+  const arg = link.up.facts.frameListenArgs[0];
+  assert.equal(arg?.workspacePath, '/tmp/proj', '监听参数必须带 workspacePath（否则桌面不推帧）');
+  link.gateway.dispose('test-end');
 });

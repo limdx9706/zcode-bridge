@@ -45,6 +45,7 @@
 | DEV-01 | PASS | build-web.sh 加来源校验（HEAD≠固定提交即拒绝）；构建落盘 build-info.json（buildId=bridgeSha短+uiCommit短，含协议 revision）；许可证链已核（根 AGPL+vendor 分层+NOTICE） | 提交 S0 阶段；hub/web-dist/build-info.json |
 | DEV-02 | PASS | 官方同状态截图 9 张（OCR+a11y 双证据）+ 源码全量盘点（壳结构/功能入口/状态层/服务装配/手机白名单，全部带 file:line）；未确认项 3 个留给行为验证 | docs/mobile-native-feature-inventory.md + .local/<run>/official-reference/ |
 | DEV-03 | RUNNING | ①ws2 端点 4 测试过；②桥接网关 4 测试过（5cbef95）；③ws2 服务层+hub 集成 3 测试过（0b2dccc，npm test 30/30）；④候选页进行中（接续要点见下）；QA 会话+ake 触发在独占窗口执行。**R0-R3 修复轮（2026-12-04，本轮）**：REV-01~08 修复落地，npm test 44/44，DEV-03 单元/受控面重验通过；④候选页仍未接线——DEV-03 不能标 PASS | test/upstream-shape+bridge-gateway+ws2-bounds 等 |
+| | | **DEV-03④ 接线完成（2026-12-04，HEAD a7bf388+，buildId 90cae030e8ed-uia4b44451）**：web/src 换成官方入口包——WebRemoteControlEntry（设备入口）+ WebRemoteControlTerminalTransport（relayWsUrl=hub /ws2/terminal）+ openWorkspaceBridge 官方时序 + 官方 Root（main.tsx 手机分支 hub 适配版，逐段对应）；端口层 auth/devices/token 接 hub /v1。**真实独占窗口内端到端切片通过**：登录门→官方设备列表（本机经 hub，online）→配对→bootstrap→bridge-open→官方 Root 挂载（任务列表渲染真实桌面数据：杂事/deepseek/一点停等项目+真实任务）→官方聊天壳新建任务→发送→流式回复（"已工作 11 秒"→"收到 QA_…"）→消息操作栏（复制/赞/踩/分叉）完整。证据：.local/<run>/DEV034-smoke+DEV034-slice2（截图 14 张+a11y+报告，OCR 核验）。期间修复 DEF-001~007（维护控制器×2、上游装配、devices 死锁、订阅身份、帧 tap 重构）。npm test 46/46。**待办：断线恢复与真实 ake 问答子场景通过后 DEV-03 才标 PASS** | tools/dev034-smoke.mjs+dev034-slice2.mjs；独占窗口（maintain-lock） |
 
 **DEV-03④ 候选页接续要点（下一会话直接执行）**：
 1. web/ 换成"桥接官方入口"包：vite resolve.alias 把 `#src/web-remote-control/*`、`@zcode/web` 指到官方检出源码（/tmp 检出不可作唯一来源——先把所需官方文件以 manifest 方式固定进本仓 vendor 或直接 import workspace 包）。
@@ -244,7 +245,7 @@
 | RVT-05 | TODO | 探针真实读 pending / 原生 snooze / 不创建第二个 owner——代码已具备，待独占窗口真实验证 | - |
 | RVT-06 | DONE(受控) | 分片总量/近上限/慢读者背压有界；正常读者全量送达 | test/ws2-bounds.test.mjs |
 | RVT-07 | DONE(受控) | listState 可用；非白名单方法 feature_disabled；白名单外通道拒绝 | test/bridge-gateway.test.mjs #6 |
-| RVT-08 | DONE(代码) | `tools/candidate-maintain.mjs`：维护锁/PID 核验/原状态恢复/detached 看门狗/陈旧锁接管 | node --check；**夹具验证与最小真实切换未执行**（NEXT-PLAN §3.7） |
+| RVT-08 | DONE | `tools/candidate-maintain.mjs` 夹具验证（recover 幂等×2、陈旧锁接管、productionBefore=exited 不动生产）+ **真实窗口全程验证**：DEF-001（sh capture=false 崩溃）、DEF-002（看门狗误拆窗→keeper 守护重构）修复后真实开窗成功且 >45s 稳定；中途异常自动恢复路径经真实演练（生产停→候选起→失败→自动恢复→业务正常） | tools/candidate-maintain.mjs + 缺陷账本 DEF-001/002 |
 | RVT-09 | TODO | 干净来源+固定 overlay 可重建同候选（DEV-01 overlay/锁文件未做） | - |
 
 **本轮明确未完成（不是 PASS）**：DEV-03④ 官方候选页接线（web/src 未动）；真实桌面链路全部子场景；

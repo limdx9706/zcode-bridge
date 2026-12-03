@@ -64,6 +64,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
   if (typeof upstreamClientId !== 'string' || !upstreamClientId) throw new Error('broker 需要 upstreamClientId');
 
   const subs = new Map();        // family\0topic -> {family, topic, upstreamSubscriptionId, refs:Set<ownerId>, resyncChain}
+  const familyListenArgs = new Map(); // family -> onDynamic* 监听参数（工作区过滤；hub 单上游单工作区）
   const sinks = new Map();       // family -> Map<sinkId, {ownerId, sink}>
   const frameSources = new Map(); // family -> {count, disposable}
   const earlyFrames = new Map(); // family -> [{topic, wire, bytes}]（订阅注册前的早帧，ack 回给页面后放行）
@@ -106,12 +107,20 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
 
   // ---- 上游帧源（每 family 一条 raw listener，refcount） ----
 
-  const ensureFrameSource = family => {
+  const ensureFrameSource = (family, listenArg) => {
     let source = frameSources.get(family);
     if (source) { source.count += 1; return source; }
     const meta = FAMILIES[family];
+    // 桌面 host 的 onDynamic* 是"方法带工作区过滤参数，返回 Event"（app.asar host：
+    // onDynamicConversationFrame(y){return _a(y).event}，_a/Ie 按 workspaceKey 过滤）。
+    // arg 必须带 {workspacePath,...}——传 {} 桌面永远不推帧（DEF-006 真身，之前误判为竞态）。
+    familyListenArgs.set(family, listenArg ?? {});
     const handler = wire => {
       try {
+        if (process.env.ZCODE_HUB_DEBUG) {
+          const sinksCount = sinks.get(family)?.size ?? 0;
+          log(`debug: 上游帧 family=${family} topic=${wire?.topic ?? '(无)'} bytes=${Buffer.byteLength(JSON.stringify({ payload: wire }))} sinks=${sinksCount} keys=${Object.keys(wire ?? {}).join(',').slice(0, 80)}`);
+        }
         const sub = wire?.topic ? subs.get(keyOf(family, wire.topic)) : null;
         if (!sub) {
           // 订阅注册前的早帧（官方 scope 有同类 staging）：缓冲，等 ack 交付后放行。
@@ -131,7 +140,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       } catch (error) { log(`帧分发失败: ${error?.message}`); }
     };
     // workspace 参数：hub 上游只桥一个本地工作区；空 target 由桌面按当前 attachment 解析。
-    const subscribe = agentChannel().listen(meta.frameEvent, {});
+    const subscribe = agentChannel().listen(meta.frameEvent, familyListenArgs.get(family) ?? {});
     const disposable = typeof subscribe === 'function' ? subscribe(handler) : null;
     source = { count: 0, disposable };
     frameSources.set(family, source);
@@ -154,7 +163,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     const key = keyOf(family, topic);
     let sub = subs.get(key);
     if (!sub) {
-      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), resyncChain: Promise.resolve() };
+      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), resyncChain: Promise.resolve(), resyncBase: null };
       subs.set(key, sub);
     }
     return sub;
@@ -167,10 +176,18 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     sub.resyncChain = sub.resyncChain.then(async () => {
       if (sub.upstreamSubscriptionId == null || !subs.has(keyOf(sub.family, sub.topic))) return;
       try {
+        // 桌面 resyncOwned 按订阅身份（workspacePath/sessionId/connectionId/clientMode）校验，
+        // 只发 subscriptionId 会 fault.subscription.notOwned（真实桌面栈已定位）。
         await agentChannel().call(FAMILIES[sub.family].resync, [{
+          ...(sub.resyncBase ?? {}),
           subscriptionId: sub.upstreamSubscriptionId, base: null, forceSnapshot: true,
         }]);
-      } catch (error) { log(`共享订阅快照失败（消费者走恢复流程）: ${error?.message}`); }
+      } catch (error) {
+        log(`共享订阅快照失败（消费者走恢复流程）: ${error?.message}`);
+        if (process.env.ZCODE_HUB_DEBUG) {
+          log(`  debug: family=${sub.family} topic=${sub.topic} upstreamSubscriptionId=${sub.upstreamSubscriptionId} stack=${String(error?.stack || '').split('\n').slice(0, 4).join(' | ')}`);
+        }
+      }
     }).catch(() => { /* 链不因单次失败断掉 */ });
     return sub.resyncChain;
   };
@@ -186,6 +203,13 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       throw Object.assign(new Error('fault.subscription.invalidTopic'), { code: 'fault.subscription.invalidTopic' });
     }
     const sub = getOrCreateSub(family, topic);
+    // 帧源必须先于上游订阅注册（DEF-006a：快照帧可能在 listen RPC 在途时到达），
+    // 且监听参数必须带工作区过滤（DEF-006b：桌面按 workspaceKey 路由 onDynamic* 事件）。
+    // hub 单上游桥一个本地工作区（INV-01），过滤值取自本次订阅的工作区事实。
+    ensureFrameSource(family, {
+      ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
+      ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
+    });
     if (sub.upstreamSubscriptionId != null) {
       // 已有共享订阅：引用 +1；新消费者需要初始状态 → 定向快照（广播）
       sub.refs.add(ownerId);
@@ -201,13 +225,18 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       ...workspaceRef,
     });
     const created = await agentChannel().call(meta.subscribe, [upstreamParams]);
+    if (process.env.ZCODE_HUB_DEBUG) {
+      log(`debug: subscribe family=${family} topic=${topic} params=${JSON.stringify(upstreamParams).slice(0, 400)} ack=${JSON.stringify(created?.ack ?? null).slice(0, 200)}`);
+    }
     if (!created?.ack?.subscriptionId) {
       subs.delete(keyOf(family, topic));
       throw Object.assign(new Error('fault.subscription.noAck'), { code: 'fault.subscription.noAck' });
     }
     sub.upstreamSubscriptionId = created.ack.subscriptionId;
+    // resync 身份前缀 = 订阅时的可信身份（去掉订阅期专有 base/runtimePolicy；DEF-005）
+    const { base: _dropBase, runtimePolicy: _dropPolicy, ...identityOf } = upstreamParams;
+    sub.resyncBase = identityOf;
     sub.refs.add(ownerId);
-    ensureFrameSource(family);
     // 初始快照帧可能早于本响应到达：缓冲已在 handler 中生效；此刻安排放行
     // （setTimeout 宏任务保证在 ChannelServer 写出 subscribe 响应之后投递）。
     flushEarlyFrames(family, topic);
@@ -274,7 +303,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     return { ack: { subscriptionId: target.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' } };
   };
 
-  const forwardResync = async (family, wireArgs) => agentChannel().call(FAMILIES[family].resync, wireArgs); // wire 形状原样（数组）
+  const forwardResync = async (family, wireArgs) => {
+    if (process.env.ZCODE_HUB_DEBUG) log(`debug: codex resync family=${family} args=${JSON.stringify(wireArgs).slice(0, 200)}`);
+    return agentChannel().call(FAMILIES[family].resync, wireArgs);
+  }; // wire 形状原样（数组）
 
   // ---- 对外接口 ----
 

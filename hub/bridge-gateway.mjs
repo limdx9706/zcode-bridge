@@ -140,6 +140,7 @@ export function createBridgeGateway({
   };
   const gatedFrameListener = listener => wire => {
     if (disposed || session.tornDown) return;
+    if (process.env.ZCODE_HUB_DEBUG) log(`debug: 页面下行帧 topic=${wire?.topic ?? '?'} bytes=${measureFrameBytes(wire)}`);
     if (broker.flowOf(pageConnectionId) !== 'saturated') {
       try { listener(wire); } catch (error) { log(`帧 sink 失败: ${error?.message}`); }
       return;
@@ -243,9 +244,14 @@ export function createBridgeGateway({
   const familyByFrameEvent = new Map(Object.entries(frameEventByFamily).map(([family, event]) => [event, family]));
 
   const agentListen = (event, arg) => {
+    // 页面 onDynamic* 帧事件 1:1 转发上游（DEF-007 重构）：
+    // 官方 wire 语义里 onDynamic* 是"带工作区过滤参数的方法，返回 Event"，桌面按参数路由；
+    // 页面发出的 arg 本身就是官方形状，由页面自己的 transport 在订阅前注册 tap——快照帧
+    // 不会落在 tap 注册的窗口里。hub 不再代持单一 tap（之前的 broker 帧源在真实桌面取不到帧，
+    // 逆向不如让官方客户端形状原样到达桌面）。下游预算门控保留（REV-07）。
     if (familyByFrameEvent.has(event)) {
-      // 页面帧事件：broker fanout → flow 门控 → ChannelServer sink（listener）→ adapter → ws2。
-      return listener => broker.pageFrameListener(familyByFrameEvent.get(event), pageConnectionId)(gatedFrameListener(listener));
+      const upstreamEvent = leaseChannel(ServiceChannels.ZCodeAgent).listen(event, arg);
+      return listener => upstreamEvent(gatedFrameListener(listener));
     }
     // 其余事件按真实接口转发上游。
     return leaseChannel(ServiceChannels.ZCodeAgent).listen(event, arg);
