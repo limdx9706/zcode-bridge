@@ -5,4 +5,6 @@
 !hub/
 hub/.env
 hub/*.token
+hub/codex-token
+hub/phone-token
 **/*.md

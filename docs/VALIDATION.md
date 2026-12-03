@@ -1,0 +1,44 @@
+# 2026-12-03 通用 MCP 验收
+
+## 结论
+
+通用客户端 `zcode-bridge 0.3.0` 已在本机安装，支持 direct / hub / auto；服务端 hub 已更新到 0.3.0。原四个 MCP 工具兼容，新增模型目录与创建会话两个工具。既有 Codex MCP 入口继续指向本仓库，安装后的 MCP 入口已独立验收。
+
+## ake 实机对话测试
+
+通过官方远控接口和安装后的 stdio MCP 分别创建两个纯测试对话。每条测试均要求固定文本应答并禁止调用工具或操作文件。最终原始历史中的模型字段全部为 `new-provider-2/ake_code`，八条可见助手回复，工具调用数合计 0，两个会话均 idle。
+
+| 会话 ID | 模型 | 可见消息 | 助手回复 | 工具调用 | 最终状态 |
+| --- | --- | --- | --- | --- | --- |
+| `sess_a18ebbdd-a052-46ed-ba81-bab244d68448` | new-provider-2/ake_code | 6 | 3 | 0 | idle |
+| `sess_abe86edc-b905-4292-bac5-861777136827` | new-provider-2/ake_code | 10 | 5 | 0 | idle |
+
+实际通过：
+
+- 原生模型目录发现 → 精确指定 ake → 持久创建并读回首条用户/助手消息。
+- direct CLI 追加并等待 → 当前 Codex MCP / hub 读到相同历史 → MCP / hub 继续追加。
+- 安装后 stdio MCP 握手、六工具发现、模型目录、创建对话、列表标题/工作区筛选。
+- 运行中提交 guide 和 queue 均获得 accepted；本次 guide 的即时回执 delivery=queue，最终原生用户消息标记 admittedDelivery=guide，并产生 `MCP_AKE_GUIDE_OK`。这证明插话请求接收与后续处理；不宣称强制中断当前模型输出。
+- 排队 B 在 A 尚未完成时获得 delivery=queue；`--wait` 最终返回 `MCP_AKE_WAIT_OWN_OK`，没有把 A 的 `MCP_AKE_PRIOR_TURN_OK` 当作 B 的结果。
+- 安装后 direct stdio 读取同一会话、limit=2、full 原始字段与 ake 模型字段；未知方法 -32601、错误参数 -32602、辅助模板列表空响应。
+- 两种 stdio 进程关闭 stdin 后 exit=0，stderr 为空。
+
+本机原始证据在 `.local/smoke-20261203/`：`final-summary.json`、`final-original-history.json`、`final-installed-history.json`、`installed-stdio-events.json`、`direct-stdio-report.json`、`mcp-tool-evidence.json`。这些运行记录不进入 npm 包。
+
+## 离线及模拟检查
+
+`npm test`：20 项通过，0 失败。范围包括传输选择、旧 hub 配对/部分配对、参数拒绝、串行释放、HTTP 认证失效和恢复、失败不重发或切传输、重定向拒绝、按 sid 定位与唤醒、被拒绝回执、旧/排队回复关联、模型发现/创建、协议兼容、分片/坏 JSON/超长行、EOF 中止请求、CLI 帮助与跨平台 Chrome 路径发现。
+
+日志：`.local/all-tests-final.tap`。所有 lib/mcp/bin 的 mjs 语法检查与 `git diff --check` 通过。真实用户登录流程复用既有登录态，未重新执行浏览器登录或在其他操作系统实机验收。
+
+## 安装包与共享 hub
+
+- 客户端安装包：`dist/zcode-bridge-0.3.0.tgz`，SHA-256 `e1339736ec3e0ba157979919ee835bb00a2da93bed51193c7aa3aa3891000c22`。全局安装及独立空目录安装均通过；新用户无配置时 auto/direct 状态可发现。两个命令名 `zcode-bridge` / `zcode-remote` 可用。
+- 安装包无运行时 npm 依赖，包含完整 vendor 归属与许可证；归档扫描未含运行凭据、令牌、Chrome profile、测试会话或部署数据。
+- 共享 hub 只重建本项目容器；原端口、网络、Nginx、证书和手机页保持。旧镜像保留为 `zcode-bridge-hub:rollback-20261203`；源码备份 `/opt/zcode-bridge/ops/generic-mcp-20261203/source-before.tgz`。
+- 部署前后 `.env`、三份 token 和 credentials.json 校验相同；运行镜像检查未包含这些令牌文件；HTTP 健康接口及真实业务已验证。
+- npm 公共仓库发布未执行；当前交付为本机安装、源码与可分发 tarball。
+
+## 执行器使用改进
+
+独立 `zcode-executor 0.6.0-local.2` 的公开命令帮助与 x_/sess_ 接入指引已安装；8 项针对性检查、语法/文档版本检查和修改后的 Skill 验证通过。提交 `fd1c035`，使用记录在执行器项目 `docs/USABILITY.md`。

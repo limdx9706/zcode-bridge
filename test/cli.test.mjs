@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { defaultChrome } from '../lib/login.mjs';
+
+const bin = fileURLToPath(new URL('../bin/zcode-remote.mjs', import.meta.url));
+const baseEnv = { ...process.env, ZCODE_REMOTE_HOME: '/dev/null/no-config', ZCODE_HUB_URL: '', ZCODE_HUB_TOKEN: '', ZCODE_TRANSPORT: '' };
+
+test('CLI 帮助在无可用配置时离线可用；无效参数退出且不连网', () => {
+  for (const command of ['login', 'status', 'list', 'history', 'send', 'models', 'create', 'mcp', 'mcp-config', 'pair', 'push', 'phone-link']) {
+    const result = spawnSync(process.execPath, [bin, command, '--help'], { encoding: 'utf8', env: baseEnv, timeout: 5000 });
+    assert.equal(result.status, 0, result.stderr); assert.ok(result.stdout.length); assert.equal(result.stderr, '');
+  }
+  for (const args of [['status', '--transport', 'wrong'], ['send', '--session'], ['status', '--text', 'ignored'], ['bogus']]) {
+    const result = spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', env: baseEnv, timeout: 5000 });
+    assert.equal(result.status, 1); assert.equal(JSON.parse(result.stderr).ok, false);
+  }
+});
+
+test('Chrome 路径可覆盖；各平台从可用候选发现', () => {
+  assert.equal(defaultChrome({ env: { ZCODE_CHROME: '/custom/chrome' }, exists: () => false }), '/custom/chrome');
+  assert.equal(defaultChrome({ platform: 'linux', env: {}, exists: file => file === '/usr/bin/chromium' }), '/usr/bin/chromium');
+  const expected = path.join('/programs', 'Google', 'Chrome', 'Application', 'chrome.exe');
+  assert.equal(defaultChrome({ platform: 'win32', env: { PROGRAMFILES: '/programs' }, exists: file => file === expected }), expected);
+  assert.equal(defaultChrome({ platform: 'darwin', env: {}, exists: () => true }), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+});
+
+async function server(t, handle) {
+  const instance = http.createServer(handle);
+  instance.listen(0, '127.0.0.1'); await once(instance, 'listening');
+  t.after(() => { instance.closeAllConnections(); instance.close(); });
+  return `http://127.0.0.1:${instance.address().port}`;
+}
+async function setup(t) {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-bridge-cli-'));
+  t.after(() => rm(home, { recursive: true, force: true })); return home;
+}
+function cli(t, args, env) {
+  const child = spawn(process.execPath, [bin, ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+  let stderr = ''; child.stderr.on('data', data => { stderr += data; });
+  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+  return { child, stderr: () => stderr };
+}
+function rpc(client) {
+  let buffer = ''; let nextId = 1;
+  const pending = new Map();
+  client.stdout.on('data', data => {
+    buffer += data;
+    let index;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const row = JSON.parse(buffer.slice(0, index)); buffer = buffer.slice(index + 1);
+      const item = pending.get(row.id); if (item) { pending.delete(row.id); clearTimeout(item.timer); item.resolve(row); }
+    }
+  });
+  return (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => { pending.delete(id); reject(Error(`RPC timeout ${method}`)); }, 5000);
+    pending.set(id, { resolve, timer }); client.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+}
+
+test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且EOF退出', { timeout: 15000 }, async t => {
+  const home = await setup(t); const requests = [];
+  const url = await server(t, async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    requests.push({ url: req.url, method: req.method, body });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(req.method === 'POST' && req.url === '/v1/sessions'
+      ? { ok: true, session: { sessionId: `sess_${body.request_id}` } }
+      : { ok: true, sessions: [], models: [], messages: [], ack: { status: 'accepted' } }));
+  });
+  const { child, stderr } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
+  const call = rpc(child);
+  assert.ok((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo);
+  assert.equal((await call('tools/list')).result.tools.length, 6);
+  for (const [name, args] of [
+    ['zcode_list_models', {}], ['zcode_create_session', { workspace: '/actual', model: 'provider/ake', text: 'test' }],
+    ['zcode_read_session', { session_id: 'sess_12345678' }], ['zcode_send_message', { session_id: 'sess_12345678', text: 'once', mode: 'queue' }],
+  ]) assert.equal(JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text).ok, true);
+  assert.equal(requests.filter(req => req.url.endsWith('/send')).length, 1);
+  assert.equal(requests.find(req => req.url === '/v1/sessions').body.request_id.length, 36);
+  child.stdin.end(); const [code] = await once(child, 'exit'); assert.equal(code, 0); assert.equal(stderr(), '');
+});
+
+test('stdio EOF取消挂起HTTP请求并退出，后端不会收到重复发送', { timeout: 10000 }, async t => {
+  const home = await setup(t);
+  let seen;
+  const arrived = new Promise(resolve => seen = resolve);
+  let count = 0;
+  const url = await server(t, (_req, _res) => { count++; seen(); });
+  const { child } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token' });
+  const exited = once(child, 'exit');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zcode_status' } }) + '\n');
+  await arrived; child.stdin.end();
+  const [code] = await exited; assert.equal(code, 0); assert.equal(count, 1);
+});

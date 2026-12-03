@@ -1,0 +1,45 @@
+# zcode-bridge
+
+A portable CLI and stdio MCP server for existing ZCode desktop conversations. Use the official relay directly, or share one connection through a self-hosted hub. Requires Node.js 22+, desktop Web Remote Control, and Chrome for sign-in.
+
+## Install from the source package
+
+```sh
+npm pack
+npm install --global ./zcode-bridge-0.3.0.tgz
+zcode-bridge login --link '<official desktop remote-control URL>'
+zcode-bridge mcp-config --transport direct
+```
+
+Copy the generated configuration into your MCP client. For Codex TOML, add `--format toml`. The configuration uses absolute local paths. You can also run `node bin/zcode-remote.mjs` from this source checkout. The `zcode-remote` alias remains available.
+
+```json
+{"mcpServers":{"zcode_bridge":{"command":"zcode-bridge","args":["mcp","--transport","direct"]}}}
+```
+
+## Transports and tools
+
+`--transport direct` uses saved official credentials and releases each connection after the operation. `--transport hub` uses the paired HTTP hub. Default `auto` preserves an existing hub pairing and otherwise selects direct. Partial pairings produce an error. `ZCODE_TRANSPORT` supplies a default. Failed calls never switch transports or resend a message automatically.
+
+Pair with a hub using `zcode-bridge pair --hub https://your-hub.example < /path/to/admin-token`, then `zcode-bridge login --push`. Existing `hub.json` and `codex-token` files remain compatible. Alternatively set `ZCODE_HUB_URL` and `ZCODE_HUB_TOKEN` in the client environment. Model discovery and creation need hub 0.3.0; the original four tools also work with the older hub.
+
+The six tools are `zcode_status`, `zcode_list_sessions`, `zcode_read_session`, `zcode_send_message`, `zcode_list_models`, and `zcode_create_session`. CLI equivalents:
+
+```sh
+zcode-bridge status
+zcode-bridge list --q 'title' --limit 20
+zcode-bridge models --transport direct
+zcode-bridge create --transport direct --workspace /path/to/project --model provider/model --text 'Hello'
+zcode-bridge history --session sess_ID --limit 20 --full
+zcode-bridge send --session sess_ID --text 'Continue' --mode send --wait 60
+```
+
+Creation starts one real model response. Discover the exact provider/model identifier first. Optional `--request-id UUID` determines `sess_UUID`; if creation is unconfirmed, inspect that session before retrying. Send modes are `send` (idle), `queue`, and `guide` (active-turn steering). Waiting is limited to 0–300 seconds and does not cancel an accepted input on timeout. A single response does not establish completion of a development Goal.
+
+History resolves the workspace from the desktop service without accessing a local SQLite database. `--full` returns original message fields; summaries include text, tool names/statuses and reasoning character counts. Limits are 1–200 but the current native upstream window is at most 100 messages. `totalMessages` counts visible messages returned in that window, not all persisted history.
+
+Direct calls in one process are serialized. Separate processes, the official remote-control webpage and a persistent hub still share the desktop's single terminal slot. Prefer a shared hub for multiple clients. Credential files default to `~/.ydt/zcode-remote/`, overridable with `ZCODE_REMOTE_HOME`. Use `--chrome` or `ZCODE_CHROME` for a custom Chrome executable. macOS/Linux/Windows default-path discovery is provided; live desktop sign-in and conversation checks were performed on Intel macOS 15 with ZCode 4.1.2.
+
+All commands support `--help`; use `help <command>` for details. The stdio server writes only JSON-RPC to stdout and releases connections on EOF. `npm test` runs offline/mock checks; `npm pack` builds a distributable client package. No runtime npm dependencies. Hub deployment sources and its phone UI remain in the source repository, outside the npm client archive.
+
+AGPL-3.0-only; third-party license details are retained in [NOTICE](NOTICE) and vendor manifests.
