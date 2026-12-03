@@ -3,8 +3,16 @@
 // （relay 是我们自己的类型，带 connected getter/client/dispose——不是给 ChannelClient 加属性）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Upstream } from '../hub/upstream.mjs';
-import { ChannelClient } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import { randomUUID } from 'node:crypto';
+import { Upstream, buildAgentServices } from '../hub/upstream.mjs';
+import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
+import {
+  ChannelClient,
+  ChannelServer,
+  ProxyChannel,
+  ServiceChannels,
+  createAcknowledgedWebRemoteControlRelayProtocol,
+} from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 function makeUpstream() {
   return new Upstream({ jwt: 'x'.repeat(40), link: 'https://zcode.z.ai/remote/v4?sid=s&mid=m' });
@@ -90,4 +98,49 @@ test('FIX-02：lease——有效期内 valid，换代/断线/release 后失真�
 test('FIX-02：未连接时 acquire 抛 upstream-disconnected', () => {
   const up = makeUpstream();
   assert.throws(() => up.acquire(), /upstream-disconnected/);
+});
+
+// RVT-01b（DEF-003 回归锚）：server.mjs 的真实装配契约——
+// broker.wrappedAgentChannel() 是"通道对象"，必须能原样接进 Upstream 服务面并到达桌面。
+// 该测试用真实 broker + 真实 ChannelClient/ChannelServer；此前没有任何装配级覆盖，
+// 形状错配（当函数调用）只在真实上游连接时爆发。
+test('RVT-01b：broker.wrappedAgentChannel 接入 Upstream 服务面——echo 经 broker 到桌面', async () => {
+  let wireToClient = null;
+  let wireToDesktop = null;
+  const desktopAdapter = createAcknowledgedWebRemoteControlRelayProtocol({
+    bridgeSessionId: randomUUID(),
+    measureFrameBytes: payload => Buffer.byteLength(JSON.stringify({ type: 'data', payload })),
+    sendFrame: payload => wireToClient?.(payload),
+  });
+  const clientLinkAdapter = createAcknowledgedWebRemoteControlRelayProtocol({
+    bridgeSessionId: desktopAdapter.getBridgeSessionId(),
+    measureFrameBytes: payload => Buffer.byteLength(JSON.stringify({ type: 'data', payload })),
+    sendFrame: payload => wireToDesktop?.(payload),
+  });
+  wireToClient = payload => clientLinkAdapter.acceptPayload(payload);
+  wireToDesktop = payload => desktopAdapter.acceptPayload(payload);
+  const upstreamClient = new ChannelClient(clientLinkAdapter.protocol);
+  const desktop = new ChannelServer(desktopAdapter.protocol, 'fake-desktop');
+  const seen = [];
+  desktop.registerChannel(ServiceChannels.ZCodeAgent, ProxyChannel.fromService({
+    async echo({ text }) { seen.push(text); return { said: text }; },
+    async helloConversationV4() {
+      return { protocolVersion: 3, clientMode: 'web-remote-replayable', connectionId: 'conn-desktop', capabilities: {} };
+    },
+    async initializeConversationV4() { return undefined; },
+  }));
+
+  const broker = createSubscriptionBroker({ getClient: () => upstreamClient, upstreamClientId: 'client-hub' });
+  const wrapped = broker.wrappedAgentChannel();
+  // 契约：包装物是通道对象（call/listen），绝不是包装函数（DEF-003 的错配形状）
+  assert.equal(typeof wrapped.call, 'function');
+  assert.equal(typeof wrapped.listen, 'function');
+
+  const relayLike = { client: upstreamClient, services: {} };
+  const services = buildAgentServices(relayLike, wrapped);
+  const hello = await services.zcodeAgentService.helloConversationV4();
+  assert.equal(hello.connectionId, 'conn-desktop');
+  const result = await services.zcodeAgentService.echo({ text: 'QA-wiring' });
+  assert.deepEqual(result, { said: 'QA-wiring' });
+  assert.deepEqual(seen, ['QA-wiring']);
 });

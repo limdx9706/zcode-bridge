@@ -30,14 +30,9 @@ export class Upstream {
   }
 
   #buildServices(relay) {
-    const rawAgent = relay.client.getChannel(ServiceChannels.ZCodeAgent);
-    const agentChannel = this.channelWrapper
-      ? this.channelWrapper(ServiceChannels.ZCodeAgent, rawAgent)
-      : rawAgent;
-    return {
-      ...relay.services,
-      zcodeAgentService: ProxyChannel.toService(agentChannel),
-    };
+    // channelWrapper 是"包装后的 agent 通道对象"（broker.wrappedAgentChannel()，含 call/listen），
+    // 不是包装函数（DEF-003：当函数调用会让真实上游连接永远失败，单测替身掩盖了形状）。
+    return buildAgentServices(relay, this.channelWrapper);
   }
 
   /** 当前上游 ChannelClient（ws2 网关按需解析通道用）；未连接返回 null。
@@ -231,3 +226,15 @@ export const resolveWorkspace = async (environment, sessionId) =>
 
 export const wakeSession = (environment, { workspace, sessionId }) =>
   environment.services.zcodeAgentService.ensureSessionReady({ workspacePath: workspace, sessionId });
+
+/** 服务面装配（server.mjs 同款；导出给装配契约测试用，RVT-01b）。
+ *  channelWrapper 语义 = 包装后的 agent 通道对象（broker.wrappedAgentChannel()，含 call/listen），
+ *  不是包装函数（DEF-003）。 */
+export function buildAgentServices(relay, channelWrapper) {
+  const rawAgent = relay.client.getChannel(ServiceChannels.ZCodeAgent);
+  const agentChannel = channelWrapper ?? rawAgent;
+  return {
+    ...relay.services,
+    zcodeAgentService: ProxyChannel.toService(agentChannel),
+  };
+}

@@ -53,7 +53,26 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - changedFiles: tools/candidate-maintain.mjs（spawnKeeper 守护 + 5s 心跳；看门狗改判
   keeperPid+心跳新鲜度；recover 先落 closingAt 防竞态、先杀 keeper；status/keeper-alive 子命令）
 - rerunCommand: 修复后重开真实窗口，观察 >60s 窗口仍存活
-- closedAt: （待重开窗口验证后关闭）
+- closedAt: 2026-12-04 重开窗口 45s 后 keeperAlive=true/heartbeatFresh=true/candidateListening=true
+  且生产保持 stopped——**已关闭**
+
+### DEF-003 · P1 · broker.wrappedAgentChannel 被 Upstream 当包装函数调用 → 真实上游永远连接失败
+
+- defectId: DEF-003 / severity: P1 / relatedCases: RVT-01 / foundAtSha: 61fd76c（2026-12-04 真实窗口内首次真实上游连接发现）
+- reproductionInitialState / actions: 独占窗口内候选 hub 推送凭据后触发上游连接。
+- observed: `[upstream] 连接失败（this.channelWrapper is not a function）` 无限重试；
+  devices 接口 connected:false、会话列表不可用。
+- expected: 上游经 broker 包装通道建立，Codex 数据层与手机网关共享订阅事实。
+- failureEvidence: candidate-hub/hub.log（2026-12-04 窗口内连续重试日志）。
+- classification: 产品缺陷；rootCause: 接口形状错配——broker.wrappedAgentChannel() 返回
+  通道对象 {call,listen}，upstream.mjs #buildServices 却按包装函数
+  `channelWrapper(name, raw)` 调用。单元测试未覆盖 server 级装配（只有内存内替身），
+  形状错配只在真实对象相遇时爆发（RVT-01 同类问题的第 4 例）。
+- changedFiles: hub/upstream.mjs（channelWrapper 按通道对象使用；抽出模块级
+  buildAgentServices 供装配测试）+ test/upstream-shape.test.mjs（RVT-01b 装配契约测试：
+  真实 broker+真实 ChannelClient/ChannelServer 全链路 echo 到桌面）
+- rerunCommand: npm test（45 项）；真实窗口内候选 hub 重启后 devices connected=true
+- closedAt: （待真实上游连通后关闭）
 
 ## 环境级限制（不属于产品缺陷，但影响验收表述）
 
