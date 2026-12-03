@@ -8,6 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createSessionService } from '../lib/session-service.mjs';
 import { Upstream } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
+import { attachWs2Service } from './ws2-service.mjs';
 
 const VERSION = '0.3.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
@@ -60,10 +61,14 @@ const needCreds = () => {
 
 // ---------- 常驻上游（阶段 2） ----------
 let upstream = null;
+let ws2Service = null; // attachWs2Service 返回值；upstream 建立后回调通知换代
 const getUpstream = () => {
   const creds = needCreds();
   if (!upstream || upstream.closed) {
-    upstream = new Upstream({ jwt: creds.jwt, link: creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000 });
+    upstream = new Upstream({
+      jwt: creds.jwt, link: creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000,
+      onGenerationChanged: () => ws2Service?.onUpstreamGenerationChanged(),
+    });
   }
   return upstream;
 };
@@ -213,6 +218,25 @@ const server = http.createServer(async (req, res) => {
     if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
     if (route === 'GET /v1/status') return send(res, ...handleStatus());
+    if (route === 'GET /v1/ws-ticket') {
+      const up = getUpstream();
+      if (!up.connected && !up.connecting) void up.connect().catch(() => { /* 连接失败由 pairStatus 反映 */ });
+      return send(res, 200, { ok: true, ...ws2Service.tickets.issue(), upstreamConnected: Boolean(up.connected) });
+    }
+    if (route === 'GET /v1/devices') {
+      // 手机入口 devices() 端口：hub 当前唯一受管目标
+      const up = getUpstream();
+      const connected = Boolean(up?.connected);
+      const device = {
+        device_sid: 'hub-local',
+        device_mid: 'hub-local',
+        online: connected,
+        created_at: Math.floor(Date.now() / 1000),
+        meta: { name: '本机（经 hub）', ...(up?.state.desktopAppVersion ? { version: up.state.desktopAppVersion } : {}) },
+        connections: connected ? [{ device_sid: 'hub-local', terminal_sid: 'upstream', created_at: 0, meta: {} }] : [],
+      };
+      return send(res, 200, { ok: true, devices: connected ? [device] : [], connected });
+    }
     if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role)));
     if (route === 'GET /v1/models') return send(res, 200, await callFor(role)(environment => service.models(environment)));
     if (route === 'POST /v1/sessions') {
@@ -235,6 +259,21 @@ const server = http.createServer(async (req, res) => {
 
 server.requestTimeout = 0; // 长请求（等桌面端回复）由各自的超时控制
 server.headersTimeout = 20_000;
+
+// ---------- ws2 下游端点（候选手机页面） ----------
+ws2Service = attachWs2Service({
+  server,
+  getUpstream: () => {
+    if (!upstream?.connected) return null;
+    return {
+      connected: true,
+      desktopAppVersion: upstream.state.desktopAppVersion,
+      workspacePath: upstream.workspacePath,
+      getClient: () => upstream.getClient(),
+    };
+  },
+});
+
 server.listen(PORT, '0.0.0.0', () => {
   process.stderr.write(`zcode-bridge hub ${VERSION} listening on :${PORT}, data ${DATA_DIR}\n`);
 });

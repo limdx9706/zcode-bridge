@@ -43,7 +43,7 @@
 | --- | --- | --- | --- |
 | DEV-01 | PASS | build-web.sh 加来源校验（HEAD≠固定提交即拒绝）；构建落盘 build-info.json（buildId=bridgeSha短+uiCommit短，含协议 revision）；许可证链已核（根 AGPL+vendor 分层+NOTICE） | 提交 S0 阶段；hub/web-dist/build-info.json |
 | DEV-02 | PASS | 官方同状态截图 9 张（OCR+a11y 双证据）+ 源码全量盘点（壳结构/功能入口/状态层/服务装配/手机白名单，全部带 file:line）；未确认项 3 个留给行为验证 | docs/mobile-native-feature-inventory.md + .local/<run>/official-reference/ |
-| DEV-03 | TODO | 最小兼容切片（含 QA 会话 + 2.3 交互触发） | - |
+| DEV-03 | RUNNING | ①ws2 端点(RFC6455+配对) 4 测试过；②桥接网关(官方手机白名单懒转发+事件回环) 4 测试过（提交 5cbef95）；③ws2 服务层+hub 集成进行中；④候选页待做；QA 会话+ake 触发在独占窗口执行 | test/ws2+bridge-gateway |
 | DEV-04 | TODO | 目标注册表 | - |
 | DEV-05 | TODO | 工作区作用域 | - |
 | DEV-06 | TODO | 生命周期与引用 | - |

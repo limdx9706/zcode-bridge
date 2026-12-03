@@ -10,11 +10,12 @@ const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
-  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000 }) {
+  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000, onGenerationChanged = null }) {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
     this.reconnectBudgetMs = reconnectBudgetMs;
+    this.onGenerationChanged = onGenerationChanged;
     this.relay = null;
     this.environment = null;
     this.connecting = null;
@@ -23,6 +24,16 @@ export class Upstream {
     this.draining = false;
     this.closed = false;
     this.state = { connected: false, connecting: false, desktopAppVersion: null, bridgeWorkspace: null, error: null };
+  }
+
+  /** 当前上游 ChannelClient（ws2 网关按需解析通道用）；未连接返回 null。 */
+  getClient() {
+    return this.relay?.connected ? (this.relay.client ?? null) : null;
+  }
+
+  /** 当前桥工作区（协议在连接时选定的本地工作区，动态事实）。 */
+  get workspacePath() {
+    return this.relay?.connected ? (this.relay.bridge?.workspaceKey ?? null) : null;
   }
 
   get info() {
@@ -58,6 +69,7 @@ export class Upstream {
           this.environment = environment;
           this.state = { connected: true, connecting: false, desktopAppVersion: relay.bootstrap?.desktopAppVersion ?? null, bridgeWorkspace: relay.bridge?.workspaceKey ?? null, error: null };
           log(`已连接：desktop=${this.state.desktopAppVersion}，bridge=${this.state.bridgeWorkspace}`);
+          try { this.onGenerationChanged?.(generation); } catch { /* 观察者不阻断连接 */ }
           return environment;
         } catch (error) {
           lastError = error;
