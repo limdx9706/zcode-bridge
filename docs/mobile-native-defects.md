@@ -17,7 +17,26 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 
 ## 已登记缺陷
 
-（无）
+### DEF-001 · P1 · 维护控制器 sh() 对 capture=false 返回值取方法 → 真实窗口 start 必然失败
+
+- defectId: DEF-001 / severity: P1 / relatedCases: RVT-08 / foundAtSha: 90cae03（2026-12-04 夹具验证发现）
+- reproductionInitialState / actions: 用陈旧锁夹具（holderPid=已退出进程、候选未监听）触发
+  `candidate-maintain.mjs start` 的接管路径；
+- observed: 接管成功、生产容器被停、候选 hub 启动成功（hub.pid 写入）后，start 序列抛
+  `Cannot read properties of null (reading 'trim')` → catch 走恢复：候选被杀、生产被复原。
+  任何真实窗口的 start 都会在候选启动成功后同样崩溃——独占窗口永远无法建立。
+- expected: 候选启动成功后应继续 healthz 检查并宣告窗口就绪。
+- failureEvidence: 会话输出（2026-12-04 夹具 3）；生产容器 StartedAt 2026-12-03T21:54:42Z
+  即该次自动恢复的 docker start 证据；恢复后业务验证 /v1/sessions 正常（total=156）。
+- classification: 产品缺陷（工具代码）；rootCause: `sh()` 包装器对 execFileSync 返回值
+  无条件 `.trim()`，而 stdio:'ignore'（capture:false）时 Node 返回 null。
+- changedFiles: tools/candidate-maintain.mjs（sh() 只在 capture 时 trim；catch 增记 stack）
+  / fixCommit: （本轮提交）/ rerunCommand: 真实窗口 start（见 RVT-08 重验记录）
+- 附带发现：runbook 记载锁路径 `.local/mobile-native/<run-id>/maintain-lock-<run-id>.json`
+  与实现（`.local/mobile-native/maintain-lock-<run-id>.json`）不一致，runbook 已更正。
+- 附带教训（记入台账）：不得对真实工具跑 `start` 当作夹具——接管路径会执行完整真实序列。
+  夹具只允许 recover/status 与 productionBefore=exited 的锁。
+- closedAt: （待真实窗口 start 成功后关闭）
 
 ## 环境级限制（不属于产品缺陷，但影响验收表述）
 

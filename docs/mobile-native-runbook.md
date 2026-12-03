@@ -57,7 +57,7 @@ node tools/candidate-maintain.mjs stop          # 关窗：先停候选 → 按�
 node tools/candidate-maintain.mjs recover
 ```
 
-- 锁文件：`.local/mobile-native/<run-id>/maintain-lock-<run-id>.json`（0600），记录
+- 锁文件：`.local/mobile-native/maintain-lock-<run-id>.json`（0600，实现实际路径），记录
   操作者、原容器状态、候选 PID、恢复命令；stop 前核验 PID 仍是 `hub/server.mjs` 进程。
 - 看门狗：detached 子进程轮询 lock——持有者进程失联或超过窗口（默认 3600s，`--keep-window`
   可调）自动 recover；recover 先杀候选（失去桥槽资格）再恢复生产，避免双 owner。

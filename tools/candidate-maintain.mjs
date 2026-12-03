@@ -29,7 +29,11 @@ const lockPath = () => path.join(ROOT, '.local/mobile-native', `maintain-lock-${
 
 const readRunId = () => fs.readFileSync(RUN_FILE, 'utf8').trim();
 const candidateDir = () => path.join(ROOT, '.local/mobile-native', readRunId(), 'candidate-hub');
-const sh = (cmd, args, { capture = true } = {}) => execFileSync(cmd, args, { encoding: 'utf8', cwd: ROOT, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'ignore' }).trim();
+const sh = (cmd, args, { capture = true } = {}) => {
+  // capture=false（stdio ignore）时 execFileSync 返回 null——绝不能对返回值取方法（RVT-08 夹具发现的崩溃）。
+  const out = execFileSync(cmd, args, { encoding: 'utf8', cwd: ROOT, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'ignore' });
+  return capture ? String(out ?? '').trim() : '';
+};
 const ssh = args => sh('ssh', ['tencent', ...args]);
 const now = () => new Date().toISOString();
 const log = (...parts) => process.stderr.write(`[maintain] ${parts.join(' ')}\n`);
@@ -138,6 +142,7 @@ async function doStart({ keepWindowSeconds = 3600 } = {}) {
     log('下一步：按 runbook §3 步骤 5 推送凭据，真实请求全部指向候选；结束后执行 stop。');
   } catch (error) {
     log(`start 失败：${error.message}；执行恢复`);
+    if (!import.meta || !import.meta.env?.PROD) log(`stack: ${error.stack ?? '(无)'}`);
     await doRecover({ reason: `start-failed: ${error.message}` });
     process.exit(5);
   }
