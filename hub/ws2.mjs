@@ -7,6 +7,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS2_MESSAGE = 1024 * 1024;
+// REV-07/FIX-11：接收侧分片累计与解析缓冲、发送侧待写预算的硬边界。
+const MAX_FRAGMENT_BYTES = 1024 * 1024;      // 单条消息分片累计上限（与消息上限一致）
+const MAX_PARSE_BUFFER = 2 * 1024 * 1024;    // 无完整帧时解析缓冲上限
+const SEND_BUFFER_SOFT_LIMIT = 4 * 1024 * 1024; // 单会话待发送预算（socket.bufSize + 队列）
+const SEND_DRAIN_TIMEOUT_MS = 30_000;        // 背压无进展超时
 const AUTH_TIMEOUT_MS = 10_000;
 const HEARTBEAT_STALE_MS = 45_000;
 
@@ -35,17 +40,6 @@ function encodeFrame(opcode, payload = Buffer.alloc(0)) {
   return Buffer.concat([header, payload]);
 }
 
-function sendText(socket, text) {
-  if (socket.destroyed || socket.writableEnded) return false;
-  const frame = encodeFrame(0x1, Buffer.from(text, 'utf8'));
-  try {
-    socket.write(frame);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function sendClose(socket, code = 1000) {
   try {
     socket.write(encodeFrame(0x8, Buffer.from([code >> 8, code & 0xff])));
@@ -54,12 +48,20 @@ function sendClose(socket, code = 1000) {
   setTimeout(() => socket.destroy(), 2000).unref?.();
 }
 
-/** 逐帧解析器：处理掩码、分片、控制帧；只放行文本数据。 */
+/** 逐帧解析器：处理掩码、分片、控制帧；只放行文本数据。
+ *  内存边界（REV-07）：声明长度超限立即拒绝；分片累计超限拒绝；解析缓冲超限拒绝。
+ *  全部在收包过程中生效，不给"先收完再拒"留持续占内存的空间。 */
 function createFrameParser({ onDataText, onPing, onPong, onClose }) {
   let buffer = Buffer.alloc(0);
-  let fragments = null; // {chunks, opcode}
+  let fragments = null; // {chunks, bytes, opcode}
+  const dropAndFail = (code, reason) => {
+    buffer = Buffer.alloc(0);
+    fragments = null;
+    onClose(code, reason);
+  };
   return function parse(chunk) {
     buffer = Buffer.concat([buffer, chunk]);
+    if (buffer.length > MAX_PARSE_BUFFER) { dropAndFail(1009, 'parse buffer overflow'); return; }
     for (;;) {
       if (buffer.length < 2) return;
       const fin = (buffer[0] & 0x80) !== 0;
@@ -73,9 +75,11 @@ function createFrameParser({ onDataText, onPing, onPong, onClose }) {
       } else if (length === 127) {
         if (buffer.length < offset + 8) return;
         const big = buffer.readBigUInt64BE(offset); offset += 8;
-        if (big > BigInt(MAX_WS2_MESSAGE * 4)) { onClose(1009, 'frame too large'); return; }
+        if (big > BigInt(MAX_WS2_MESSAGE)) { dropAndFail(1009, 'frame too large'); return; }
         length = Number(big);
       }
+      // 契约：单消息 ≤1MiB；声明超限的帧直接拒绝（控制帧本就 ≤125B）
+      if (length > MAX_WS2_MESSAGE) { dropAndFail(1009, 'frame too large'); return; }
       let mask = null;
       if (masked) {
         if (buffer.length < offset + 4) return;
@@ -101,11 +105,15 @@ function createFrameParser({ onDataText, onPing, onPong, onClose }) {
             onDataText(payload);
             continue;
           }
-          fragments = { chunks: [payload] };
+          fragments = { chunks: [payload], bytes: payload.length };
+          if (fragments.bytes > MAX_FRAGMENT_BYTES) { dropAndFail(1009, 'fragment overflow'); return; }
           continue;
         }
-        if (!fragments) { onClose(1002, 'unexpected continuation'); return; }
+        if (!fragments) { dropAndFail(1002, 'unexpected continuation'); return; }
         fragments.chunks.push(payload);
+        fragments.bytes += payload.length;
+        // 分片收包过程中即限制总量，不让无限分片在拒绝前持续占用内存
+        if (fragments.bytes > MAX_FRAGMENT_BYTES) { dropAndFail(1009, 'fragment overflow'); return; }
         if (fin) {
           const whole = Buffer.concat(fragments.chunks);
           fragments = null;
@@ -113,7 +121,7 @@ function createFrameParser({ onDataText, onPing, onPong, onClose }) {
         }
         continue;
       }
-      onClose(1002, `unsupported opcode ${opcode}`);
+      dropAndFail(1002, `unsupported opcode ${opcode}`);
       return;
     }
   };
@@ -124,6 +132,9 @@ function createFrameParser({ onDataText, onPing, onPong, onClose }) {
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 class Ws2Session {
+  #queue = [];
+  #queueBytes = 0;
+  #drainTimer = null;
   constructor({ socket, terminalSid, handlers }) {
     this.socket = socket;
     this.terminalSid = terminalSid;
@@ -193,7 +204,62 @@ class Ws2Session {
   send(message) {
     const text = JSON.stringify({ ...message, server_ts: nowSeconds() });
     if (Buffer.byteLength(text) > MAX_WS2_MESSAGE) { log('outbound frame too large, dropped'); return false; }
-    return sendText(this.socket, text);
+    return this.#write(encodeFrame(0x1, Buffer.from(text, 'utf8')));
+  }
+
+  /** 最终序列化字节计量（REV-07 尾）：与 send 同一形状（含 server_ts），网关计量用它。 */
+  measureDataFrame(payload) {
+    return Buffer.byteLength(JSON.stringify({ type: 'data', payload, server_ts: nowSeconds() }));
+  }
+
+  /**
+   * 带背压边界的写出（REV-07/FIX-11）：
+   *   - 预算 = socket 待写字节 + 本地队列 ≤ 4MiB；超限判定为页面不可读 → 断开（可观察、有界），
+   *     页面重连后走快照恢复，不静默丢交互决定或命令结果；
+   *   - socket.write 返回 false 时挂起等 'drain'；30s 无进展按背压超时断开；
+   *   - 队列保序；慢手机的积压不会在共享 hub 进程里无限增长。
+   */
+  #write(frame) {
+    if (this.tornDown || this.socket.destroyed || this.socket.writableEnded) return false;
+    const pending = (this.socket.writableLength ?? 0) + this.#queueBytes;
+    if (pending + frame.length > SEND_BUFFER_SOFT_LIMIT) {
+      this.fail('INTERNAL', 'send buffer overflow');
+      return false;
+    }
+    if (this.#drainTimer) {
+      this.#queue.push(frame);
+      this.#queueBytes += frame.length;
+      return true;
+    }
+    try {
+      if (this.socket.write(frame)) return true;
+    } catch {
+      this.teardown('socket-write-failed');
+      return false;
+    }
+    this.#armDrain();
+    return true;
+  }
+
+  #armDrain() {
+    if (this.#drainTimer || this.tornDown) return;
+    this.#drainTimer = setTimeout(() => {
+      this.fail('INTERNAL', 'send drain timeout');
+    }, SEND_DRAIN_TIMEOUT_MS);
+    this.#drainTimer.unref?.();
+    const onDrain = () => {
+      if (!this.#drainTimer) return;
+      clearTimeout(this.#drainTimer);
+      this.#drainTimer = null;
+      while (this.#queue.length && !this.tornDown) {
+        const next = this.#queue.shift();
+        this.#queueBytes -= next.length;
+        let ok;
+        try { ok = this.socket.write(next); } catch { this.teardown('socket-write-failed'); return; }
+        if (!ok) { this.#armDrain(); return; }
+      }
+    };
+    this.socket.once('drain', onDrain);
   }
 
   sendPayload(payload) {
@@ -222,6 +288,9 @@ class Ws2Session {
     clearTimeout(this.authTimer);
     clearInterval(this.staleTimer);
     clearInterval(this.pingTimer);
+    if (this.#drainTimer) { clearTimeout(this.#drainTimer); this.#drainTimer = null; }
+    this.#queue.length = 0;
+    this.#queueBytes = 0;
     try { this.socket.destroy(); } catch { /* 已断开 */ }
     log(`session ${this.terminalSid.slice(0, 8)} teardown: ${reason}`);
     this.handlers.onClosed?.(reason);

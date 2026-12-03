@@ -1,17 +1,28 @@
-// 桥接网关：把候选手机页面的官方 ChannelClient 接到 hub 的唯一上游。
-// 两侧独立终结：页面 ↔ [downstream acknowledged adapter + ChannelServer] ↔ 懒转发 ↔ 上游 ChannelClient ↔ 桌面。
-// 服务面按官方手机白名单 fail-closed（desktop/src/host/windowHostAttachmentRpcPolicy.ts:21-78）。
+// 桥接网关 v2（FIX-01/02/06/07/08/10/15，关闭 REV-01/02/03/04/08）：
+// 页面 ↔ [downstream acknowledged adapter + ChannelServer(deferInit)] ↔ broker/lease ↔ 上游 ChannelClient ↔ 桌面。
+//
+// 与 v1 的关键差异：
+//   REV-02  连接有效性只看 upstream lease（lease.valid），绝不读 ChannelClient.connected
+//           （官方 ChannelClient 没有该属性，v1 的检查让真实链路恒拒绝）。
+//   REV-03  ChannelServer 以 deferInit 构造：构造即发 Initialize（v1）与官方页面
+//           "先收 workspace-bridge-ready 再建 ChannelClient" 的时序相反。v2 先 ready 后
+//           activate()（server.ready()），Initialize 只在页面接收路径建立后发出。
+//   REV-04  V4 身份在网关终结：hello/initialize 不透传（页面 clientId 在本地绑定，
+//           命令 envelope.clientId 重写为上游绑定值），订阅经 broker 合并托管。
+//   REV-05  通道调用经统一调度入口 schedule（与 Codex 同一优先级队列）。
+//   REV-08  白名单带方法级收口：gen-ui 只读 listState、highspeed-card 五方法、
+//           mcp-sync 四方法（windowHostAttachmentRpcPolicy.ts:93-99/185-213）。
 import { randomUUID } from 'node:crypto';
 import {
   createAcknowledgedWebRemoteControlRelayProtocol,
   ChannelServer,
-  ProxyChannel,
   ServiceChannels,
 } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const log = (...parts) => process.stderr.write(`[gateway] ${parts.join(' ')}\n`);
 
-// 官方手机白名单（方法级裁剪的通道在 DEV-11 单独收口；当前整通道放行与官方粒度一致）
+// ---------- 白名单（通道级 + 方法级，fail-closed） ----------
+// 通道集合 = 官方 WEB_REMOTE_REPLAYABLE_ALLOWED_CHANNELS（windowHostAttachmentRpcPolicy.ts:21-78）。
 const MOBILE_ALLOWED_CHANNELS = new Set([
   ServiceChannels.File, ServiceChannels.MediaPreview, ServiceChannels.System, ServiceChannels.Terminal,
   ServiceChannels.Git, ServiceChannels.GitCheckpoint, ServiceChannels.Setting, ServiceChannels.OnboardingRecord,
@@ -25,28 +36,87 @@ const MOBILE_ALLOWED_CHANNELS = new Set([
   ServiceChannels.Plugins, ServiceChannels.PluginManagement, ServiceChannels.Subagents, ServiceChannels.Commands,
   ServiceChannels.Hooks, ServiceChannels.Memory, ServiceChannels.OutputStyle, ServiceChannels.SettingsSync,
   ServiceChannels.Bots, ServiceChannels.Feedback, ServiceChannels.PromptAttachmentTransfer, ServiceChannels.OffPeakTask,
+  // 按方法补发的两条（REV-08）：官方在同文件对 web-remote-replayable attachment 追加注册。
+  'gen-ui',            // IGenUiService.channelName（gen-ui/contract.ts:27）——只读 listState
+  ServiceChannels.HighspeedCard, // highspeed-card —— 本地 attachment 五个受限方法
 ]);
+
+// 方法级收口（官方 scope 函数逐字对齐；未列出的方法一律 feature_disabled，不是静默放行）。
+const METHOD_ALLOW = new Map([
+  // scopeGenUi：SessionPane 发送前 listState 只读上下文（windowHostAttachmentRpcPolicy.ts:206-213）
+  ['gen-ui', new Set(['listState'])],
+  // 本地 Highspeed：读卡/调档入口（:185-195）
+  [ServiceChannels.HighspeedCard, new Set(['getSnapshot', 'prepareTurn', 'invalidateCard', 'getCurrentOwnerKey', 'healthy'])],
+  // McpSync：手机设置页在用的配置方法（:93-99）
+  [ServiceChannels.McpSync, new Set(['loadMcpFromUserDirectory', 'saveMcpToUserDirectory', 'listWorkspaceMcpServerStatuses', 'setWorkspaceMcpTrust'])],
+]);
+
+// 官方 V4 conversation 订阅 family ↔ 通道命令名（与 broker 共用一套事实）。
+const FAMILY_BY_COMMAND = new Map([
+  ['subscribeConversationV4', 'conversation'],
+  ['subscribeSessionsIndexV4', 'sessions-index'],
+  ['subscribeWorkspaceConfigV4', 'workspace-config'],
+  ['unsubscribeConversationV4', 'conversation'],
+  ['unsubscribeSessionsIndexV4', 'sessions-index'],
+  ['unsubscribeWorkspaceConfigV4', 'workspace-config'],
+  ['resyncConversationV4', 'conversation'],
+  ['resyncSessionsIndexV4', 'sessions-index'],
+  ['resyncWorkspaceConfigV4', 'workspace-config'],
+]);
+
+const featureDisabledError = method => {
+  const error = new Error(`feature_disabled: ${method} is not exposed to mobile`);
+  error.kind = 'feature_disabled';
+  error.name = 'FeatureDisabled';
+  return error;
+};
 
 /**
  * 创建一个页面桥会话。
  * params:
- *   getClient(): 当前上游 ChannelClient（代际失效时抛错）
- *   session:    ws2 会话（push(payload) 下发）
- *   target:     {workspacePath, taskId?} 桥绑定目标
- * 返回 {bridgeSessionId, bridge, acceptPayload, degraded, dispose}
+ *   getLease():  当前上游 lease（upstream.acquire()）；lease.valid 失真即按断线处理
+ *   session:     ws2 会话（push(payload) 下发；measureDataFrame(payload) 计量最终序列化）
+ *   target:      {workspacePath, taskId?} 桥绑定目标
+ *   broker:      订阅 broker（hub 进程级单例）
+ *   schedule(task): 统一调度入口（与 Codex 同一队列；默认直接执行）
+ *   generation / recoveryId / bridgeSessionId: 桥身份三元组（与页面适配器严格一致）
+ * 返回 {bridgeSessionId, bridge, acceptPayload, activate, degraded, dispose}
  */
-export function createBridgeGateway({ getClient, session, target, generation = 1, recoveryId = 'rec-' + randomUUID(), bridgeSessionId = randomUUID() }) {
-  // 桥身份三元组 {bridgeSessionId, bridgeGeneration, recoveryId} 必须与下游页面适配器完全一致
-  // （rawIdentityMatches 严格相等；真实链路三值随 workspace-bridge-ready 下发，hub 场景由 hub 分配并在此暴露）
+export function createBridgeGateway({
+  getLease,
+  session,
+  target,
+  broker,
+  schedule = async task => task(),
+  generation = 1,
+  recoveryId = 'rec-' + randomUUID(),
+  bridgeSessionId = randomUUID(),
+}) {
+  if (typeof getLease !== 'function') throw new Error('gateway 需要 getLease');
+  if (!broker) throw new Error('gateway 需要 broker');
+
   let disposed = false;
   let degraded = false;
+  let readyAnnounced = false; // 官方同款闸门：webRemoteControlManager.ts:1289 sendFrame 在 ready 前返回 false
+  let downstreamClientId = null; // 页面 V4 身份：hello 后 initialize 绑定，clientChanged 即拒绝
+  const pageConnectionId = `page-${bridgeSessionId.slice(0, 8)}`;
+
+  // 计量与最终发送用同一序列化形状（REV-07 尾）：ws2 服务端出站帧 = {type:'data', payload, server_ts}。
+  const measureFrameBytes = payload => (typeof session.measureDataFrame === 'function'
+    ? session.measureDataFrame(payload)
+    : Buffer.byteLength(JSON.stringify({ type: 'data', payload, server_ts: 1700000000 })));
+
   const adapter = createAcknowledgedWebRemoteControlRelayProtocol({
     bridgeSessionId,
     bridgeGeneration: generation,
     recoveryId,
-    measureFrameBytes: payload => Buffer.byteLength(JSON.stringify({ type: 'data', payload })),
+    measureFrameBytes,
     sendFrame: payload => {
-      if (disposed || session.tornDown) return false;
+      // 官方桌面同款闸门（webRemoteControlManager.ts:1289-1296）：workspace-bridge-ready
+      // 交付之前出站帧一律返回 false——acknowledged adapter 把帧保留在自己的重放缓冲里，
+      // activate() 开闸后 flushPendingFrames() 按序重放。这保证页面在拿到 ready、建好
+      // adapter/ChannelClient 之后才会收到 Initialize 及任何后续帧（REV-03）。
+      if (disposed || !readyAnnounced || session.tornDown) return false;
       return session.push(payload);
     },
   });
@@ -54,24 +124,156 @@ export function createBridgeGateway({ getClient, session, target, generation = 1
     degraded = true;
     log(`bridge ${bridgeSessionId.slice(0, 8)} degraded: ${fault?.reasonCode}`);
   });
-  const server = new ChannelServer(adapter.protocol, 'hub-gateway');
-  // 懒转发通道：每次调用重新解析当前上游；白名单外的通道名直接拒绝（fail-closed）
-  const upstreamChannel = name => {
+
+  // 页面下行帧的 flow 门控（REV-04 收尾）：页面 saturated 时入队，drained 放行；队列有界。
+  // 注意门控包的是 ChannelServer 的 sink（listener）——帧必须经 server → adapter 编码成
+  // rpc-frame 下发，绝不能绕过 adapter 直写 ws2。
+  const outboundQueue = [];
+  let outboundQueueBytes = 0;
+  const OUTBOUND_BYTES_MAX = 4 * 1024 * 1024; // 计划 4.5：单下游事件待发送预算
+  const flushOutbound = () => {
+    while (!disposed && !session.tornDown && outboundQueue.length && broker.flowOf(pageConnectionId) !== 'saturated') {
+      const { listener, wire } = outboundQueue.shift();
+      outboundQueueBytes -= wire.__bytes ?? measureFrameBytes(wire);
+      try { listener(wire); } catch (error) { log(`帧 sink 失败: ${error?.message}`); }
+    }
+  };
+  const gatedFrameListener = listener => wire => {
+    if (disposed || session.tornDown) return;
+    if (broker.flowOf(pageConnectionId) !== 'saturated') {
+      try { listener(wire); } catch (error) { log(`帧 sink 失败: ${error?.message}`); }
+      return;
+    }
+    const bytes = measureFrameBytes(wire);
+    if (outboundQueueBytes + bytes > OUTBOUND_BYTES_MAX) {
+      log(`bridge ${bridgeSessionId.slice(0, 8)} 页面 saturated 且队列超限 → 官方 buffer-overflow 降级`);
+      dispose('buffer-overflow');
+      return;
+    }
+    outboundQueue.push({ listener, wire, bytes });
+    outboundQueueBytes += bytes;
+  };
+
+  // deferInit=true（REV-03）：构造不发 Initialize；activate() 在 workspace-bridge-ready 交付后调用。
+  const server = new ChannelServer(adapter.protocol, 'hub-gateway', 1000, true);
+
+  // ---- 上游通道解析：lease 有效才允许；对象只按真实接口使用 ----
+  const leaseChannel = name => {
     if (disposed) throw new Error('bridge disposed');
     if (!MOBILE_ALLOWED_CHANNELS.has(name)) throw new Error(`channel not allowed for mobile: ${name}`);
-    const client = getClient();
-    if (!client?.connected) throw new Error('upstream disconnected');
+    const lease = getLease();
+    if (!lease?.valid) throw new Error('upstream disconnected');
+    const client = lease.client;
+    if (!client || typeof client.getChannel !== 'function') throw new Error('upstream disconnected');
     return client.getChannel(name);
   };
+
+  // ---- zcode-agent 通道：V4 身份终结 + broker 托管订阅 + 命令台账 ----
+  // wire 约定（vendor @zcode/rpc ProxyChannel）：toService 把方法调用的全部实参打包成
+  // 数组作为 RPC arg（fromService 侧 apply 展开）。页面侧入口在此解包；向上游透传时
+  // 保持原数组形状（echo 等通用转发依赖这一点）。
+  const agentCall = async (command, args) => {
+    const arg0 = Array.isArray(args) ? args[0] : args;
+    // hello：本地应答（页面拿到下游自己的 connectionId；capabilities 透传上游真实值）。
+    if (command === 'helloConversationV4') {
+      const hello = await broker.upstreamHello();
+      return {
+        ...(hello ?? {}),
+        protocolVersion: 3,
+        clientMode: 'web-remote-replayable',
+        connectionId: pageConnectionId,
+      };
+    }
+    // initialize：本地绑定页面 clientId（clientChanged 语义与官方一致）；绝不透传上游。
+    if (command === 'initializeConversationV4') {
+      const clientId = arg0?.clientId;
+      if (typeof clientId !== 'string' || !clientId) throw new Error('fault.connection.helloRequired');
+      if (downstreamClientId !== null && downstreamClientId !== clientId) throw new Error('fault.connection.clientChanged');
+      downstreamClientId = clientId;
+      return undefined; // 官方返回 void
+    }
+    // 命令：broker 重写 clientId + 台账（回执不明先对账的依据）
+    if (command === 'sendConversationCommandV4') {
+      const lease = getLease();
+      if (!lease?.valid) throw new Error('upstream disconnected');
+      return broker.sendCommand(arg0);
+    }
+    // 对账查询：本地台账（避免上游单 workspace 绑定被页面查询占死）；clock 探测转上游。
+    if (command === 'queryConversationCommandsV4') {
+      if (arg0?.clock) {
+        const lease = getLease();
+        if (!lease?.valid) throw new Error('upstream disconnected');
+        return leaseChannel(ServiceChannels.ZCodeAgent).call(command, args);
+      }
+      return broker.queryCommands(arg0);
+    }
+    // flowState：本地终结（terminal 上游固定拒绝）；gateway 据此门控该页面下行队列。
+    if (command === 'setConnectionFlowStateV4') {
+      const result = broker.flowState({ ...arg0, connectionId: pageConnectionId });
+      if (arg0?.state === 'drained') flushOutbound();
+      return result;
+    }
+    // 订阅三族：broker 合并托管（页面参数不含 topic，broker 按官方规则推导）。
+    const family = FAMILY_BY_COMMAND.get(command);
+    if (family) {
+      const lease = getLease();
+      if (!lease?.valid) throw new Error('upstream disconnected');
+      const workspaceRef = { workspacePath: target.workspacePath };
+      if (command.startsWith('subscribe')) {
+        return broker.subscribe(family, arg0 ?? {}, pageConnectionId, workspaceRef);
+      }
+      if (command.startsWith('unsubscribe')) {
+        return broker.unsubscribe(family, arg0 ?? {}, pageConnectionId);
+      }
+      return broker.resync(family, arg0 ?? {}, pageConnectionId, workspaceRef);
+    }
+    // 其余方法：统一调度后转发上游（REV-05：与 Codex 同一队列）。args 保持原 wire 形状。
+    return schedule(async () => {
+      const lease = getLease();
+      if (!lease?.valid) throw new Error('upstream disconnected');
+      return leaseChannel(ServiceChannels.ZCodeAgent).call(command, args);
+    });
+  };
+
+  const frameEventByFamily = {
+    conversation: 'onDynamicConversationFrame',
+    'sessions-index': 'onDynamicSessionsIndexFrame',
+    'workspace-config': 'onDynamicWorkspaceConfigFrame',
+  };
+  const familyByFrameEvent = new Map(Object.entries(frameEventByFamily).map(([family, event]) => [event, family]));
+
+  const agentListen = (event, arg) => {
+    if (familyByFrameEvent.has(event)) {
+      // 页面帧事件：broker fanout → flow 门控 → ChannelServer sink（listener）→ adapter → ws2。
+      return listener => broker.pageFrameListener(familyByFrameEvent.get(event), pageConnectionId)(gatedFrameListener(listener));
+    }
+    // 其余事件按真实接口转发上游。
+    return leaseChannel(ServiceChannels.ZCodeAgent).listen(event, arg);
+  };
+
+  server.registerChannel(ServiceChannels.ZCodeAgent, {
+    call: (ctx, command, args) => agentCall(command, args),
+    listen: (ctx, event, arg) => agentListen(event, arg),
+  });
+
+  // ---- 其余白名单通道：方法级收口 + 调度转发 ----
   for (const name of MOBILE_ALLOWED_CHANNELS) {
-    // IServerChannel 签名：call(ctx, command, arg, token) / listen(ctx, event, arg)——ctx 在首位；
-    // listen 必须返回"接收器"（server 调 sink(data) 转发给页面），上游 IChannel.listen 返回的是 Event 订阅函数。
+    if (name === ServiceChannels.ZCodeAgent) continue; // 上面已注册
+    const allowedMethods = METHOD_ALLOW.get(name) ?? null;
     server.registerChannel(name, {
-      call: async (ctx, command, args, token) => upstreamChannel(name).call(command, args, token),
-      listen: (ctx, event, arg) => upstreamChannel(name).listen(event, arg),
-      // 上游 IChannel.listen 返回 Event 订阅函数（server 调 sink(data) 注册本地监听并向上游发 EventListen）
+      call: (ctx, command, args, token) => schedule(async () => {
+        if (allowedMethods && !allowedMethods.has(command)) throw featureDisabledError(`${name}.${command}`);
+        return leaseChannel(name).call(command, args, token);
+      }),
+      listen: (ctx, event, arg) => {
+        // listen 必须同步返回订阅函数（ChannelServer 立刻向其注册 sink）。
+        // 官方只按方法注册这些通道（ProxyChannel.fromService 无事件面）：
+        // 事件请求按官方行为交给上游（fromService 未注册的事件上游报错）。
+        return leaseChannel(name).listen(event, arg);
+      },
     });
   }
+
   const bridge = {
     terminalOwnerId: 'hub',
     bridgeSessionId,
@@ -82,6 +284,7 @@ export function createBridgeGateway({ getClient, session, target, generation = 1
     workspacePath: target.workspacePath,
     ...(target.taskId ? { initialTaskId: target.taskId } : {}),
   };
+
   return {
     bridgeSessionId,
     bridge,
@@ -89,6 +292,17 @@ export function createBridgeGateway({ getClient, session, target, generation = 1
     acceptPayload(payload) {
       if (disposed) return;
       adapter.acceptPayload(payload);
+    },
+    /** ws2-service 在下发 workspace-bridge-ready 之后调用：开闸并发出 Initialize（REV-03）。
+     *  顺序与官方一致：先 readyAnnounced=true + flushPendingFrames（重放被闸住的 ack/帧），
+     *  再 server.ready() 发 Initialize。页面按官方顺序"收 ready → 建 adapter/ChannelClient"
+     *  之后才可能收到 Initialize。 */
+    activate() {
+      if (disposed || readyAnnounced) return;
+      readyAnnounced = true;
+      try { adapter.flushPendingFrames(); } catch { /* 闸门刚开，无积压也正常 */ }
+      server.ready();
+      log(`bridge ${bridgeSessionId.slice(0, 8)} activated（ready 已交付，Initialize 已发）`);
     },
     get degraded() { return degraded || adapter.isDegraded(); },
     /** 上游换代/页面断开时终结；发 bridge-degraded 让页面走官方恢复 */

@@ -1,21 +1,32 @@
-// ws2-service 集成测试：ticket 消费、bootstrap 响应结构、桥开目标校验、rpc-frame 直通。
+// ws2-service 集成测试：ticket 消费、bootstrap 响应结构、桥开目标校验、ready→activate 时序。
+// 上游形状 = server.mjs 的真实提供形状（lease + desktopAppVersion + workspacePath），不是旧 {connected}。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { attachWs2Service } from '../hub/ws2-service.mjs';
+import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
 import { createWs2Client } from './helpers/ws2-client.mjs';
 
 function startHub({ upstream }) {
   const server = http.createServer(() => {});
   let currentUpstream = upstream;
+  const broker = createSubscriptionBroker({
+    getClient: () => currentUpstream?.lease?.client ?? null,
+    upstreamClientId: 'client-hub-ws2svc-test',
+  });
   return new Promise(resolve => {
     server.listen(0, '127.0.0.1', () => {
-      const service = attachWs2Service({ server, getUpstream: () => currentUpstream });
-      resolve({ server, service, setUpstream: v => { currentUpstream = v; }, port: server.address().port });
+      const service = attachWs2Service({ server, getUpstream: () => currentUpstream, broker });
+      resolve({ server, service, setUpstream: v => { currentUpstream = v; }, port: server.address().port, broker });
     });
   });
 }
+
+const connectedUpstream = (workspacePath = '/tmp/proj-a') => {
+  const lease = { valid: true, client: { getChannel: () => { throw new Error('no upstream channel in this test'); } } };
+  return { lease, desktopAppVersion: '4.1.2', workspacePath, getClient: () => lease.client };
+};
 
 const closeHub = hub => {
   hub.service.ws2.closeAll('test-end');
@@ -55,9 +66,8 @@ test('ws2-service：ticket 原子消费（重复 token 二连拒）', async () =
   closeHub(hub);
 });
 
-test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理', async () => {
-  const fakeClient = { connected: true, getChannel: () => { throw new Error('no upstream channel in this test'); } };
-  const hub = await startHub({ upstream: { connected: true, desktopAppVersion: '4.1.2', workspacePath: '/tmp/proj-a', getClient: () => fakeClient } });
+test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lease 形状）', async () => {
+  const hub = await startHub({ upstream: connectedUpstream('/tmp/proj-a') });
   const t = hub.service.tickets.issue();
   const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${t.token}`);
   await ws.open();
@@ -70,12 +80,12 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理', asy
   const boot = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'bootstrap-response');
   assert.deepEqual(boot.payload.result.workspaces, [{ workspacePath: '/tmp/proj-a', label: 'proj-a', kind: 'local', connectionState: 'connected' }]);
 
-  // 错误目标 → workspace-bridge-error
+  // 错误目标 → workspace-bridge-error（官方 FailureReason 枚举）
   ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r1', bridgeSessionId: 'bs-wrong', workspaceKey: '/tmp/other' } });
   const err = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-error');
   assert.equal(err.payload.reason, 'workspace-closed');
 
-  // 正确目标 → ready，桥身份与请求一致
+  // 正确目标 → ready（先 ready，网关 activate 在其后：页面对 ready 可见时 Initialize 才可能到）
   const bridgeId = crypto.randomUUID();
   ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r2', bridgeSessionId: bridgeId, workspaceKey: '/tmp/proj-a' } });
   const ready = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-ready');
@@ -83,9 +93,13 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理', asy
   assert.equal(ready.payload.bridge.kind, 'local');
   assert.equal(ready.payload.bridge.workspaceKey, '/tmp/proj-a');
   assert.ok(hub.service.bridges.size === 1);
+  // activate 后的 Initialize（RPC 帧经 adapter 编码为 rpc-frame）应已随后下发
+  const rpcFrame = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'rpc-frame', 2000);
+  assert.ok(rpcFrame, 'activate 后应有 rpc-frame（Initialize）随 ready 之后到达');
 
-  // 上游换代 → 桥全部清理（页面的 session 还开着，会收到 bridge-degraded）
+  // 上游换代 → 桥全部清理 + broker 托管订阅作废（页面的 session 还开着，会收到 bridge-degraded）
   hub.setUpstream(null);
+  hub.broker.resetForGeneration();
   hub.service.onUpstreamGenerationChanged();
   const degraded = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'bridge-degraded');
   assert.equal(degraded.payload.bridgeSessionId, bridgeId);

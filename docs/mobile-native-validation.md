@@ -24,6 +24,7 @@
 
 | ID | 状态 | 结果摘要 | 证据 |
 | --- | --- | --- | --- |
+| --- | --- | --- | --- |
 | PRE-01 | PASS | HEAD `4a4171a`（main，工作区干净）；无项目级 AGENTS.md；适用全局规则已加载 | environment.json#pre01 |
 | PRE-02 | PASS | node@22 v22.23.2 / node@26 v26.7.0 / pnpm 11.24.0(工作区 10.33.2)；磁盘 105Gi；Intel macOS 15.7.9 | environment.json#pre02 |
 | PRE-03 | PASS | vendor 协议 revision `a9fe401e`；官方 UI 检出 HEAD `a4b44451`（/private/tmp，脏：lockfile+bridge-mobile）；桌面 4.1.2；runtime.mjs:21 拒绝远程身份 | environment.json#pre03 |
@@ -31,10 +32,10 @@
 | PRE-05 | PASS | 独立 Playwright 1.66.0-alpha + Chrome 158：双隔离 context、isMobile/hasTouch 生效（带 viewport meta 页 innerWidth=390）、离线切换、trace 写入 | pre05-standalone.mjs 输出 |
 | PRE-06 | PASS | healthz/GET / 均 200；browser-smoke 重跑 PASS（真实令牌登录→列表→隔离→离线→0 pageerror） | browser-smoke 输出 |
 | PRE-07 | PASS | 接入路径盘点完成：测试客户端显式 transport；未改任何全局配置 | environment.json#pre07 |
-| PRE-08 | PASS | 接入门禁落实：方式1 不可行（桌面单窗口架构，实测 Cmd+N 无效、文件菜单无新建窗口）；采用方式3 独占切换并完成机制验证（候选 hub :18791 真实连通桌面、单 owner 顶替语义实测、恢复验证）；桥工作区动态性发现；ake=`new-provider-2/ake_code`；QA 会话与 2.3 触发在 DEV-03 窗口执行 | environment.json#pre08 + pingpong-hub.log |
+| PRE-08 | PASS(接入) / **未过(触发)** | 接入门禁落实：方式1 不可行（桌面单窗口架构，实测 Cmd+N 无效、文件菜单无新建窗口）；采用方式3 独占切换并完成机制验证（候选 hub :18791 真实连通桌面、单 owner 顶替语义实测、恢复验证）；桥工作区动态性发现；ake=`new-provider-2/ake_code`。**REVIEW 拆分（2026-12-04）：「独占接入可用」与「真实交互触发未过」是两回事——真实 ake 问题的触发/回答闭环属 PW-E07，尚未执行** | environment.json#pre08 + pingpong-hub.log |
 | PRE-09 | PASS | 服务器只读盘点：容器 healthy、compose /opt/zcode-bridge/hub、Nginx 443→18790、回滚镜像 rollback-20261203 在位；磁盘 95%（服务器不做大构建） | 会话输出（已转录 runbook） |
 | PRE-10 | PASS | 三令牌分工核实（admin/codex/phone，role 仅由 bearer 决定）；QA 令牌独立且 .local 已 gitignore | 本文件 + .gitignore |
-| PRE-11 | PASS | npm test 20/20（8.1s，HEAD 4a4171a）；web 构建基线后台执行中（结果回填） | existing-tests 基线 |
+| PRE-11 | PASS(基线) / **构建回填已过时** | npm test 基线：原 31 项（4a4171a）→ 本轮 44 项（见 R0-R3 阶段记录）；当时"web 构建基线后台执行中（结果回填）"未回填且产物已不代表当前 HEAD，**构建基线需在新 HEAD 重跑**，不视为已回填 | existing-tests 基线 |
 | PRE-12 | PASS | 本台账 + 缺陷账本 + runbook + 证据目录已建 | docs/mobile-native-*.md |
 
 ## DEV 开发条目
@@ -43,7 +44,7 @@
 | --- | --- | --- | --- |
 | DEV-01 | PASS | build-web.sh 加来源校验（HEAD≠固定提交即拒绝）；构建落盘 build-info.json（buildId=bridgeSha短+uiCommit短，含协议 revision）；许可证链已核（根 AGPL+vendor 分层+NOTICE） | 提交 S0 阶段；hub/web-dist/build-info.json |
 | DEV-02 | PASS | 官方同状态截图 9 张（OCR+a11y 双证据）+ 源码全量盘点（壳结构/功能入口/状态层/服务装配/手机白名单，全部带 file:line）；未确认项 3 个留给行为验证 | docs/mobile-native-feature-inventory.md + .local/<run>/official-reference/ |
-| DEV-03 | RUNNING | ①ws2 端点 4 测试过；②桥接网关 4 测试过（5cbef95）；③ws2 服务层+hub 集成 3 测试过（0b2dccc，npm test 30/30）；④候选页进行中（接续要点见下）；QA 会话+ake 触发在独占窗口执行 | test/ws2*+bridge-gateway |
+| DEV-03 | RUNNING | ①ws2 端点 4 测试过；②桥接网关 4 测试过（5cbef95）；③ws2 服务层+hub 集成 3 测试过（0b2dccc，npm test 30/30）；④候选页进行中（接续要点见下）；QA 会话+ake 触发在独占窗口执行。**R0-R3 修复轮（2026-12-04，本轮）**：REV-01~08 修复落地，npm test 44/44，DEV-03 单元/受控面重验通过；④候选页仍未接线——DEV-03 不能标 PASS | test/upstream-shape+bridge-gateway+ws2-bounds 等 |
 
 **DEV-03④ 候选页接续要点（下一会话直接执行）**：
 1. web/ 换成"桥接官方入口"包：vite resolve.alias 把 `#src/web-remote-control/*`、`@zcode/web` 指到官方检出源码（/tmp 检出不可作唯一来源——先把所需官方文件以 manifest 方式固定进本仓 vendor 或直接 import workspace 包）。
@@ -215,3 +216,40 @@
 | ID | 来源入口 | 状态 | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
 | （待 DEV-02 生成） | | | | |
+
+## R0-R3 修复轮记录（2026-12-04，HEAD b4176e5 起的实施轮）
+
+对应 [NEXT-PLAN](MOBILE-NATIVE-NEXT-PLAN.md) 第 5 节。**本轮为代码实现 + 受控（内存内/本地 socket）验证；
+真实桌面链路、候选页接线、85 项 PW 均未执行，不写成已通过。**
+
+| 项 | 状态 | 内容 | 验证 |
+| --- | --- | --- | --- |
+| FIX-01（REV-01） | DONE | `Upstream.connected` getter + `snapshot()` 统一连接快照（phase/generation/workspacePath/upstreamConnectionId）；server 的 devices/ws-ticket/ws2-service 全部消费同一事实 | test/upstream-shape.test.mjs 三态 + 快照字段 |
+| FIX-02（REV-02） | DONE | `Upstream.acquire()` lease：`{client, generation, workspacePath, valid, release}`；valid 对照持有者 relay+代际；网关/服务只按真实接口用 ChannelClient，绝不读 `.connected`（静态断言 `'connected' in client === false`） | test/upstream-shape.test.mjs 换代/断线/release 三失效路径 |
+| FIX-03（REV-06） | DONE | `tools/native-probe.mjs` 重写：默认 `--via-hub`（POST /v1/admin/probe，hub 进程内同一受管上游）；attach→detail/snooze/respond→detach 生命周期；snooze 改为原生命令 `sendConversationCommandV4 type=snoozeInteractionAutoResolution`（command.ts:342）；`--direct-force` 前置候选端口探测，候选在线即拒绝 | node --check + 模块加载；真实调用待独占窗口（未执行） |
+| FIX-04 | DONE | 本台账 PRE-08/11 拆分与更正；runbook §3 维护控制器、§4 探针、§6 Playwright 项目化依赖更新 | 本文件 + runbook diff |
+| FIX-05（部分） | DONE | `playwright@1.65.2` 进 devDependencies + package-lock.json（npm ci 可复现）；官方检出脏源事实写入 runbook；完整可重建构建 overlay（RVT-09）仍属 DEV-01 后续 | npm ls playwright=1.65.2；require 加载成功 |
+| FIX-06（REV-04a） | DONE | 网关终结页面 V4 身份：hello 本地应答（下游 pageConnectionId）、initialize 本地绑定 clientId（重复/变更按官方 clientChanged）、命令 envelope.clientId 重写为上游绑定值、queryConversationCommandsV4 本地台账（不动上游单 workspace 绑定）、flowState 本地终结（terminal 上游固定拒绝） | test/bridge-gateway.test.mjs #3/#4 |
+| FIX-07（REV-04b） | DONE | `hub/subscription-broker.mjs`：同 (family,topic) 单条上游订阅 + 按 owner 引用计数；页面退订只减引用、归零才上游退订（INV-03）；共享 id 免帧重写；早帧缓冲 ack 后放行；joiner 强制快照恢复 | test/bridge-gateway.test.mjs #5（两下游合并/各自退订/上游帧广播） |
+| FIX-08 | DONE | 命令台账（512 条上限，pending 优先保留）+ 本地对账查询返回官方 CommandAck/'unknown' 形状 | test/bridge-gateway.test.mjs #4 |
+| FIX-09（REV-05） | DONE(代码) | 网关通道调用经 schedule 参数（server 注入即与 Codex 同一优先级队列）；`session-service.submitSend` 拆出，HTTP send 的回复等待移出调度队列（每轮询独立入队）；跨端交错验证（RVT-04 完整行为）待真实/受控调度测试 | node --check + 既有 send 语义保持（npm test） |
+| FIX-10（REV-03） | DONE | ChannelServer deferInit=true + 官方同款 readyAnnounced 闸门（sendFrame 在 ready 前返回 false 由 adapter 重放缓冲托管）；ws2-service 先发 ready 再 activate()（开闸 flush + server.ready() 发 Initialize），不用固定 sleep | test/bridge-gateway.test.mjs #1（activate 前挂起/后可达） |
+| FIX-11（REV-07） | DONE | ws2 收发硬边界：声明长度>1MiB 立即 1009；分片累计>1MiB 收包过程中拒绝；解析缓冲>2MiB 拒绝；发送 4MiB 预算 + drain 30s 超时 → 会话断开（可观察）；`measureDataFrame` 含 server_ts 与最终序列化同形 | test/ws2-bounds.test.mjs 4 例（含慢读者背压 teardown） |
+| FIX-13（部分） | DONE | workspace-bridge-error reason 用官方 `WebRemoteControlFailureReason` 枚举（workspace-closed 等）；bridge-degraded reason 沿官方枚举（buffer-overflow/terminal-owner-ended） | test/ws2-service.test.mjs |
+| FIX-15（REV-08） | DONE | 白名单补 `gen-ui`（只读 listState）与 `highspeed-card`（getSnapshot/prepareTurn/invalidateCard/getCurrentOwnerKey/healthy）；mcp-sync 方法级收口（官方 4 方法）；未列方法一律 feature_disabled，不整通道开放 | test/bridge-gateway.test.mjs #6 |
+| RVT-01 | DONE(受控) | 真实 Upstream/ChannelClient 形状 + 全链路 RPC 往返，无任何手工 connected 替身 | test/upstream-shape + bridge-gateway #2 |
+| RVT-02 | DONE(受控) | 官方页面时序：activate 前页面请求挂起，activate 后可达，无固定 sleep | test/bridge-gateway.test.mjs #1 |
+| RVT-03 | DONE(受控) | 两个下游 clientId 不改上游绑定；同 topic 合并订阅、原样广播；各自取消/重建互不破坏 | test/bridge-gateway.test.mjs #5 |
+| RVT-04 | TODO | 手机与 Codex 同一调度交错、长等待不占位——代码已具备，行为验证待受控调度测试 | - |
+| RVT-05 | TODO | 探针真实读 pending / 原生 snooze / 不创建第二个 owner——代码已具备，待独占窗口真实验证 | - |
+| RVT-06 | DONE(受控) | 分片总量/近上限/慢读者背压有界；正常读者全量送达 | test/ws2-bounds.test.mjs |
+| RVT-07 | DONE(受控) | listState 可用；非白名单方法 feature_disabled；白名单外通道拒绝 | test/bridge-gateway.test.mjs #6 |
+| RVT-08 | DONE(代码) | `tools/candidate-maintain.mjs`：维护锁/PID 核验/原状态恢复/detached 看门狗/陈旧锁接管 | node --check；**夹具验证与最小真实切换未执行**（NEXT-PLAN §3.7） |
+| RVT-09 | TODO | 干净来源+固定 overlay 可重建同候选（DEV-01 overlay/锁文件未做） | - |
+
+**本轮明确未完成（不是 PASS）**：DEV-03④ 官方候选页接线（web/src 未动）；真实桌面链路全部子场景；
+85 项 PW 与官方功能盘点增补项；RVT-04/05/09 行为验证；维护控制器夹具验证；
+生产 Nginx Upgrade 配置（保持未改）；全局/生产安装（保持旧版）。
+
+环境事实：候选端口 18791 本轮未占用；未安装全局包；未改任何全局配置/服务器状态；
+工具链变化 = 项目内新增 playwright devDependency（npm 包，非全局安装，无需桌面环境文档更新）。

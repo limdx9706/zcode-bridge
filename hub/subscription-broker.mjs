@@ -1,0 +1,429 @@
+// 订阅 broker（FIX-06/07/08，关闭 REV-04）。
+//
+// 桌面连接作用域的硬约束（zcodeAgentConnectionScope.ts）：
+//   :398-402  remember() 按 ownershipKey = kind\0workspace\0topic 替换旧订阅路由
+//             ——同一连接上同 topic 的第二条订阅会孤儿化第一条；
+//   :770-775  terminal-client 角色强制 envelope.clientId === 绑定值，否则 fault.command.clientMismatch；
+//   :742-745  setConnectionFlowStateV4 仅 trusted-host-relay 可用（terminal 连接固定拒绝）；
+//   :785      queryConversationCommandsV4 首次查询即绑定单一 workspace。
+//
+// 因此 hub 的唯一上游连接上，每个 (family, topic) 只保留一条 broker 托管的订阅。
+// 关键决策：broker 不改写 subscriptionId——所有消费者（Codex 数据层、各手机页面）
+// 拿到的 ack.subscriptionId 就是上游真实订阅 id；下行帧原样广播。这样：
+//   - 帧无需重写/重组/重分片（分片对共享 id 的所有消费者天然一致）；
+//   - Codex 数据层与页面看到同一订阅身份，seq 区间去重按官方语义工作；
+//   - 页面退订只减 broker 引用计数，归零才向上游退订（INV-03：页面离开不释放 Codex 订阅）。
+//
+// wire 帧格式依据 shared/src/zcode-protocol-v4/{transport,wire}.ts；topic 构造同 transport.ts:1222。
+import { randomUUID } from 'node:crypto';
+
+const log = (...parts) => process.stderr.write(`[broker] ${parts.join(' ')}\n`);
+
+export const BROKER_LIMITS = {
+  ledgerMaxEntries: 512,
+};
+
+// ---------- family 元数据（方法名/事件名/topic 构造，与官方契约一一对应） ----------
+
+const FAMILIES = {
+  conversation: {
+    frameEvent: 'onDynamicConversationFrame',
+    subscribe: 'subscribeConversationV4',
+    unsubscribe: 'unsubscribeConversationV4',
+    resync: 'resyncConversationV4',
+    // 页面发 {sessionId,...}；连接作用域从 sessionId 推 topic（scope:881、transport.ts:1222）。
+    topicOf: params => `conversation/${params.sessionId}`,
+    subscribeParamsOf: (params, inject) => ({ ...params, ...inject }),
+  },
+  'sessions-index': {
+    frameEvent: 'onDynamicSessionsIndexFrame',
+    subscribe: 'subscribeSessionsIndexV4',
+    unsubscribe: 'unsubscribeSessionsIndexV4',
+    resync: 'resyncSessionsIndexV4',
+    topicOf: params => `sessions-index/${params.workspaceIdentity?.trim() || params.workspacePath}`,
+    subscribeParamsOf: (params, inject) => ({ ...params, ...inject }),
+  },
+  'workspace-config': {
+    frameEvent: 'onDynamicWorkspaceConfigFrame',
+    subscribe: 'subscribeWorkspaceConfigV4',
+    unsubscribe: 'unsubscribeWorkspaceConfigV4',
+    resync: 'resyncWorkspaceConfigV4',
+    topicOf: params => `workspace-config/${params.workspaceIdentity?.trim() || params.workspacePath}`,
+    subscribeParamsOf: (params, inject) => ({ ...params, ...inject }),
+  },
+};
+
+const SUBSCRIBE_METHODS = new Map(Object.entries(FAMILIES).map(([family, meta]) => [meta.subscribe, family]));
+const UNSUBSCRIBE_METHODS = new Map(Object.entries(FAMILIES).map(([family, meta]) => [meta.unsubscribe, family]));
+const RESYNC_METHODS = new Map(Object.entries(FAMILIES).map(([family, meta]) => [meta.resync, family]));
+const FAMILY_BY_FRAME_EVENT = new Map(Object.entries(FAMILIES).map(([family, meta]) => [meta.frameEvent, family]));
+const FRAME_EVENTS = new Set(FAMILY_BY_FRAME_EVENT.keys());
+
+export function createSubscriptionBroker({ getClient, upstreamClientId, now = Date.now } = {}) {
+  if (typeof getClient !== 'function') throw new Error('broker 需要 getClient');
+  if (typeof upstreamClientId !== 'string' || !upstreamClientId) throw new Error('broker 需要 upstreamClientId');
+
+  const subs = new Map();        // family\0topic -> {family, topic, upstreamSubscriptionId, refs:Set<ownerId>, resyncChain}
+  const sinks = new Map();       // family -> Map<sinkId, {ownerId, sink}>
+  const frameSources = new Map(); // family -> {count, disposable}
+  const earlyFrames = new Map(); // family -> [{topic, wire, bytes}]（订阅注册前的早帧，ack 回给页面后放行）
+  const EARLY_FRAMES_BYTES_MAX = 8 * 1024 * 1024;
+  let earlyFramesBytes = 0;
+  const ledger = new Map();      // commandId -> {sessionId, ack, at, sourceClientId}
+  const ownerFlows = new Map();  // pageConnectionId -> 'drained' | 'saturated'
+  let disposed = false;
+  let helloPromise = null;
+
+  const keyOf = (family, topic) => `${family}\0${topic}`;
+  const raw = () => {
+    const client = getClient();
+    if (!client) throw Object.assign(new Error('upstream-disconnected'), { code: 'upstream-disconnected' });
+    return client;
+  };
+  const agentChannel = () => raw().getChannel('zcode-agent');
+
+  const recordCommand = (commandId, sessionId, ack, sourceClientId) => {
+    if (!commandId) return;
+    if (ledger.size >= BROKER_LIMITS.ledgerMaxEntries && !ledger.has(commandId)) {
+      // 先淘汰最旧的已结算条目；pending（回执不明）保留以供对账。
+      let dropped = false;
+      for (const [id, entry] of ledger) if (entry.ack) { ledger.delete(id); dropped = true; break; }
+      if (!dropped && ledger.size >= BROKER_LIMITS.ledgerMaxEntries) ledger.delete(ledger.keys().next().value);
+    }
+    ledger.set(commandId, { sessionId: sessionId ?? null, ack: ack ?? null, at: now(), sourceClientId: sourceClientId ?? null });
+  };
+
+  /** 上游 hello（幂等：桌面 helloConversationV4 只读 createHello）。用于取上游 connectionId/capabilities。 */
+  const upstreamHello = async () => {
+    if (!helloPromise) {
+      helloPromise = agentChannel().call('helloConversationV4', undefined).catch(error => {
+        helloPromise = null;
+        throw error;
+      });
+    }
+    return helloPromise;
+  };
+
+  // ---- 上游帧源（每 family 一条 raw listener，refcount） ----
+
+  const ensureFrameSource = family => {
+    let source = frameSources.get(family);
+    if (source) { source.count += 1; return source; }
+    const meta = FAMILIES[family];
+    const handler = wire => {
+      try {
+        const sub = wire?.topic ? subs.get(keyOf(family, wire.topic)) : null;
+        if (!sub) {
+          // 订阅注册前的早帧（官方 scope 有同类 staging）：缓冲，等 ack 交付后放行。
+          const bytes = Buffer.byteLength(JSON.stringify({ type: 'data', payload: wire }));
+          if (earlyFramesBytes + bytes > EARLY_FRAMES_BYTES_MAX) return; // 有界：超限丢弃（消费者走快照恢复）
+          let queue = earlyFrames.get(family);
+          if (!queue) { queue = []; earlyFrames.set(family, queue); }
+          queue.push({ topic: wire?.topic ?? null, wire, bytes });
+          earlyFramesBytes += bytes;
+          return;
+        }
+        const familySinks = sinks.get(family);
+        if (!familySinks?.size) return;
+        for (const entry of familySinks.values()) {
+          try { entry.sink(wire); } catch (error) { log(`sink 失败: ${error?.message}`); }
+        }
+      } catch (error) { log(`帧分发失败: ${error?.message}`); }
+    };
+    // workspace 参数：hub 上游只桥一个本地工作区；空 target 由桌面按当前 attachment 解析。
+    const subscribe = agentChannel().listen(meta.frameEvent, {});
+    const disposable = typeof subscribe === 'function' ? subscribe(handler) : null;
+    source = { count: 0, disposable };
+    frameSources.set(family, source);
+    return source;
+  };
+
+  const releaseFrameSource = family => {
+    const source = frameSources.get(family);
+    if (!source) return;
+    source.count -= 1;
+    if (source.count <= 0) {
+      try { source.disposable?.dispose?.(); } catch { /* 已断开 */ }
+      frameSources.delete(family);
+    }
+  };
+
+  // ---- 订阅生命周期 ----
+
+  const getOrCreateSub = (family, topic) => {
+    const key = keyOf(family, topic);
+    let sub = subs.get(key);
+    if (!sub) {
+      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), resyncChain: Promise.resolve() };
+      subs.set(key, sub);
+    }
+    return sub;
+  };
+
+  /** 共享订阅上新消费者需要初始状态：强制一次上游快照（广播）。
+   *  不按新消费者的 base 做增量恢复——共享订阅的增量恢复会把旧区间 delta 重放给所有消费者；
+   *  快照对官方 store 是权威替换语义，永远安全。串行化避免并发 resync 交错。 */
+  const scheduleSharedSnapshot = sub => {
+    sub.resyncChain = sub.resyncChain.then(async () => {
+      if (sub.upstreamSubscriptionId == null || !subs.has(keyOf(sub.family, sub.topic))) return;
+      try {
+        await agentChannel().call(FAMILIES[sub.family].resync, [{
+          subscriptionId: sub.upstreamSubscriptionId, base: null, forceSnapshot: true,
+        }]);
+      } catch (error) { log(`共享订阅快照失败（消费者走恢复流程）: ${error?.message}`); }
+    }).catch(() => { /* 链不因单次失败断掉 */ });
+    return sub.resyncChain;
+  };
+
+  /**
+   * 订阅入口（gateway 页面通道 + wrapped 上游通道共用）。
+   * 返回 {ack}，ack.subscriptionId === 上游真实订阅 id（共享，不改写）。
+   */
+  const subscribeImpl = async (family, params, ownerId, workspaceRef = {}) => {
+    const meta = FAMILIES[family];
+    const topic = meta.topicOf(params);
+    if (!topic || topic.endsWith('/undefined') || topic.endsWith('/null')) {
+      throw Object.assign(new Error('fault.subscription.invalidTopic'), { code: 'fault.subscription.invalidTopic' });
+    }
+    const sub = getOrCreateSub(family, topic);
+    if (sub.upstreamSubscriptionId != null) {
+      // 已有共享订阅：引用 +1；新消费者需要初始状态 → 定向快照（广播）
+      sub.refs.add(ownerId);
+      await scheduleSharedSnapshot(sub);
+      return { ack: { subscriptionId: sub.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' }, shared: true };
+    }
+    // 首订：建立上游订阅。注入可信面（连接作用域经 withTrustedConnection 注入 connectionId/clientMode；
+    // hub 直连必须自己带）——上游 clientId 绑定值来自 connectProtocol 已完成的 V4 握手。
+    const hello = await upstreamHello();
+    const upstreamParams = meta.subscribeParamsOf(params, {
+      connectionId: hello?.connectionId,
+      clientMode: 'web-remote-replayable',
+      ...workspaceRef,
+    });
+    const created = await agentChannel().call(meta.subscribe, [upstreamParams]);
+    if (!created?.ack?.subscriptionId) {
+      subs.delete(keyOf(family, topic));
+      throw Object.assign(new Error('fault.subscription.noAck'), { code: 'fault.subscription.noAck' });
+    }
+    sub.upstreamSubscriptionId = created.ack.subscriptionId;
+    sub.refs.add(ownerId);
+    ensureFrameSource(family);
+    // 初始快照帧可能早于本响应到达：缓冲已在 handler 中生效；此刻安排放行
+    // （setTimeout 宏任务保证在 ChannelServer 写出 subscribe 响应之后投递）。
+    flushEarlyFrames(family, topic);
+    return { ack: created.ack, shared: false };
+  };
+
+  /** 早帧放行：ack 已写入响应之后（宏任务）按上游到达顺序投递。 */
+  const flushEarlyFrames = (family, topic) => {
+    const queue = earlyFrames.get(family);
+    if (!queue?.length) return;
+    const rest = [];
+    const deliverable = [];
+    for (const item of queue) {
+      if (item.topic === topic) deliverable.push(item);
+      else rest.push(item);
+    }
+    earlyFrames.set(family, rest);
+    if (!rest.length) earlyFrames.delete(family);
+    if (deliverable.length) {
+      setTimeout(() => {
+        const familySinks = sinks.get(family);
+        if (!familySinks?.size) return;
+        for (const item of deliverable) {
+          for (const entry of familySinks.values()) {
+            try { entry.sink(item.wire); } catch (error) { log(`早帧 sink 失败: ${error?.message}`); }
+          }
+        }
+      }, 0);
+    }
+  };
+
+  /** 退订：只减该 owner 的引用；归零才向上游退订并释放帧源。 */
+  const unsubscribeImpl = async (family, params, ownerId) => {
+    // 页面可能带 subscriptionId（共享 id）；也可由 owner+family 反查（页面退订参数不含 topic）。
+    let target = null;
+    if (params?.subscriptionId) {
+      for (const sub of subs.values()) {
+        if (sub.family === family && sub.upstreamSubscriptionId === params.subscriptionId && sub.refs.has(ownerId)) { target = sub; break; }
+      }
+    } else {
+      for (const sub of subs.values()) if (sub.family === family && sub.refs.has(ownerId)) { target = sub; break; }
+    }
+    if (!target) return; // 幂等：未知/已退订（官方 scope 同语义）
+    target.refs.delete(ownerId);
+    if (target.refs.size > 0) return;
+    subs.delete(keyOf(family, target.topic));
+    releaseFrameSource(family);
+    try {
+      await agentChannel().call(FAMILIES[family].unsubscribe, [{
+        topic: target.topic, subscriptionId: target.upstreamSubscriptionId,
+      }]);
+    } catch (error) { log(`上游退订失败（换代时随连接清理）: ${error?.message}`); }
+  };
+
+  /** 重同步：页面带自己的 subscriptionId（== 共享上游 id），base 不透传——
+   *  共享订阅的增量恢复会重放旧区间给所有消费者；统一强制快照。 */
+  const resyncImpl = async (family, params, ownerId, workspaceRef = {}) => {
+    const meta = FAMILIES[family];
+    const target = params?.subscriptionId
+      ? [...subs.values()].find(sub => sub.family === family && sub.upstreamSubscriptionId === params.subscriptionId && sub.refs.has(ownerId))
+      : null;
+    if (!target) throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+    await scheduleSharedSnapshot(target);
+    return { ack: { subscriptionId: target.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' } };
+  };
+
+  const forwardResync = async (family, wireArgs) => agentChannel().call(FAMILIES[family].resync, wireArgs); // wire 形状原样（数组）
+
+  // ---- 对外接口 ----
+
+  return {
+    /**
+     * 包装上游 zcode-agent 通道（upstream.mjs environment.services 使用；
+     * Codex 数据层/nativeRequest 全部经此）。只拦截命令与订阅面，listen 全部透传
+     * （Codex 数据层需要原始上游帧，帧内 subscriptionId 与其 ack 一致）。
+     */
+    wrappedAgentChannel() {
+      return {
+        call: async (command, wireArgs, token) => {
+          if (disposed) throw new Error('broker disposed');
+          // toService 约定：wireArgs = 参数数组（fromService 侧 apply 展开）。
+          const arg0 = Array.isArray(wireArgs) ? wireArgs[0] : wireArgs;
+          const subscribeFamily = SUBSCRIBE_METHODS.get(command);
+          const unsubscribeFamily = UNSUBSCRIBE_METHODS.get(command);
+          const resyncFamily = RESYNC_METHODS.get(command);
+          if (subscribeFamily) {
+            const { ack } = await subscribeImpl(subscribeFamily, arg0 ?? {}, 'codex');
+            return { ack };
+          }
+          if (unsubscribeFamily) return unsubscribeImpl(unsubscribeFamily, arg0 ?? {}, 'codex');
+          if (resyncFamily) {
+            // Codex 数据层可能带 base 做增量恢复（resume 语义）——它自持水位，
+            // 与其他消费者的去重按 seq 区间工作；wire 形状透传保真。
+            return forwardResync(resyncFamily, wireArgs ?? []);
+          }
+          if (command === 'sendConversationCommandV4') {
+            const envelope = { ...(arg0?.envelope ?? {}) };
+            const sourceClientId = envelope.clientId ?? null;
+            envelope.clientId = upstreamClientId; // terminal-client 绑定校验（scope:772）
+            const ack = await agentChannel().call(command, [{ ...(arg0 ?? {}), envelope }], token);
+            recordCommand(envelope.commandId, envelope.sessionId, ack ?? { status: 'failed', reasonCode: 'upstream-no-ack' }, sourceClientId);
+            return ack;
+          }
+          if (command === 'queryConversationCommandsV4') {
+            if (arg0?.clock) return agentChannel().call(command, wireArgs, token); // 纯时钟探测走桌面
+            const results = (arg0?.commands ?? []).map(item => {
+              const entry = item?.commandId ? ledger.get(item.commandId) : null;
+              return {
+                key: { sessionId: item?.sessionId ?? null, commandId: item?.commandId ?? '' },
+                result: entry?.ack ?? 'unknown',
+              };
+            });
+            return { results };
+          }
+          if (command === 'setConnectionFlowStateV4') {
+            // 上游 terminal-client 拒绝 flowState；本地消纳（直连调用方不依赖它）。
+            return {};
+          }
+          return agentChannel().call(command, wireArgs, token); // 其余方法 wire 形状透传
+        },
+        listen: (event, arg) => agentChannel().listen(event, arg),
+      };
+    },
+
+    /** 页面侧订阅（gateway zcode-agent 通道 handler）。 */
+    subscribe: (family, params, ownerId, workspaceRef) => subscribeImpl(family, params, ownerId, workspaceRef),
+    unsubscribe: (family, params, ownerId) => unsubscribeImpl(family, params, ownerId),
+    resync: (family, params, ownerId, workspaceRef) => resyncImpl(family, params, ownerId, workspaceRef),
+
+    /**
+     * 页面帧事件（gateway listen handler）：注册 sink，fanout 原始 wire 帧。
+     * 返回 Event 风格订阅函数（listener => disposable），签名与 IChannel.listen 一致。
+     */
+    pageFrameListener(family, ownerId) {
+      return listener => {
+        const sinkId = randomUUID();
+        let familySinks = sinks.get(family);
+        if (!familySinks) { familySinks = new Map(); sinks.set(family, familySinks); }
+        familySinks.set(sinkId, { ownerId, sink: wire => listener(wire) });
+        ensureFrameSource(family);
+        return {
+          dispose: () => {
+            familySinks?.delete(sinkId);
+            if (!familySinks?.size) sinks.delete(family);
+            releaseFrameSource(family);
+          },
+        };
+      };
+    },
+
+    /** 页面命令：重写 clientId → 上游（数组 wire 形状）→ 台账。 */
+    async sendCommand(args) {
+      const envelope = { ...(args?.envelope ?? {}) };
+      const sourceClientId = envelope.clientId ?? null;
+      envelope.clientId = upstreamClientId;
+      const ack = await agentChannel().call('sendConversationCommandV4', [{ ...args, envelope }]);
+      recordCommand(envelope.commandId, envelope.sessionId, ack ?? { status: 'failed', reasonCode: 'upstream-no-ack' }, sourceClientId);
+      return ack;
+    },
+
+    /** 本地对账查询；clock 探测返回 null（调用方转上游）。 */
+    queryCommands(args) {
+      if (args?.clock) return null;
+      const results = (args?.commands ?? []).map(item => {
+        const entry = item?.commandId ? ledger.get(item.commandId) : null;
+        return {
+          key: { sessionId: item?.sessionId ?? null, commandId: item?.commandId ?? '' },
+          result: entry?.ack ?? 'unknown',
+        };
+      });
+      return { results };
+    },
+
+    /** 页面 flowState 终结：记录 per-connection 状态，gateway 据此门控下行队列；
+     *  绝不透传上游（terminal-client 固定拒绝）。 */
+    flowState(params) {
+      if (!params?.connectionId) return {};
+      if (params.state === 'saturated' || params.state === 'drained') ownerFlows.set(params.connectionId, params.state);
+      else if (params.state === 'closed') ownerFlows.delete(params.connectionId);
+      return {};
+    },
+
+    flowOf: connectionId => ownerFlows.get(connectionId) ?? 'drained',
+
+    upstreamHello,
+
+    /** 上游换代清理：全部托管订阅与 flow 状态作废（它们挂在已死的上游订阅上）。 */
+    resetForGeneration() {
+      subs.clear();
+      for (const source of frameSources.values()) {
+        try { source.disposable?.dispose?.(); } catch { /* 已断开 */ }
+      }
+      frameSources.clear();
+      earlyFrames.clear();
+      earlyFramesBytes = 0;
+      ownerFlows.clear();
+      helloPromise = null;
+      // 台账保留：commandId 对账跨换代有效（INV-06：回执不明先对账，不盲目重发）。
+    },
+
+    stats() {
+      return {
+        subs: [...subs.values()].map(sub => ({
+          family: sub.family, topic: sub.topic,
+          subscriptionId: sub.upstreamSubscriptionId?.slice(0, 8),
+          refs: sub.refs.size,
+        })),
+        sinks: Object.fromEntries([...sinks.entries()].map(([family, map]) => [family, map.size])),
+        ledger: ledger.size,
+        flows: Object.fromEntries(ownerFlows),
+      };
+    },
+
+    dispose() {
+      disposed = true;
+      this.resetForGeneration();
+    },
+  };
+}

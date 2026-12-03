@@ -4,9 +4,34 @@
   "description": "ZCode desktop conversations as a portable CLI and stdio MCP server, with direct relay and shared hub transports.",
   "type": "module",
   "license": "AGPL-3.0-only",
-  "engines": { "node": ">=22" },
-  "bin": { "zcode-bridge": "bin/zcode-remote.mjs", "zcode-remote": "bin/zcode-remote.mjs" },
-  "files": ["bin", "lib", "mcp", "vendor", "README.md", "README.en.md", "LICENSE", "NOTICE"],
-  "scripts": { "test": "node --test test/*.test.mjs" },
-  "keywords": ["zcode", "mcp", "cli", "codex", "claude-code"]
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "zcode-bridge": "bin/zcode-remote.mjs",
+    "zcode-remote": "bin/zcode-remote.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "mcp",
+    "vendor",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "zcode",
+    "mcp",
+    "cli",
+    "codex",
+    "claude-code"
+  ],
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
 }

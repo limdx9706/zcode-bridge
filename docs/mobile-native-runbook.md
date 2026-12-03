@@ -11,8 +11,8 @@
 | Node（官方 UI 构建） | `/usr/local/opt/node@26/bin/node` = v26.7.0 |
 | pnpm | 全局 11.24.0；官方工作区按 packageManager 用 10.33.2 |
 | Chrome（独立 Playwright） | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`（158） |
-| Playwright 模块（过渡期） | `/Users/lidongxin/.npm/_npx/9833c18b2d85bc59/node_modules/playwright`（1.66.0-alpha；最终测试工程必须项目化锁定，见 DEV-17） |
-| 官方 UI 检出（缓存） | `/private/tmp/zcode-web-build/repo` @ a4b44451（临时目录，DEV-01 会固定正式来源） |
+| Playwright 模块 | **已项目化锁定**（FIX-05，2026-12-04）：`package.json` devDependencies `playwright@1.65.2` + `package-lock.json`；`npm ci` 可复现，不再依赖 npx 缓存（旧缓存路径仅作历史参考） |
+| 官方 UI 检出（缓存） | `/private/tmp/zcode-web-build/repo` @ a4b44451（临时目录，DEV-01 会固定正式来源；注意其工作区有未提交改动：pnpm-lock.yaml 修改 + packages/bridge-mobile/ 未跟踪——重建来源校验见 FIX-05/RVT-09） |
 | 截图读取 | `node` 无关；`bin-derived/screenshot-reader`（由 `swiftc -O tools/screenshot-reader.swift -o bin-derived/screenshot-reader` 编译；重编译命令同左） |
 
 项目根目录：`/Users/lidongxin/Desktop/杂事/zcode-remote-bridge`（下称 `$ROOT`）。
@@ -45,7 +45,26 @@ curl -s http://127.0.0.1:18791/healthz
 **桌面桥槽位严格单 owner（已实测）：候选与生产的调用会互相顶替并各自静默重连（乒乓）。
 真实窗口期间必须保证只有一个 hub 连接目标。**
 
-切换前检查（每步都要留下命令输出证据）：
+优先使用维护控制器（RVT-08，2026-12-04 落地）——它封装了下面全部手工步骤并带
+维护锁、PID 核验、独立看门狗与"恢复原状态"语义：
+
+```sh
+cd $ROOT
+node tools/candidate-maintain.mjs status        # 看当前锁/候选/生产状态
+node tools/candidate-maintain.mjs start         # 开窗：停生产容器 → 起候选 → healthz
+node tools/candidate-maintain.mjs stop          # 关窗：先停候选 → 按原状态恢复生产
+# 异常兜底（看门狗自动调用，也可人工执行）：
+node tools/candidate-maintain.mjs recover
+```
+
+- 锁文件：`.local/mobile-native/<run-id>/maintain-lock-<run-id>.json`（0600），记录
+  操作者、原容器状态、候选 PID、恢复命令；stop 前核验 PID 仍是 `hub/server.mjs` 进程。
+- 看门狗：detached 子进程轮询 lock——持有者进程失联或超过窗口（默认 3600s，`--keep-window`
+  可调）自动 recover；recover 先杀候选（失去桥槽资格）再恢复生产，避免双 owner。
+- 恢复语义：`productionBefore=running` 才 `docker start`；原本就停的不误启动。
+  恢复错误写入锁文件并给最小人工命令（`ssh tencent 'docker start zcode-bridge-hub'`）。
+
+手工流程（控制器不可用时的兜底，步骤与控制器一致）：
 
 ```sh
 # 1) 生产 hub 状态（切换前基线）
@@ -96,21 +115,27 @@ curl -s -m 100 -H "authorization: Bearer $TOKEN" "https://zcode-bridge.ldx9706.c
 异常回滚：任何一步失败，立即执行步骤 7→8→9；生产镜像回滚见 `deploy/deploy.sh`
 所在 compose（`/opt/zcode-bridge/hub`，回滚镜像 `zcode-bridge-hub:rollback-20261203`）。
 
-## 4. 原生服务探针（仅独占窗口内使用）
+## 4. 原生服务探针（FIX-03，2026-12-04 重写）
 
-direct relay 会顶替 hub 槽位，所以 `tools/native-probe.mjs` 只能在候选窗口内运行
-（此时生产 hub 容器已停，不会冲突）：
+**默认经候选 hub 的同一受管上游执行**（`/v1/admin/probe`，hub 进程内跑 nativeRequest），
+不再建立 direct 桌面连接——direct 会顶替候选的桥槽位，禁止在候选在线时使用：
 
 ```sh
 cd $ROOT
-# 观察会话快照（pendingInteractions/inputRouting/revision）
+# 观察会话快照（attach → detail → detach；pendingInteractions/inputRouting/revision）
 node tools/native-probe.mjs snapshot --workspace <工作区路径> --session sess_xxx
-# 探测/暂停 QA 交互的自动结束（4.1.2 是否提供该服务会如实返回）
+# 探测/暂停 QA 交互的自动结束（原生命令 sendConversationCommandV4
+# type=snoozeInteractionAutoResolution，非服务方法；返回桌面 CommandAck）
 node tools/native-probe.mjs snooze --workspace <路径> --session sess_xxx --interaction <id>
-# 测试遗留 pending 的兜底清理
+# 测试遗留 pending 的兜底清理（attach → respond → detach）
 node tools/native-probe.mjs resolve --workspace <路径> --session sess_xxx --interaction <id> --option <optionId>
 node tools/native-probe.mjs resolve --workspace <路径> --session sess_xxx --interaction <id> --answer '{"text":"..."}'
 ```
+
+- 管理令牌默认从候选 `candidate-hub/env.json` 读取（0600，不回显）；也可 `--admin-token` 或
+  `--via-hub http://127.0.0.1:18791` 指定。
+- **direct 救援通道**：`--direct-force` 只在候选 hub 未运行（端口探测拒绝即退出）且独立于
+  正式验收窗口时使用；runbook 的"只停生产容器即可跑 direct"是旧行为，作废。
 
 ## 5. QA 会话与真实交互触发（计划 2.3；DEV-03 窗口内首次执行）
 
@@ -138,9 +163,10 @@ node tools/native-probe.mjs resolve --workspace <路径> --session sess_xxx --in
 
 - MCP（可见页面操作、结构树）：扩展模式，无隔离 context（`Not allowed` 已知限制）；
   首连会弹前台，之后复用标签页、留在后台。
-- Bash + 独立 Playwright（手机仿真、隔离、离线、trace）：过渡期样板
-  `node .local/mobile-native/$RUN_ID/pre05-standalone.mjs`；
-  正式 suite 由 DEV-17 建立在 `test/`（项目化锁定依赖后，运行命令回填此处）。
+- Bash + 独立 Playwright（手机仿真、隔离、离线、trace）：**依赖已项目化锁定**
+  （`npm ci` 后 `require('playwright')`，1.65.2 + 系统 Chrome 158）；
+  过渡期样板 `node .local/mobile-native/$RUN_ID/pre05-standalone.mjs` 仍可对照；
+  正式 suite 由 DEV-17 建立在 `test/`（运行命令回填此处）。
 - 截图查看：`bin-derived/screenshot-reader <png> [--crop X,Y,W,H] [--sample X,Y,...]`
   （见台账头部说明：LLM 视觉通道缺失，OCR 结构化读取为当前查看方式）。
 

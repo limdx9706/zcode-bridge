@@ -4,18 +4,21 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRelay } from '../vendor/codex-mobile-bridge/zcode-official/runtime.mjs';
 import { nativeRequest } from '../vendor/codex-mobile-bridge/renderer.mjs';
+import { ProxyChannel, ServiceChannels } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`);
 
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
-  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000, onGenerationChanged = null }) {
+  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null }) {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
     this.reconnectBudgetMs = reconnectBudgetMs;
     this.onGenerationChanged = onGenerationChanged;
+    // channelWrapper(name, rawChannel)：环境服务经它包装（broker 拦截订阅/命令面，FIX-06/07）。
+    this.channelWrapper = channelWrapper;
     this.relay = null;
     this.environment = null;
     this.connecting = null;
@@ -26,9 +29,29 @@ export class Upstream {
     this.state = { connected: false, connecting: false, desktopAppVersion: null, bridgeWorkspace: null, error: null };
   }
 
-  /** 当前上游 ChannelClient（ws2 网关按需解析通道用）；未连接返回 null。 */
+  #buildServices(relay) {
+    const rawAgent = relay.client.getChannel(ServiceChannels.ZCodeAgent);
+    const agentChannel = this.channelWrapper
+      ? this.channelWrapper(ServiceChannels.ZCodeAgent, rawAgent)
+      : rawAgent;
+    return {
+      ...relay.services,
+      zcodeAgentService: ProxyChannel.toService(agentChannel),
+    };
+  }
+
+  /** 当前上游 ChannelClient（ws2 网关按需解析通道用）；未连接返回 null。
+   *  注意：ChannelClient 没有 connected 属性（REV-02），连接有效性只能看持有者（relay）。 */
   getClient() {
     return this.relay?.connected ? (this.relay.client ?? null) : null;
+  }
+
+  /**
+   * 连接有效性唯一事实：relay 的 getter（protocol.connected）。
+   * 所有消费者（HTTP 设备、ticket、ws2、网关）必须经这里或 snapshot() 读，禁止各自判断。
+   */
+  get connected() {
+    return Boolean(this.relay?.connected);
   }
 
   /** 当前桥工作区（协议在连接时选定的本地工作区，动态事实）。 */
@@ -36,8 +59,58 @@ export class Upstream {
     return this.relay?.connected ? (this.relay.bridge?.workspaceKey ?? null) : null;
   }
 
+  /** 桌面 V4 握手后分配的 connectionId（上游连接身份；下游各自另配，绝不复用）。 */
+  get upstreamConnectionId() {
+    return this.relay?.connected ? (this.relay.ownerEpoch?.split(':')?.[1] ?? null) : null;
+  }
+
   get info() {
-    return { ...this.state, queued: this.queue.length };
+    return { ...this.state, connected: this.connected, queued: this.queue.length };
+  }
+
+  /** 统一连接快照：设备列表、ticket、ws2、网关共用同一事实（REV-01）。
+   *  phase: disconnected | connecting | connected；generation 用于换代对账。 */
+  snapshot() {
+    const connected = this.connected;
+    const phase = connected ? 'connected' : (this.connecting ? 'connecting' : 'disconnected');
+    return {
+      phase,
+      connected,
+      connecting: Boolean(this.connecting),
+      generation: this.generation,
+      desktopAppVersion: connected ? (this.state.desktopAppVersion ?? null) : null,
+      bridgeWorkspace: connected ? (this.state.bridgeWorkspace ?? null) : null,
+      workspacePath: this.workspacePath,
+      upstreamConnectionId: this.upstreamConnectionId,
+      error: connected ? null : (this.state.error ?? null),
+      queued: this.queue.length,
+    };
+  }
+
+  /**
+   * 取得一份上游 lease（FIX-02）：把"连接有效"与"ChannelClient 对象"分开。
+   * lease.valid 每次读取都对照持有者的当前 relay 与代际——换代/断线立即失真；
+   * 通道对象只按真实接口使用（getChannel/call/listen），绝不读 client.connected。
+   */
+  acquire() {
+    if (!this.relay?.connected || !this.environment) {
+      throw Object.assign(new Error('upstream-disconnected'), { code: 'upstream-disconnected' });
+    }
+    const upstream = this;
+    const relayAtAcquire = this.relay;
+    const generationAtAcquire = this.generation;
+    let released = false;
+    return {
+      generation: generationAtAcquire,
+      client: this.relay.client ?? null,
+      workspacePath: this.relay.bridge?.workspaceKey ?? null,
+      upstreamConnectionId: this.upstreamConnectionId,
+      get valid() {
+        return !released && !upstream.closed && upstream.relay === relayAtAcquire &&
+          generationAtAcquire === upstream.generation && Boolean(relayAtAcquire.connected);
+      },
+      release() { released = true; },
+    };
   }
 
   async connect() {
@@ -58,7 +131,8 @@ export class Upstream {
             throw Object.assign(new Error('upstream-superseded'), { code: 'upstream-superseded' });
           }
           const environment = {
-            services: relay.services,
+            // zcodeAgentService 经 channelWrapper（默认原样）；其余服务用 relay 原装代理。
+            services: this.#buildServices(relay),
             contexts: [],
             state: relay.state,
             storage: relay.storage,

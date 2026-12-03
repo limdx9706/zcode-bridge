@@ -37,17 +37,19 @@ export function createTicketStore() {
 /**
  * 挂载 ws2 业务端点。
  * deps:
- *   getUpstream(): { connected, desktopAppVersion, workspacePath, getClient } | null
- *     workspacePath=当前桥工作区（目标隔离的权威事实），getClient()=上游 ChannelClient
+ *   getUpstream(): { lease, desktopAppVersion, workspacePath, getClient } | null
+ *     lease=上游 lease（.valid/.client，FIX-02）；workspacePath=桥绑定工作区（目标隔离权威事实）。
+ *   broker:        订阅 broker（FIX-06/07）
+ *   schedule(task): 统一调度入口（FIX-09，与 Codex 同一队列）
  */
-export function attachWs2Service({ server, getUpstream }) {
+export function attachWs2Service({ server, getUpstream, broker, schedule }) {
   const tickets = createTicketStore();
   const bridges = new Map(); // terminalSid -> { gateway, workspacePath }
   const viewStates = new Map(); // terminalSid -> viewState（DEV-16 恢复用）
 
   const workspaceTarget = () => {
     const up = getUpstream();
-    if (!up?.connected || !up.workspacePath) return [];
+    if (!up?.lease?.valid || !up.workspacePath) return [];
     return [{
       workspacePath: up.workspacePath,
       label: path.basename(up.workspacePath),
@@ -60,7 +62,7 @@ export function attachWs2Service({ server, getUpstream }) {
     server,
     path: '/ws2/terminal',
     takeTicket: url => tickets.consume(url.searchParams.get('token')),
-    pairStatus: () => Boolean(getUpstream()?.connected),
+    pairStatus: () => Boolean(getUpstream()?.lease?.valid),
     onPayload: (payload, session) => {
       const type = payload?.zcode_type;
       if (type === 'bootstrap-request') {
@@ -84,8 +86,8 @@ export function attachWs2Service({ server, getUpstream }) {
       if (type === 'workspace-bridge-open') {
         const up = getUpstream();
         const requested = payload.workspaceKey;
-        if (!up?.connected || !up.workspacePath || requested !== up.workspacePath) {
-          // 目标隔离：页面只能桥到上游实际绑定的工作区，不能挑别的路径
+        if (!up?.lease?.valid || !up.workspacePath || requested !== up.workspacePath) {
+          // 目标隔离：页面只能桥到上游实际绑定的工作区（reason 用官方 FailureReason 枚举）
           session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: 'workspace-closed', error: 'workspace not bridgeable on this hub' });
           return;
         }
@@ -94,11 +96,15 @@ export function attachWs2Service({ server, getUpstream }) {
           bridgeSessionId: payload.bridgeSessionId,
           generation: payload.bridgeGeneration ?? 1,
           ...(payload.recoveryId ? { recoveryId: payload.recoveryId } : {}),
-          getClient: () => up.getClient(),
+          getLease: () => (up.lease?.valid ? up.lease : null),
+          broker,
+          ...(typeof schedule === 'function' ? { schedule } : {}),
           session,
           target: { workspacePath: up.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
         });
         bridges.set(session.terminalSid, { gateway, workspacePath: up.workspacePath });
+        // 时序关键（REV-03/FIX-10）：先交付 ready（页面据此创建 adapter/ChannelClient 与
+        // pendingRelayProtocol），再 activate() 发 Initialize——不用固定 sleep。
         session.push({
           zcode_type: 'workspace-bridge-ready',
           requestId: payload.requestId,
@@ -107,6 +113,7 @@ export function attachWs2Service({ server, getUpstream }) {
           recoveryId: gateway.bridge.recoveryId,
           bridge: gateway.bridge,
         });
+        gateway.activate();
         log(`bridge open for ${session.terminalSid.slice(0, 8)} -> ${up.workspacePath}`);
         return;
       }

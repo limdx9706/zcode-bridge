@@ -6,9 +6,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { createSessionService } from '../lib/session-service.mjs';
+import { summarizeMessage } from '../lib/terminal.mjs';
 import { Upstream } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
 import { attachWs2Service } from './ws2-service.mjs';
+import { createSubscriptionBroker } from './subscription-broker.mjs';
+import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const VERSION = '0.3.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
@@ -59,15 +62,28 @@ const needCreds = () => {
   return creds;
 };
 
-// ---------- 常驻上游（阶段 2） ----------
+// ---------- 常驻上游（阶段 2；FIX-06/07 起 broker 托管订阅与命令台账） ----------
 let upstream = null;
 let ws2Service = null; // attachWs2Service 返回值；upstream 建立后回调通知换代
+// broker 在 hub 进程级单例：Codex 数据层（channelWrapper）与手机网关共用同一订阅事实。
+const broker = createSubscriptionBroker({
+  getClient: () => {
+    const up = upstream;
+    return up && !up.closed && up.connected ? up.getClient() : null;
+  },
+  upstreamClientId: getV4ClientId(),
+});
 const getUpstream = () => {
   const creds = needCreds();
   if (!upstream || upstream.closed) {
     upstream = new Upstream({
       jwt: creds.jwt, link: creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000,
-      onGenerationChanged: () => ws2Service?.onUpstreamGenerationChanged(),
+      onGenerationChanged: () => {
+        // 上游换代：页面桥全部失效（页面走官方恢复），broker 托管订阅一并作废。
+        broker.resetForGeneration();
+        ws2Service?.onUpstreamGenerationChanged();
+      },
+      channelWrapper: broker.wrappedAgentChannel(),
     });
   }
   return upstream;
@@ -115,10 +131,59 @@ const handleHistory = (sessionId, body, role) => callFor(role)(async environment
 const handleSend = (sessionId, body, role) => {
   const text = String(body?.text ?? '');
   if (!text.trim() || text.length > 100000) return Promise.resolve([400, { ok: false, error: 'invalid-text' }]);
-  return callFor(role)(async environment => [200, await service.send(environment, {
-    session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
-    wait_seconds: Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0)),
-  })]);
+  const waitSeconds = Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0));
+  // FIX-09（INV-04）：提交是队列里的短任务；模型回复等待在队列外轮询——
+  // 每次轮询是独立入队的短任务，Codex 请求可在轮询间隙插队，不占执行位。
+  return (async () => {
+    const submitted = await callFor(role)(environment => service.submitSend(environment, {
+      session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
+      wait_seconds: waitSeconds,
+    }));
+    if (!submitted.ok) return [200, submitted];
+    let reply = null;
+    if (waitSeconds > 0) {
+      const poll = () => callFor(role)(environment => service.history(environment, {
+        session_id: sessionId, limit: 200, full: true,
+      }));
+      const deadline = Date.now() + waitSeconds * 1000;
+      const started = Date.now();
+      let lastStable = null;
+      let sameCount = 0;
+      const inputId = submitted.inputId;
+      const afterMessageId = submitted.afterMessageId;
+      reply = { status: 'timeout' };
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(3000, Math.max(0, deadline - Date.now()))));
+        let value;
+        try {
+          value = await poll(); // service.history 结果（每次轮询独立入队，不占执行位）
+        } catch { continue; }
+        // 复用 waitForReply 的对账规则（以 inputId 关联本次输入，边界之后才算本次回复）
+        const messages = Array.isArray(value?.messages) ? value.messages : [];
+        let raw = messages;
+        if (inputId) {
+          const userIndex = raw.findIndex(message => message.info?.role === 'user' &&
+            [message.info?.metadata?.inputIntent?.sourceCommandId,
+              message.info?.metadata?.conversationInputIntent?.sourceCommandId].includes(inputId));
+          if (userIndex < 0) continue;
+          const userId = raw[userIndex].info.messageId ?? raw[userIndex].info.id;
+          const nextUser = raw.findIndex((message, index) => index > userIndex && message.info?.role === 'user');
+          raw = raw.slice(userIndex + 1, nextUser < 0 ? undefined : nextUser)
+            .filter(message => message.info?.parentMessageId === undefined || message.info.parentMessageId === userId);
+        }
+        const summarized = raw.map(summarizeMessage);
+        const boundary = afterMessageId ? summarized.findIndex(message => message.id === afterMessageId) : -1;
+        const fresh = boundary >= 0 ? summarized.slice(boundary + 1) : summarized;
+        const last = fresh.at(-1) ?? null;
+        const stamp = last && last.role === 'assistant' && last.text.trim() && last.completed ? `${last.id}:${last.text.length}` : null;
+        sameCount = stamp && stamp === lastStable ? sameCount + 1 : 0;
+        lastStable = stamp;
+        if (sameCount >= 1) { reply = { status: 'replied', ...last }; break; }
+      }
+      if (reply.status === 'timeout') reply.waitedMs = Date.now() - started;
+    }
+    return [200, { ok: true, session: submitted.session, mode: submitted.mode, ack: submitted.ack, reply }];
+  })();
 };
 
 // ---------- HTTP ----------
@@ -217,25 +282,56 @@ const server = http.createServer(async (req, res) => {
     if (route === 'PUT /v1/admin/credentials' && role === 'admin') return send(res, ...handlePutCredentials(body));
     if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
+    if (route === 'POST /v1/admin/probe' && role === 'admin') {
+      // 原生服务探针（FIX-03）：探针经候选 hub 的同一受管上游执行 nativeRequest，
+      // 不建立第二个桌面连接（direct 抢槽问题）。只读观察 + QA 目标清理。
+      const body2 = body;
+      const action = String(body2?.action || '');
+      const allowed = new Set(['detail', 'attach', 'detach', 'respond', 'send', 'history', 'list', 'target', 'receipt', 'snooze-command']);
+      if (!allowed.has(action)) return send(res, 400, { ok: false, error: 'probe-action-not-allowed' });
+      const fields = body2?.fields && typeof body2.fields === 'object' ? body2.fields : {};
+      const ttlMs = Math.min(120_000, Math.max(1_000, Number(body2?.ttl_ms) || 30_000));
+      try {
+        const result = await phoneCall(async environment => {
+          const { nativeRequest: request } = await import('../vendor/codex-mobile-bridge/renderer.mjs');
+          if (action === 'snooze-command') {
+            // snooze 是 sendConversationCommandV4 的命令类型（command.ts:342），不是服务方法。
+            const agent = environment.services.zcodeAgentService;
+            const hello = await agent.helloConversationV4();
+            const clientId = getV4ClientId();
+            return agent.sendConversationCommandV4({
+              workspacePath: fields.workspace,
+              envelope: { commandId: fields.body?.id ?? `probe-${Date.now()}`, clientId,
+                sessionId: fields.sessionId, type: 'snoozeInteractionAutoResolution',
+                payload: { interactionId: fields.interactionId }, issuedAt: Date.now() },
+            });
+          }
+          return request({ action, expiresAt: Date.now() + ttlMs, ...fields }, environment);
+        });
+        return send(res, 200, { ok: true, result });
+      } catch (error) {
+        return send(res, 502, { ok: false, error: errorCode(error), message: String(error?.message || error).slice(0, 300) });
+      }
+    }
     if (route === 'GET /v1/status') return send(res, ...handleStatus());
     if (route === 'GET /v1/ws-ticket') {
       const up = getUpstream();
-      if (!up.connected && !up.connecting) void up.connect().catch(() => { /* 连接失败由 pairStatus 反映 */ });
-      return send(res, 200, { ok: true, ...ws2Service.tickets.issue(), upstreamConnected: Boolean(up.connected) });
+      const snap = up.snapshot();
+      if (!snap.connected && !snap.connecting) void up.connect().catch(() => { /* 连接失败由 pairStatus 反映 */ });
+      return send(res, 200, { ok: true, ...ws2Service.tickets.issue(), upstreamConnected: snap.connected });
     }
     if (route === 'GET /v1/devices') {
-      // 手机入口 devices() 端口：hub 当前唯一受管目标
-      const up = getUpstream();
-      const connected = Boolean(up?.connected);
+      // 手机入口 devices() 端口：hub 当前唯一受管目标（与 ws2/ticket 同一连接快照）
+      const snap = getUpstream().snapshot();
       const device = {
         device_sid: 'hub-local',
         device_mid: 'hub-local',
-        online: connected,
+        online: snap.connected,
         created_at: Math.floor(Date.now() / 1000),
-        meta: { name: '本机（经 hub）', ...(up?.state.desktopAppVersion ? { version: up.state.desktopAppVersion } : {}) },
-        connections: connected ? [{ device_sid: 'hub-local', terminal_sid: 'upstream', created_at: 0, meta: {} }] : [],
+        meta: { name: '本机（经 hub）', ...(snap.desktopAppVersion ? { version: snap.desktopAppVersion } : {}) },
+        connections: snap.connected ? [{ device_sid: 'hub-local', terminal_sid: 'upstream', created_at: 0, meta: {} }] : [],
       };
-      return send(res, 200, { ok: true, devices: connected ? [device] : [], connected });
+      return send(res, 200, { ok: true, devices: snap.connected ? [device] : [], connected: snap.connected });
     }
     if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role)));
     if (route === 'GET /v1/models') return send(res, 200, await callFor(role)(environment => service.models(environment)));
@@ -261,16 +357,25 @@ server.requestTimeout = 0; // 长请求（等桌面端回复）由各自的超�
 server.headersTimeout = 20_000;
 
 // ---------- ws2 下游端点（候选手机页面） ----------
+// 消费同一连接快照；网关拿到的是 lease（FIX-02），通道对象按真实接口使用，不读 client.connected。
 ws2Service = attachWs2Service({
   server,
+  broker,
   getUpstream: () => {
-    if (!upstream?.connected) return null;
-    return {
-      connected: true,
-      desktopAppVersion: upstream.state.desktopAppVersion,
-      workspacePath: upstream.workspacePath,
-      getClient: () => upstream.getClient(),
-    };
+    const up = upstream;
+    if (!up || up.closed || !up.connected) return null;
+    try {
+      const lease = up.acquire();
+      return {
+        lease,
+        generation: lease.generation,
+        desktopAppVersion: up.state.desktopAppVersion,
+        workspacePath: lease.workspacePath,
+        getClient: () => (lease.valid ? lease.client : null),
+      };
+    } catch {
+      return null;
+    }
   },
 });
 
