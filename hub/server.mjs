@@ -4,9 +4,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
-import { withRelay, describeRelay, wake, history, sendText, summarizeMessage, waitForReply } from '../lib/terminal.mjs';
-import { nativeRequest } from '../vendor/codex-mobile-bridge/renderer.mjs';
+import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { summarizeMessage, waitForReply } from '../lib/terminal.mjs';
+import { Upstream, callNative, resolveWorkspace, wakeSession } from './upstream.mjs';
 
 const VERSION = '0.1.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
@@ -55,60 +55,28 @@ const needCreds = () => {
   return creds;
 };
 
-// ---------- 队列：终端名额只有一个，所有上游操作串行；priority 数值小的先执行 ----------
-const waiting = [];
-let sequence = 0;
-let draining = false;
-function enqueue(priority, task) {
-  return new Promise((resolve, reject) => {
-    waiting.push({ priority, seq: sequence++, task, resolve, reject });
-    waiting.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
-    void drain();
-  });
-}
-async function drain() {
-  if (draining) return;
-  draining = true;
-  try {
-    while (waiting.length) {
-      const job = waiting.shift();
-      try {
-        job.resolve(await job.task());
-      } catch (error) {
-        job.reject(error);
-      }
-    }
-  } finally {
-    draining = false;
-  }
-}
-
-// ---------- 上游 ----------
-// waitForDevice：桌面端偶尔会在 relay 上短暂显示离线，等它回来（上限即连接超时）。
-// terminal-replaced：手机网页被踢后 2–5 秒会自动重连并顶掉本终端，遇到就重试一次。
-const upstream = async (run, { timeoutMs = 90_000 } = {}) => {
+// ---------- 常驻上游（阶段 2） ----------
+let upstream = null;
+const getUpstream = () => {
   const creds = needCreds();
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await withRelay({ jwt: creds.jwt, link: creds.link, timeoutMs, waitForDevice: true }, run);
-    } catch (error) {
-      if (attempt >= 1 || error?.reason !== 'terminal-replaced') throw error;
-      await new Promise(resolve => setTimeout(resolve, 6000));
-    }
+  if (!upstream || upstream.closed) {
+    upstream = new Upstream({ jwt: creds.jwt, link: creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000 });
   }
+  return upstream;
 };
-const call = (environment, action, fields, ttlMs = 20_000) =>
-  nativeRequest({ action, expiresAt: Date.now() + ttlMs, ...fields }, environment);
-const resolveWorkspace = async (environment, sessionId) => (await call(environment, 'target', { sessionId })).workspace;
+// Codex 的调用走高优先级（数值小），手机的调用走默认。
+const PRIORITY_CODEX = 0;
+const PRIORITY_PHONE = 10;
+const codexCall = task => getUpstream().call(PRIORITY_CODEX, task);
 
 // ---------- 处理器：返回 [状态码, 响应体] ----------
-const handleStatus = () => [200, { ok: true, hub: { version: VERSION }, credentials: credsSummary() }];
+const handleStatus = () => [200, { ok: true, hub: { version: VERSION }, credentials: credsSummary(), upstream: upstream?.info ?? { connected: false } }];
 
 const handleAdminStatus = async () => {
   const base = { ok: true, hub: { version: VERSION }, credentials: credsSummary() };
   try {
-    const relay = await upstream(({ relay: current }) => describeRelay(current));
-    return [200, { ...base, upstream: { connected: true, ...relay } }];
+    const info = upstream?.info ?? { connected: false };
+    return [200, { ...base, upstream: info }];
   } catch (error) {
     return [200, { ...base, upstream: { connected: false, error: errorCode(error) } }];
   }
@@ -128,7 +96,7 @@ const handleListSessions = query => {
   const workspace = query.get('workspace') || '';
   const keyword = (query.get('q') || '').toLowerCase();
   const limit = Math.min(200, Math.max(1, Number(query.get('limit')) || 50));
-  return upstream(async ({ environment }) => {
+  return codexCall(async environment => {
     const tree = await environment.services.projectService.readTree({});
     const tasks = tree.tasks
       .filter(row => !row.deleted && (!row.hostId || row.hostId === 'local')
@@ -152,10 +120,10 @@ const handleListSessions = query => {
 const handleHistory = (sessionId, body) => {
   const limit = Math.min(200, Math.max(1, Number(body?.limit) || 20));
   const full = body?.full === true;
-  return upstream(async ({ environment }) => {
+  return codexCall(async environment => {
     const workspace = await resolveWorkspace(environment, sessionId);
-    await wake(environment, { workspace, sessionId });
-    const value = await history(environment, { workspace, sessionId });
+    await wakeSession(environment, { workspace, sessionId });
+    const value = await callNative(environment, 'history', { workspace, sessionId }, 30_000);
     const messages = Array.isArray(value.messages) ? value.messages : [];
     const picked = messages.slice(-limit);
     return [200, {
@@ -172,13 +140,23 @@ const handleSend = (sessionId, body) => {
   const mode = ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send';
   const waitSeconds = Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0));
   if (!text.trim() || text.length > 100000) return Promise.resolve([400, { ok: false, error: 'invalid-text' }]);
-  return upstream(async ({ environment }) => {
+  return codexCall(async environment => {
     const workspace = await resolveWorkspace(environment, sessionId);
-    await wake(environment, { workspace, sessionId });
-    const ack = await sendText(environment, { workspace, sessionId, text, mode });
+    await wakeSession(environment, { workspace, sessionId });
+    const ack = await sendTextOnBridge(environment, { workspace, sessionId, text, mode });
     const reply = waitSeconds > 0 ? await waitForReply(environment, { workspace, sessionId }, waitSeconds) : null;
     return [200, { ok: true, session: { sessionId, workspace }, mode, ack, reply }];
-  }, { timeoutMs: 120_000 });
+  });
+};
+
+// 在共享桥上发消息：attach → sendText → detach。
+const sendTextOnBridge = async (environment, { workspace, sessionId, text, mode }) => {
+  await callNative(environment, 'attach', { workspace, sessionId }, 60_000);
+  try {
+    return await callNative(environment, 'send', { workspace, sessionId, body: { id: randomUUID(), text, mode } });
+  } finally {
+    await callNative(environment, 'detach', { workspace, sessionId }, 5000).catch(() => {});
+  }
 };
 
 // ---------- HTTP ----------
@@ -241,12 +219,12 @@ const server = http.createServer(async (req, res) => {
     if (route === 'PUT /v1/admin/credentials' && role === 'admin') return send(res, ...handlePutCredentials(body));
     if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
     if (route === 'GET /v1/status') return send(res, ...handleStatus());
-    if (route === 'GET /v1/sessions') return send(res, ...(await enqueue(1, () => handleListSessions(url.searchParams))));
+    if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams)));
 
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
-      const result = await enqueue(1, () => (action === 'history' ? handleHistory(sessionId, body) : handleSend(sessionId, body)));
+      const result = await (action === 'history' ? handleHistory(sessionId, body) : handleSend(sessionId, body));
       return send(res, ...result);
     }
     return send(res, 404, { ok: false, error: 'not-found' });
