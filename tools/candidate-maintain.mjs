@@ -97,9 +97,13 @@ async function doStart({ keepWindowSeconds = 3600 } = {}) {
     }
   }
   const before = containerState();
+  // 窗口持有者 = 独立 keeper 守护进程（DEF-002）：CLI start 开窗即退出，
+  // 看门狗若盯 CLI pid 会在 ~15s 后误判失联并拆窗。keeper 由看门狗监护、stop 时先杀。
+  const keeper = spawnKeeper({ keepWindowSeconds });
   const lock = {
     runId, operator: `pid-${process.pid}`, createdAt: now(), closedAt: null,
     holderPid: process.pid,
+    keeperPid: keeper.pid,
     target: `${PRODUCTION_CONTAINER}@tencent`,
     productionBefore: before,
     candidatePort: CANDIDATE_PORT,
@@ -148,6 +152,38 @@ async function doStart({ keepWindowSeconds = 3600 } = {}) {
   }
 }
 
+function spawnKeeper({ keepWindowSeconds }) {
+  // 长命窗口持有者：心跳落盘（5s），读到 closedAt 或超过窗口上限即自行退出。
+  const script = `
+    const fs = require('node:fs');
+    const lockPath = ${JSON.stringify(lockPath())};
+    const heartbeatPath = ${JSON.stringify(path.join(candidateDir(), 'keeper-heartbeat'))};
+    const deadline = Date.now() + ${keepWindowSeconds * 1000};
+    fs.writeFileSync(heartbeatPath, String(Date.now()));
+    const beat = setInterval(() => {
+      try { fs.writeFileSync(heartbeatPath, String(Date.now())); } catch {}
+      let lock = null;
+      try { lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')); } catch {}
+      if (lock?.closedAt || Date.now() > deadline) { clearInterval(beat); process.exit(0); }
+    }, 5000);
+    process.on('SIGTERM', () => { clearInterval(beat); process.exit(0); });
+  `;
+  const scriptPath = path.join(candidateDir(), `keeper-${process.pid}.cjs`);
+  fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
+  fs.writeFileSync(scriptPath, script, { mode: 0o700 });
+  const child = spawn(process.execPath, [scriptPath], { detached: true, stdio: 'ignore', cwd: ROOT });
+  child.unref();
+  fs.writeFileSync(path.join(candidateDir(), `keeper-${child.pid}.pid`), String(child.pid));
+  return child;
+}
+
+const keeperHeartbeatFresh = () => {
+  try {
+    const at = Number(fs.readFileSync(path.join(candidateDir(), 'keeper-heartbeat'), 'utf8').trim());
+    return Number.isFinite(at) && Date.now() - at < 60_000;
+  } catch { return false; }
+};
+
 function spawnWatchdog() {
   // detached + 独立进程：主进程死了它还在；轮询 lock.holderPid 与 watchdogDeadline。
   const script = `
@@ -161,7 +197,10 @@ function spawnWatchdog() {
         let lock;
         try { lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')); } catch { continue; }
         if (lock.closedAt) process.exit(0);
-        const alive = lock.holderPid ? (() => { try { process.kill(lock.holderPid, 0); return true; } catch { return false; } })() : false;
+        const keeperAlive = lock.keeperPid ? (() => { try { process.kill(lock.keeperPid, 0); return true; } catch { return false; } })() : false;
+        let beatFresh = false;
+        try { const at = Number(fs.readFileSync(${JSON.stringify(path.join(candidateDir(), 'keeper-heartbeat'))}, 'utf8').trim()); beatFresh = Number.isFinite(at) && Date.now() - at < 60000; } catch {}
+        const alive = keeperAlive && beatFresh;
         const expired = Date.now() > Date.parse(lock.watchdogDeadline || deadline);
         if (!alive || expired) {
           // 主进程失联或窗口到期：兜底恢复（先杀候选失去资格，再恢复生产）
@@ -189,8 +228,25 @@ async function doStop() {
 async function doRecover({ reason = 'manual', watchdog = false } = {}) {
   const lock = readLock();
   if (!lock) { log('无维护锁，无事可做'); return; }
+  if (lock.closingAt && !watchdog && !process.env.MAINTAIN_FORCE) {
+    log('恢复已在进行（closingAt 标记），跳过重入');
+    return;
+  }
+  // 先落"关闭中"标记：看门狗下轮看到 closedAt 即退出，不会与本次恢复竞态
+  lock.closingAt = lock.closingAt ?? now();
+  writeLock(lock);
   const errors = [];
-  // 1. 先停自己的候选（失去桥槽资格），防兜底恢复制造双 owner
+  // 0. 先停 keeper（窗口持有资格），防兜底恢复期间 keeper 续命
+  if (lock.keeperPid) {
+    if (pidAlive(lock.keeperPid)) {
+      try { sh('kill', [String(lock.keeperPid)]); } catch { /* 已死 */ }
+      for (let i = 0; i < 10 && pidAlive(lock.keeperPid); i += 1) {
+        await new Promise(r => setTimeout(r, 200));
+      }
+    }
+    try { sh('bash', [path.join(candidateDir(), 'start.sh'), 'stop'], { capture: false }); } catch { /* keeper 脚本幂等 */ }
+  }
+  // 1. 停候选（失去桥槽资格），防兜底恢复制造双 owner
   if (lock.candidatePid) {
     if (pidIsCandidate(lock.candidatePid)) {
       try { sh('kill', [String(lock.candidatePid)]); } catch (error) { errors.push(`kill candidate: ${error.message}`); }
@@ -222,6 +278,7 @@ async function doRecover({ reason = 'manual', watchdog = false } = {}) {
   }
   // 3. 关锁并留证据
   lock.closedAt = now();
+  delete lock.closingAt;
   lock.closedReason = reason;
   lock.recoveryErrors = errors;
   writeLock(lock);
@@ -254,10 +311,21 @@ switch (command) {
     const candidate = await portListening('127.0.0.1', CANDIDATE_PORT);
     console.log(JSON.stringify({
       runId: readRunId(),
-      lock: lock ? { ...lock, holderAlive: lock.holderPid ? pidAlive(lock.holderPid) : false } : null,
+      lock: lock ? { ...lock,
+        holderAlive: lock.holderPid ? pidAlive(lock.holderPid) : false,
+        keeperAlive: lock.keeperPid ? pidAlive(lock.keeperPid) : false,
+        keeperHeartbeatFresh: keeperHeartbeatFresh(),
+      } : null,
       candidateListening: candidate,
       production: containerState(),
     }, null, 2));
+    break;
+  }
+  case 'keeper-alive': {
+    // 看门狗内部调用：keeper 进程在且心跳新鲜才输出 fresh
+    const lock = readLock();
+    const alive = lock?.keeperPid && !lock.closedAt && pidAlive(lock.keeperPid) && keeperHeartbeatFresh();
+    console.log(alive ? 'fresh' : 'stale');
     break;
   }
   default:

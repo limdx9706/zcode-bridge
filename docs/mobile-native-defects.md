@@ -36,7 +36,24 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   与实现（`.local/mobile-native/maintain-lock-<run-id>.json`）不一致，runbook 已更正。
 - 附带教训（记入台账）：不得对真实工具跑 `start` 当作夹具——接管路径会执行完整真实序列。
   夹具只允许 recover/status 与 productionBefore=exited 的锁。
-- closedAt: （待真实窗口 start 成功后关闭）
+- closedAt: 61fd76c 修复后，真实窗口 start 成功（见 RVT-08 重验记录）——**已关闭**
+
+### DEF-002 · P1 · 看门狗把短命 CLI 当窗口持有者 → 开窗 ~30s 后被自动拆除
+
+- defectId: DEF-002 / severity: P1 / relatedCases: RVT-08 / foundAtSha: 61fd76c（2026-12-04 首次真实开窗发现）
+- reproductionInitialState / actions: `candidate-maintain.mjs start` 成功开窗后退出（CLI 短命进程）；
+  等待 ~30 秒。
+- observed: 看门狗轮询 lock.holderPid（= 已退出的 CLI pid）判 false → 触发 recover：
+  候选被杀（maintain-window.json watchdogUsed=true，closedReason=watchdog-or-manual），
+  生产容器被恢复。窗口根本无法维持。
+- expected: 窗口应保持打开直到 `stop` 或窗口上限；只有 holder 真正失联（非正常退出）才兜底。
+- failureEvidence: maintain-window.json（watchdogUsed: true）+ 锁 closedAt 21:56:26（开窗后 16s）。
+- classification: 产品缺陷（工具设计）；rootCause: 窗口持有者语义选错——应为长命守护进程，
+  而非一次性 CLI 进程。
+- changedFiles: tools/candidate-maintain.mjs（spawnKeeper 守护 + 5s 心跳；看门狗改判
+  keeperPid+心跳新鲜度；recover 先落 closingAt 防竞态、先杀 keeper；status/keeper-alive 子命令）
+- rerunCommand: 修复后重开真实窗口，观察 >60s 窗口仍存活
+- closedAt: （待重开窗口验证后关闭）
 
 ## 环境级限制（不属于产品缺陷，但影响验收表述）
 
