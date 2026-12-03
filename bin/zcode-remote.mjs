@@ -14,7 +14,8 @@ const USAGE = `用法：
   zcode-remote history --session <sess_id> [--workspace <路径>] [--limit <条数>] [--full]
   zcode-remote send --session <sess_id> --text <内容|-> [--mode send|queue|guide] [--workspace <路径>] [--wait <秒>]
   zcode-remote pair --hub <https://hub地址>      （管理 token 从标准输入读）
-  zcode-remote push                              （把本机凭据与远控链接推给 hub）`;
+  zcode-remote push                              （把本机凭据与远控链接推给 hub）
+  zcode-remote phone-link                        （打印手机端私密登录链接，发去手机点开即用）`;
 
 const HINTS = {
   'auth-required': '登录已失效，请先执行 zcode-remote login',
@@ -135,6 +136,16 @@ async function main() {
 
   if (command === 'push') {
     emit({ ok: true, command, ...(await pushToHub()) });
+    return;
+  }
+
+  if (command === 'phone-link') {
+    const hub = loadHub();
+    if (!hub?.url || !hub?.adminToken) throw Object.assign(new Error('尚未配对 hub，请先执行 zcode-remote pair --hub <地址>'), { code: 'hub-not-paired' });
+    const { token } = await hubRequest(hub.url, hub.adminToken, '/v1/admin/phone-token');
+    if (!token) throw Object.assign(new Error('hub 没有返回手机 token'), { code: 'no-phone-token' });
+    // 令牌在 URL 片段里：不会发到服务器，不进 Nginx 日志与 Referer
+    emit({ ok: true, command, link: `${hub.url}/#token=${token}`, note: '这条链接等同手机端凭据，只发给你自己的手机' });
     return;
   }
 
