@@ -137,7 +137,7 @@ export async function connectProtocol({ jwt, link, timeoutMs = 120_000, waitForD
       clearTimeout(deadline); connected = true;
       const ownerEpoch = bootstrap.windowControlSessionId + ':' + hello.connectionId;
       state({ connected: true });
-      resolveConnection({ services, bootstrap, device, ownerEpoch, bridge, get connected() { return connected; }, dispose: stop });
+      resolveConnection({ services, bootstrap, device, ownerEpoch, bridge, client, get connected() { return connected; }, dispose: stop });
     } catch (error) { stop(error instanceof RelayFailure ? error.reason : 'desktop-rejected'); }
   }
   try {
