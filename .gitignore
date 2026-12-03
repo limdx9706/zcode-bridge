@@ -19,3 +19,6 @@ tmp/
 .tmp/
 .local/
 dist/
+
+# 编译产物
+bin-derived/
