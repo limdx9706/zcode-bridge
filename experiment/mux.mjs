@@ -89,9 +89,15 @@ socket.addEventListener('message', event => {
   if (message.type !== 'data') return;
   const payload = message.payload;
   if (payload?.zcode_type === 'bridge-degraded') {
-    degraded = true;
-    log('桌面端把桥降级：', JSON.stringify(payload));
-    void stop('degraded');
+    // 桌面端在我连接建立时会先回收上一座桥（旧 owner 结束），那条降级不属于本实验。
+    // 只响应本实验这座桥的降级。
+    if (bridge && payload.bridgeSessionId === bridge.bridgeSessionId) {
+      degraded = true;
+      log('桌面端把本实验的桥降级：', JSON.stringify(payload));
+      void stop('degraded');
+    } else {
+      log('（忽略）桌面端回收上一座桥：', payload.bridgeSessionId?.slice(0, 12), payload.reason);
+    }
     return;
   }
   if (payload?.zcode_type === 'rpc-frame' || payload?.zcode_type === 'rpc-frame-ack') {
