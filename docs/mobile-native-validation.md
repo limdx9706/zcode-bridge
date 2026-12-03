@@ -17,6 +17,9 @@
 - **Root 注入边界**（ui/src/root/types.ts RootProps）：services(IServiceAccessor)/platform/composerClientNamespace(`mobile:${deviceMid}`)/allowRemoteWorkspace/supportsSettings=false(web)/preferDirectoryBrowser/initialTaskDraft/webRemoteControlTerminalTransportState/kicked 状态机 idle..kicked。
 - **官方功能事实**（截图+a11y）：任务菜单=置顶/重命名/标记未读/重启/复制路径/任务路径/日志路径/会话ID；消息=复制/赞/踩/已工作徽章；模型切换是消息流内事件行（显示名如 `ake_code/ake_code`）；设备页含在线/离线分组与账号切换；首页含命令面板/搜索/筛选视图/项目树。
 
+- **官方入口注入边界（DEV-03 的合法接入点）**：`web-remote-control/contract.ts` 的 `WebRemoteControlEntryOptions` 全端口注入（auth/location/storage/devices()/token()/connect()/onView）；`contracts/transport.ts` 的 `WebRemoteControlTerminalTransportOptions` 收 `relayWsUrl`+`deviceSid`+`getToken` —— 候选页把 relayWsUrl 指向 hub 的 ws2 兼容端点、getToken 返回 hub 手机令牌，即可复用官方整套终端状态机（idle/connecting/authenticating/waiting/paired/reconnecting/suspended/kicked/error + 诊断事件）。hub 必须实现 ws2 服务端子集（bootstrap-request/workspace-list-request/workspace-bridge-open/rpc-frame 路由），规范见官方 `docs/web-remote-control/relay-v2-pairing.md`（733 行）及同目录 task-realtime-sync/mobile-event-push 等。
+- **vendor 包可用类**：zcode-official.mjs 导出 ChannelServer/ChannelClient/ProxyChannel/ServiceChannels/SessionDataLayer/createAcknowledgedWebRemoteControlRelayProtocol/ensureAgentV4ConnectionHandshake 等（无 SocketProtocol/VSBuffer 导出；浏览器侧由 @zcode/rpc workspace 包提供）。
+
 ## PRE 前置检查
 
 | ID | 状态 | 结果摘要 | 证据 |
@@ -39,7 +42,7 @@
 | ID | 状态 | 摘要 | 提交/证据 |
 | --- | --- | --- | --- |
 | DEV-01 | PASS | build-web.sh 加来源校验（HEAD≠固定提交即拒绝）；构建落盘 build-info.json（buildId=bridgeSha短+uiCommit短，含协议 revision）；许可证链已核（根 AGPL+vendor 分层+NOTICE） | 提交 S0 阶段；hub/web-dist/build-info.json |
-| DEV-02 | RUNNING | 官方同状态截图已采集 9 张（登录门/首页/聊天空闲/任务菜单/设备页/返回态，390×844 isMobile，OCR+a11y 结构双证据）；源码功能盘点子代理进行中 | .local/<run>/official-reference/ |
+| DEV-02 | PASS | 官方同状态截图 9 张（OCR+a11y 双证据）+ 源码全量盘点（壳结构/功能入口/状态层/服务装配/手机白名单，全部带 file:line）；未确认项 3 个留给行为验证 | docs/mobile-native-feature-inventory.md + .local/<run>/official-reference/ |
 | DEV-03 | TODO | 最小兼容切片（含 QA 会话 + 2.3 交互触发） | - |
 | DEV-04 | TODO | 目标注册表 | - |
 | DEV-05 | TODO | 工作区作用域 | - |
