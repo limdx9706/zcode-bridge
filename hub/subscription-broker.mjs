@@ -364,6 +364,26 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       };
     },
 
+    // ---- 观察快照（DEV-07，只读；不含令牌/正文） ----
+    observeSubscriptions() {
+      return [...subs.values()].map(sub => ({
+        family: sub.family,
+        topic: sub.topic,
+        upstreamSubscriptionId: sub.upstreamSubscriptionId,
+        refs: [...sub.refs],
+        pendingResync: sub.resyncChain && typeof sub.resyncChain.then === 'function' ? 'maybe-inflight' : 'idle',
+      }));
+    },
+    observeFlows() {
+      return [...ownerFlows.entries()].map(([owner, state]) => ({ owner, state }));
+    },
+    observeLedgerStats() {
+      let settled = 0;
+      let pending = 0;
+      for (const entry of ledger.values()) entry.ack ? settled += 1 : pending += 1;
+      return { size: ledger.size, settled, pending };
+    },
+
     /** 页面侧订阅（gateway zcode-agent 通道 handler）。 */
     subscribe: (family, params, ownerId, workspaceRef) => subscribeImpl(family, params, ownerId, workspaceRef),
     unsubscribe: (family, params, ownerId) => unsubscribeImpl(family, params, ownerId),

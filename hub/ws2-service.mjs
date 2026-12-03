@@ -4,6 +4,7 @@
 // workspace-reconnect / platform-request / 视图状态推送按能力逐步补齐并如实报不支持。
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { resolveWorkspaceScope } from './target-registry.mjs';
 import { attachWs2 } from './ws2.mjs';
 import { createBridgeGateway } from './bridge-gateway.mjs';
 
@@ -42,7 +43,8 @@ export function createTicketStore() {
  *   broker:        订阅 broker（FIX-06/07）
  *   schedule(task): 统一调度入口（FIX-09，与 Codex 同一队列）
  */
-export function attachWs2Service({ server, getUpstream, broker, schedule }) {
+export function attachWs2Service({ server, getUpstream, broker, schedule, registry = null, observer = null }) {
+  const emit = (type, fields) => { try { observer?.event(type, fields); } catch { /* 观察不阻断业务 */ } };
   const tickets = createTicketStore();
   const bridges = new Map(); // terminalSid -> { gateway, workspacePath }
   const viewStates = new Map(); // terminalSid -> viewState（DEV-16 恢复用）
@@ -86,11 +88,22 @@ export function attachWs2Service({ server, getUpstream, broker, schedule }) {
       if (type === 'workspace-bridge-open') {
         const up = getUpstream();
         const requested = payload.workspaceKey;
-        if (!up?.lease?.valid || !up.workspacePath || requested !== up.workspacePath) {
-          // 目标隔离：页面只能桥到上游实际绑定的工作区（reason 用官方 FailureReason 枚举）
-          session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: 'workspace-closed', error: 'workspace not bridgeable on this hub' });
+        // DEV-05：请求作用域按官方三类身份解析；本地路径须与上游桥绑定工作区一致，
+        // 远程 scope 桌面桥能力未开放（官方同等条件，能力边界记录在台账 DEV-05）。
+        const scope = resolveWorkspaceScope({
+          workspacePath: requested,
+          workspaceIdentity: payload.workspaceIdentity,
+          remoteSessionId: payload.remoteSessionId,
+        });
+        if (!up?.lease?.valid || !up.workspacePath || !scope || scope.kind !== 'local' || scope.key !== `path:${up.workspacePath}`) {
+          const reason = !up?.lease?.valid
+            ? 'workspace-closed'
+            : (scope && scope.kind === 'remote' ? 'workspace-closed' : 'workspace-closed');
+          emit('bridge-open-rejected', { terminalSid: session.terminalSid.slice(0, 12), reason: scope?.kind ?? 'no-scope', upstreamValid: Boolean(up?.lease?.valid) });
+          session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason, error: 'workspace not bridgeable on this hub' });
           return;
         }
+        // DEV-06：旧桥按官方语义被新开顶替（在途调用随旧 adapter 终结，页面走恢复）
         bridges.get(session.terminalSid)?.gateway.dispose('superseded-by-new-open');
         const gateway = createBridgeGateway({
           bridgeSessionId: payload.bridgeSessionId,
@@ -102,7 +115,17 @@ export function attachWs2Service({ server, getUpstream, broker, schedule }) {
           session,
           target: { workspacePath: up.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
         });
-        bridges.set(session.terminalSid, { gateway, workspacePath: up.workspacePath });
+        // DEV-06：桥持有注册表租约（holder=terminalSid），dispose 时释放
+        const registryLease = registry
+          ? registry.acquireLease(registry.resolveRef({ deviceSid: session.deviceSid }) ?? registry.defaultRef(), `bridge:${session.terminalSid.slice(0, 12)}`, { generation: payload.bridgeGeneration ?? 1 })
+          : null;
+        bridges.set(session.terminalSid, {
+          gateway, workspacePath: up.workspacePath,
+          registryLease,
+          scope,
+          openedAt: Date.now(),
+        });
+        emit('bridge-opened', { terminalSid: session.terminalSid.slice(0, 12), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(up.workspacePath) });
         // 时序关键（REV-03/FIX-10）：先交付 ready（页面据此创建 adapter/ChannelClient 与
         // pendingRelayProtocol），再 activate() 发 Initialize——不用固定 sleep。
         session.push({
@@ -151,21 +174,36 @@ export function attachWs2Service({ server, getUpstream, broker, schedule }) {
       const entry = bridges.get(session.terminalSid);
       if (entry) {
         entry.gateway.dispose('page-disconnected');
+        entry.registryLease?.release();
         bridges.delete(session.terminalSid);
+        emit('bridge-disposed', { terminalSid: session.terminalSid.slice(0, 12), reason: 'page-disconnected' });
       }
       viewStates.delete(session.terminalSid);
       log(`session ${session.terminalSid.slice(0, 8)} closed: ${reason}`);
     },
   });
 
+  const bridgesSnapshot = () => [...bridges.entries()].map(([sid, entry]) => ({
+    terminalSid: sid.slice(0, 12),
+    bridgeSessionId: entry.gateway.bridgeSessionId.slice(0, 8),
+    generation: entry.gateway.bridge.bridgeGeneration,
+    degraded: entry.gateway.degraded,
+    scope: entry.scope?.key ?? null,
+    openedAt: entry.openedAt,
+    leaseHolder: entry.registryLease ? `bridge:${sid.slice(0, 12)}` : null,
+  }));
+
   return {
     tickets,
     ws2,
+    bridgesSnapshot,
     /** 上游换代：所有桥失效并通知页面（页面走官方恢复重建） */
     onUpstreamGenerationChanged() {
       for (const [sid, entry] of bridges) {
         entry.gateway.dispose('terminal-owner-ended');
+        entry.registryLease?.release();
         bridges.delete(sid);
+        emit('bridge-disposed', { terminalSid: sid.slice(0, 12), reason: 'terminal-owner-ended' });
       }
     },
     bridges,

@@ -11,6 +11,8 @@ import { Upstream } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
 import { attachWs2Service } from './ws2-service.mjs';
 import { createSubscriptionBroker } from './subscription-broker.mjs';
+import { createTargetRegistry, targetRefOf } from './target-registry.mjs';
+import { createObserver, assembleObserveReport } from './observe.mjs';
 import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const VERSION = '0.3.0';
@@ -73,6 +75,10 @@ const broker = createSubscriptionBroker({
   },
   upstreamClientId: getV4ClientId(),
 });
+// 目标注册表（DEV-04）+ 观察环（DEV-07）。真实桌面单窗口（ENV-02）→ 单一注册目标；
+// 多目标行为由受控夹具覆盖（test/s1-registry-observe.test.mjs）。
+const registry = createTargetRegistry();
+const observer = createObserver({ ringMax: 512 });
 const getUpstream = () => {
   const creds = needCreds();
   if (!upstream || upstream.closed) {
@@ -82,12 +88,40 @@ const getUpstream = () => {
         // 上游换代：页面桥全部失效（页面走官方恢复），broker 托管订阅一并作废。
         broker.resetForGeneration();
         ws2Service?.onUpstreamGenerationChanged();
+        observer.event('upstream-generation-changed', { generation: upstream?.generation ?? null });
       },
       channelWrapper: broker.wrappedAgentChannel(),
     });
   }
   return upstream;
 };
+// 连接成功后的注册与观察（在 connect 的 onGenerationChanged 之外，这里用轮询快照简化：
+// snapshot 驱动注册，避免侵入 upstream 内部）。
+const syncRegistryFromUpstream = () => {
+  try {
+    const creds = loadCreds();
+    if (!creds?.jwt) return null;
+    const up = upstream;
+    if (!up) return null;
+    const snap = up.snapshot();
+    const ref = targetRefOf({ accountId: `${creds.provider}:${creds.name ?? '-'}`, deviceMid: 'hub-local', deviceSid: 'hub-local' });
+    registry.register({
+      accountId: `${creds.provider}:${creds.name ?? '-'}`,
+      deviceMid: 'hub-local', deviceSid: 'hub-local',
+      name: '本机（经 hub）', platform: process.platform, source: 'hub-synthetic',
+    });
+    registry.setLiveState(ref, {
+      phase: snap.phase, generation: snap.generation,
+      desktopAppVersion: snap.desktopAppVersion, workspacePath: snap.workspacePath,
+      error: snap.error,
+    });
+    registry.markGenerationChanged(ref, snap.generation);
+    return ref;
+  } catch { return null; }
+};
+const syncRegistryTimer = setInterval(syncRegistryFromUpstream, 5000);
+syncRegistryTimer.unref?.();
+observer.event('hub-started', { version: VERSION });
 // Codex 的调用走高优先级（数值小），手机的调用走默认。
 const PRIORITY_CODEX = 0;
 const PRIORITY_PHONE = 10;
@@ -279,6 +313,18 @@ const server = http.createServer(async (req, res) => {
     const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : {};
 
     if (route === 'GET /v1/admin/status' && role === 'admin') return send(res, ...(await handleAdminStatus()));
+    if (route === 'GET /v1/admin/observe' && role === 'admin') {
+      syncRegistryFromUpstream();
+      const up = upstream;
+      return send(res, 200, assembleObserveReport({
+        registry,
+        upstreams: up ? { snapshot: up.snapshot(), info: up.info } : null,
+        broker,
+        bridges: () => ws2Service?.bridgesSnapshot?.() ?? [],
+        queueStats: { queued: up?.queue.length ?? 0, draining: Boolean(up?.draining) },
+        observer,
+      }));
+    }
     if (route === 'PUT /v1/admin/credentials' && role === 'admin') return send(res, ...handlePutCredentials(body));
     if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
@@ -321,6 +367,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, ...ws2Service.tickets.issue(), upstreamConnected: snap.connected });
     }
     if (route === 'GET /v1/devices') {
+      syncRegistryFromUpstream();
       // 手机入口 devices() 端口：hub 当前唯一受管目标（与 ws2/ticket 同一连接快照）。
       // 必须触发首连并等待（DEF-004）：devices 只读快照会让官方设备入口死锁——
       // 页面先看设备列表才走 ws-ticket，而 ws-ticket 之前无人触发 connect，列表永远为空。
