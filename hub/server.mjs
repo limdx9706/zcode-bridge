@@ -93,6 +93,9 @@ const getUpstream = () => {
         observer.event('upstream-generation-changed', { generation: upstream?.generation ?? null });
       },
       channelWrapper: broker.wrappedAgentChannel(),
+      // 受控夹具（DEV-17）：ZCODE_RELAY_FIXTURE_ORIGIN=http://127.0.0.1:PORT 时，
+      // 上游连接改指本地夹具桌面（fetcher/createSocket 重写；生产不受影响）。
+      ...(process.env.ZCODE_RELAY_FIXTURE_ORIGIN ? { relayDeps: makeRelayFixtureDeps(process.env.ZCODE_RELAY_FIXTURE_ORIGIN) } : {}),
     });
   }
   return upstream;
@@ -124,6 +127,20 @@ const syncRegistryFromUpstream = () => {
 const syncRegistryTimer = setInterval(syncRegistryFromUpstream, 5000);
 syncRegistryTimer.unref?.();
 observer.event('hub-started', { version: VERSION });
+// 夹具依赖：把 vendor runtime 对 zcode.z.ai 的 HTTP/WS 请求改指本地夹具（仅路径保持官方形状）。
+const makeRelayFixtureDeps = origin => ({
+  fetcher: async (input, init) => {
+    const url = typeof input === 'string' ? new URL(input) : input;
+    const rewritten = origin + url.pathname;
+    return fetch(rewritten, init);
+  },
+  createSocket: url => {
+    const parsed = new URL(url);
+    const wsUrl = origin.replace(/^http/, 'ws') + parsed.pathname + parsed.search;
+    return new WebSocket(wsUrl);
+  },
+});
+
 // Codex 的调用走高优先级（数值小），手机的调用走默认。
 const PRIORITY_CODEX = 0;
 const PRIORITY_PHONE = 10;

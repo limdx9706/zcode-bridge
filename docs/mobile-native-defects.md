@@ -146,3 +146,20 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - 影响：计划 2.2.1（同机独立 QA 窗口）不可行；真实目标测试全部走 2.2.3 独占切换，
   每个真实窗口都是预声明维护间隔。
 - 状态：OPEN（环境事实）
+
+### DEF-008 · P1 · zcodeAgentService 包装覆盖破坏 acquireWorkspace 同一性 → CLI/Codex 发送路径失败
+
+- defectId: DEF-008 / severity: P1 / relatedCases: PW-J06（CLI/MCP 兼容）、RVT-01 / foundAtSha: e3b367b（受控夹具联调发现）
+- observed: 受控夹具下 CLI send 报 'ZCode official relay workspace identity mismatch'；
+  history 报 'Original workspace runtime is unavailable'（fixture 未实现
+  getWorkspaceRuntimeIdentity 时）。
+- rootCause: FIX-06/07（90cae03）把 environment.services.zcodeAgentService 覆盖为
+  broker 包装代理（新 toService 实例）——renderer nativeRequest 的 agent 与
+  relay.acquireWorkspace 校验的 protocol.services.zcodeAgentService 不再同一。
+  历史 a82c84d 版 environment.services=relay.services（同一实例）→ 这是本轮引入的
+  真实桌面回归（真实 CLI 发送路径同样会失败，此前窗口未测 CLI send）。
+- 修复: upstream.mjs 环境的 acquireWorkspace 锚定包装实例做同一性校验，底层以
+  原版代理委托 relay.acquireWorkspace（官方校验语义保持，broker 拦截保留）。
+- rerun: npm test 57/57 + 受控夹具 history OK（消息经 renderer→readSession 全链）；
+  send 链路在夹具会话快照 live 后复验（断点见台账 S3 行）。
+- closedAt: （send 受控复验后关闭）

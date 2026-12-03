@@ -16,7 +16,7 @@ const MAX_QUEUE = 128; // 计划 4.5/PW-F07 默认：待调度业务队列上限
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
-  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null }) {
+  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null }) {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
@@ -24,6 +24,9 @@ export class Upstream {
     this.onGenerationChanged = onGenerationChanged;
     // channelWrapper(name, rawChannel)：环境服务经它包装（broker 拦截订阅/命令面，FIX-06/07）。
     this.channelWrapper = channelWrapper;
+    // 受控夹具注入点（计划 4.4）：{fetcher, createSocket} 透传 createRelay→connectProtocol；
+    // 生产为 null（默认真实 zcode 端点）。测试夹具只替换桌面/relay 边界。
+    this.relayDeps = relayDeps;
     this.relay = null;
     this.environment = null;
     this.connecting = null;
@@ -125,18 +128,31 @@ export class Upstream {
       for (;;) {
         try {
           log(`连接上游（第 ${generation} 代）…`);
-          const relay = await createRelay({ jwt: this.jwt, link: this.link, timeoutMs: this.timeoutMs, waitForDevice: true });
+          const relay = await createRelay({ jwt: this.jwt, link: this.link, timeoutMs: this.timeoutMs, waitForDevice: true }, this.relayDeps ?? undefined);
           if (this.closed || generation !== this.generation) {
             relay.dispose();
             throw Object.assign(new Error('upstream-superseded'), { code: 'upstream-superseded' });
           }
+          // zcodeAgentService 经 channelWrapper（默认原样）；其余服务用 relay 原装代理。
+          const services = this.#buildServices(relay);
+          // DEF-008 修复：renderer nativeRequest 的 agent = services.zcodeAgentService（包装后
+          // 实例）；acquireWorkspace 的同一性校验必须锚定到它（否则 CLI/Codex 发送路径
+          // 全部 identity mismatch）。底层仍以原版代理委托 relay.acquireWorkspace，
+          // 保持官方校验语义。
+          const originalAgent = relay.services.zcodeAgentService;
+          const environmentAgent = services.zcodeAgentService;
+          const acquireWorkspace = (scope, agent) => {
+            if (agent !== environmentAgent) {
+              throw Error('ZCode official relay workspace identity mismatch');
+            }
+            return relay.acquireWorkspace(scope, originalAgent);
+          };
           const environment = {
-            // zcodeAgentService 经 channelWrapper（默认原样）；其余服务用 relay 原装代理。
-            services: this.#buildServices(relay),
+            services,
             contexts: [],
             state: relay.state,
             storage: relay.storage,
-            acquireWorkspace: relay.acquireWorkspace,
+            acquireWorkspace,
             clientMode: 'web-remote-replayable',
           };
           this.relay = relay;

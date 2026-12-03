@@ -68,7 +68,7 @@
 | DEV-14 | TODO | 输入与交互 | - |
 | DEV-15 | TODO | 功能清单收口 | - |
 | DEV-16 | TODO | 路由、持久化和恢复 | - |
-| DEV-17 | TODO | 测试工程与证据 | - |
+| DEV-17 | RUNNING | **受控桌面边界夹具已建成（2026-12-04）**：test/fixtures/{fake-desktop-relay,fixture-services,controlled-stack}.mjs——官方 relay-v2 桌面侧协议（device/token HTTP + ws2 + 桥 open/ready 时序 + 真实 ChannelServer 可脚本服务面）；hub 子进程经 ZCODE_RELAY_FIXTURE_ORIGIN 注入 {fetcher,createSocket}；上游协议全序列对夹具打通（bootstrap→list→bridge→hello→initialize）；sessions/history 走通（fixture 任务树+readSession）。**断点**：会话快照帧被 transport 缓冲（snapshot null，疑独立构造 transport 缺官方初始化步）——snapshot-fixture.test.mjs 迭代中，live 后作为 E/F 组基座 | test/fixtures/* |
 | DEV-18 | TODO | 可部署与回滚 | - |
 | DEV-19 | TODO | 最终复核 | - |
 
