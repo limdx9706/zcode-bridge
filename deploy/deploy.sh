@@ -32,12 +32,16 @@ else
   if ! grep -q ZCODE_HUB_PHONE_TOKEN hub/.env 2>/dev/null; then
     PHONE="$(openssl rand -hex 32)"
     printf 'ZCODE_HUB_PHONE_TOKEN=%s\n' "${PHONE}" >> hub/.env
-    printf '%s' "${PHONE}" > hub/phone-token
-    echo "    已补生成手机 token（hub/phone-token，0600）"
+    echo "    已补生成手机 token"
   else
     echo "    沿用已有令牌"
   fi
 fi
+# 便捷文件幂等修复：rsync 的 *.token 排除盖不住 codex-token/phone-token（连字符无点），
+# --delete 可能删掉它们；每次部署都从 .env 重建，保证 hub/*.token 与 .env 一致。
+grep "^ZCODE_HUB_ADMIN_TOKEN=" hub/.env | cut -d= -f2 > hub/admin.token
+grep "^ZCODE_HUB_CODEX_TOKEN=" hub/.env | cut -d= -f2 > hub/codex-token
+grep "^ZCODE_HUB_PHONE_TOKEN=" hub/.env | cut -d= -f2 > hub/phone-token
 sudo install -d -m 700 -o 1000 -g 1000 "${DATA_DIR}"
 
 echo "==> 2/6 构建并启动容器"

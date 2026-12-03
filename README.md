@@ -87,10 +87,14 @@ node bin/zcode-remote.mjs login --link "<新链接>" --push
 更新或重新部署：
 
 ```sh
-rsync -az --delete --exclude 'hub/.env' --exclude 'hub/*.token' --exclude 'data/' \
+rsync -az --delete \
+  --exclude 'hub/.env' --exclude 'hub/*.token' --exclude 'hub/codex-token' --exclude 'hub/phone-token' \
+  --exclude 'data/' \
   lib vendor hub deploy bin mcp web .dockerignore README.md tencent:/opt/zcode-bridge/
 ssh tencent 'cd /opt/zcode-bridge && bash deploy/deploy.sh && sudo /usr/local/bin/release-cleanup.sh'
 ```
+
+注意：`hub/*.token` 这个排除盖不住 `hub/codex-token` / `hub/phone-token`（连字符、没有点），所以单独列出；漏了会被 `--delete` 删掉（deploy.sh 每次也会从 `.env` 幂等重建这三个文件）。
 
 查看日志或重启：
 
