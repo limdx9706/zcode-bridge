@@ -8,6 +8,11 @@ import { ProxyChannel, ServiceChannels } from '../vendor/codex-mobile-bridge/zco
 
 const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`);
 
+// DEV-08/09：调度优先级（数值小先执行）。临界区必须短（提交/读快照）——模型长等待
+// 由 HTTP 轮询独立入队，绝不进队列占执行位（INV-04）。
+export const PRIORITY = { CODEX: 0, PHONE: 10, PHONE_BACKGROUND: 20 };
+const MAX_QUEUE = 128; // 计划 4.5/PW-F07 默认：待调度业务队列上限，超限拒绝（可重试）
+
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
@@ -169,11 +174,35 @@ export class Upstream {
   // priority 数值小的先执行；相同优先级按到达顺序。
   call(priority, task) {
     if (this.closed) return Promise.reject(Object.assign(new Error('upstream-closed'), { code: 'upstream-closed' }));
+    if (this.queue.length >= MAX_QUEUE) {
+      return Promise.reject(Object.assign(new Error('queue-full'), { code: 'queue-full', retryable: true }));
+    }
     return new Promise((resolve, reject) => {
       this.queue.push({ priority, seq: Upstream.#seq++, task, resolve, reject });
       this.queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       void this.#drain();
     });
+  }
+
+  /** 重复读合并（DEV-09）：同 key 在途读共享一次上游调用；过期手机刷新不再各自打上游。 */
+  callRead(key, priority, task) {
+    const inflight = this.reads?.get(key);
+    if (inflight) return inflight;
+    this.reads ??= new Map();
+    const promise = this.call(priority, task).finally(() => this.reads?.delete(key));
+    this.reads.set(key, promise);
+    return promise;
+  }
+
+  /** 队列观察（DEV-07）：按优先级分类计数。 */
+  queueStats() {
+    const byPriority = { codex: 0, phone: 0, phoneBackground: 0 };
+    for (const job of this.queue) {
+      if (job.priority <= PRIORITY.CODEX) byPriority.codex += 1;
+      else if (job.priority <= PRIORITY.PHONE) byPriority.phone += 1;
+      else byPriority.phoneBackground += 1;
+    }
+    return { queued: this.queue.length, draining: this.draining, byPriority, maxQueue: MAX_QUEUE };
   }
 
   static #seq = 0;

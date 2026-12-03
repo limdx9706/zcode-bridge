@@ -59,7 +59,9 @@ const RESYNC_METHODS = new Map(Object.entries(FAMILIES).map(([family, meta]) => 
 const FAMILY_BY_FRAME_EVENT = new Map(Object.entries(FAMILIES).map(([family, meta]) => [meta.frameEvent, family]));
 const FRAME_EVENTS = new Set(FAMILY_BY_FRAME_EVENT.keys());
 
-export function createSubscriptionBroker({ getClient, upstreamClientId, now = Date.now } = {}) {
+const debug = (...a) => { if (process.env.BROKER_DEBUG) console.error('[broker-dbg]', ...a); };
+
+export function createSubscriptionBroker({ getClient, upstreamClientId, now = Date.now, enqueue = null } = {}) {
   if (typeof getClient !== 'function') throw new Error('broker 需要 getClient');
   if (typeof upstreamClientId !== 'string' || !upstreamClientId) throw new Error('broker 需要 upstreamClientId');
 
@@ -82,6 +84,45 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     return client;
   };
   const agentChannel = () => raw().getChannel('zcode-agent');
+
+  // DEV-10：交互回答命令类型（官方 schema：resolveInteraction/respond_permission/
+  // respond_elicitation/respond_workspace_hook_review）
+  const INTERACTION_COMMAND_TYPES = new Set([
+    'resolveInteraction', 'respond_permission', 'respond_elicitation', 'respond_workspace_hook_review',
+  ]);
+  const hasPendingCodexCommand = sessionId => {
+    if (!sessionId) return false;
+    for (const entry of ledger.values()) {
+      if (entry.sessionId === sessionId && !entry.ack && entry.sourceClientId === upstreamClientId) return true;
+    }
+    return false;
+  };
+  /** 命令提交（DEV-08/10 共用）：envelope.clientId 重写 → 统一队列（可继承 Codex 优先级）→ 台账。
+   *  pending 在提交时即登记（回执不明先对账的依据；回执后结算）——交互回答的依赖继承据此判定。 */
+  const submitCommand = async (args, token) => {
+    const envelope = { ...(args?.envelope ?? {}) };
+    const sourceClientId = envelope.clientId ?? null;
+    envelope.clientId = upstreamClientId;
+    // 提交前登记 pending（source 保留原始 actor；envelope.clientId 已重写为上游绑定值）
+    recordCommand(envelope.commandId, envelope.sessionId, null, sourceClientId);
+    const submit = async () => {
+      let ack;
+      try {
+        ack = await agentChannel().call('sendConversationCommandV4', [{ ...args, envelope }], token);
+      } catch (error) {
+        recordCommand(envelope.commandId, envelope.sessionId, { status: 'failed', reasonCode: 'upstream-error' }, sourceClientId);
+        throw error;
+      }
+      recordCommand(envelope.commandId, envelope.sessionId, ack ?? { status: 'failed', reasonCode: 'upstream-no-ack' }, sourceClientId);
+      return ack;
+    };
+    if (typeof enqueue === 'function') {
+      const inherited = INTERACTION_COMMAND_TYPES.has(envelope?.type) && hasPendingCodexCommand(envelope?.sessionId);
+      debug(`submit: type=${envelope?.type} sessionId=${envelope?.sessionId} inherited=${inherited} pending=${hasPendingCodexCommand(envelope?.sessionId)}`);
+      return enqueue(submit, { priority: inherited ? 0 : 10, inherited });
+    }
+    return submit();
+  };
 
   const recordCommand = (commandId, sessionId, ack, sourceClientId) => {
     if (!commandId) return;
@@ -336,12 +377,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
             return forwardResync(resyncFamily, wireArgs ?? []);
           }
           if (command === 'sendConversationCommandV4') {
-            const envelope = { ...(arg0?.envelope ?? {}) };
-            const sourceClientId = envelope.clientId ?? null;
-            envelope.clientId = upstreamClientId; // terminal-client 绑定校验（scope:772）
-            const ack = await agentChannel().call(command, [{ ...(arg0 ?? {}), envelope }], token);
-            recordCommand(envelope.commandId, envelope.sessionId, ack ?? { status: 'failed', reasonCode: 'upstream-no-ack' }, sourceClientId);
-            return ack;
+            return submitCommand(arg0, token);
           }
           if (command === 'queryConversationCommandsV4') {
             if (arg0?.clock) return agentChannel().call(command, wireArgs, token); // 纯时钟探测走桌面
@@ -410,14 +446,9 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       };
     },
 
-    /** 页面命令：重写 clientId → 上游（数组 wire 形状）→ 台账。 */
+    /** 页面命令：重写 clientId → 统一队列（DEV-08/10）→ 上游（数组 wire 形状）→ 台账。 */
     async sendCommand(args) {
-      const envelope = { ...(args?.envelope ?? {}) };
-      const sourceClientId = envelope.clientId ?? null;
-      envelope.clientId = upstreamClientId;
-      const ack = await agentChannel().call('sendConversationCommandV4', [{ ...args, envelope }]);
-      recordCommand(envelope.commandId, envelope.sessionId, ack ?? { status: 'failed', reasonCode: 'upstream-no-ack' }, sourceClientId);
-      return ack;
+      return submitCommand(args);
     },
 
     /** 本地对账查询；clock 探测返回 null（调用方转上游）。 */

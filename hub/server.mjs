@@ -74,6 +74,8 @@ const broker = createSubscriptionBroker({
     return up && !up.closed && up.connected ? up.getClient() : null;
   },
   upstreamClientId: getV4ClientId(),
+  // DEV-08/10：命令提交与手机网关共用同一优先级队列；交互回答的优先级继承由 broker 判定
+  enqueue: (task, { priority } = {}) => getUpstream().call(priority ?? 10, task),
 });
 // 目标注册表（DEV-04）+ 观察环（DEV-07）。真实桌面单窗口（ENV-02）→ 单一注册目标；
 // 多目标行为由受控夹具覆盖（test/s1-registry-observe.test.mjs）。
@@ -153,14 +155,22 @@ const handlePutCredentials = body => {
 };
 
 const service = createSessionService();
-const handleListSessions = (query, role) => callFor(role)(async environment => [200, await service.list(environment, {
+const phoneReadCall = (key, task) => getUpstream().callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
+const listTask = query => async environment => [200, await service.list(environment, {
   workspace: query.get('workspace') || '', q: query.get('q') || '',
   limit: Math.min(200, Math.max(1, Number(query.get('limit')) || 50)),
-})]);
+})];
+const handleListSessions = (query, role) => (role === 'phone'
+  ? phoneReadCall(`sessions:${query.get('q') ?? ''}`, listTask(query)) // 后台级+合并（DEV-09）
+  : codexCall(listTask(query)));
 
-const handleHistory = (sessionId, body, role) => callFor(role)(async environment => [200, await service.history(environment, {
-  session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
-})]);
+const handleHistory = (sessionId, body, role) => {
+  const task = async environment => [200, await service.history(environment, {
+    session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
+  })];
+  // 手机历史轮询：后台级 + 同会话合并（DEV-09）；Codex 保持前台优先
+  return role === 'phone' ? phoneReadCall(`history:${sessionId}:${body?.full === true ? 'full' : 'brief'}`, task) : codexCall(task);
+};
 
 const handleSend = (sessionId, body, role) => {
   const text = String(body?.text ?? '');
@@ -321,7 +331,7 @@ const server = http.createServer(async (req, res) => {
         upstreams: up ? { snapshot: up.snapshot(), info: up.info } : null,
         broker,
         bridges: () => ws2Service?.bridgesSnapshot?.() ?? [],
-        queueStats: { queued: up?.queue.length ?? 0, draining: Boolean(up?.draining) },
+        queueStats: up?.queueStats?.() ?? { queued: 0, draining: false },
         observer,
       }));
     }
@@ -419,6 +429,7 @@ server.headersTimeout = 20_000;
 ws2Service = attachWs2Service({
   server,
   broker,
+  schedule: task => getUpstream().call(10, task), // PRIORITY.PHONE
   getUpstream: () => {
     const up = upstream;
     if (!up || up.closed || !up.connected) return null;
