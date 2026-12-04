@@ -12,6 +12,20 @@ export class RelayFailure extends Error {
 
 // This is a terminal connection, never a second agent or a model client. A dead
 // socket terminates its RPC owner. In particular KICKED must not steal it back.
+/** 设备在线探测（hub 设备列表，DEV-04）：GET /api/v1/remote/device，只读、不建立 ws 连接。 */
+export async function probeRelayDevices({ jwt }, { fetcher = globalThis.fetch, timeoutMs = 8000 } = {}) {
+  if (typeof jwt !== 'string' || !jwt) throw new RelayFailure('auth-required');
+  const response = await fetcher(ORIGIN + '/api/v1/remote/device', {
+    method: 'GET', redirect: 'error', cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + jwt }, signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status === 401) throw new RelayFailure('auth-required');
+  if (!response.ok) throw new RelayFailure('http-failed');
+  const result = await response.json();
+  if (result?.code !== 0 || !Array.isArray(result.data)) throw new RelayFailure('api-rejected');
+  return result.data;
+}
+
 export async function connectProtocol({ jwt, link, timeoutMs = 120_000, waitForDevice = false, signal, onState = () => {} }, {
   fetcher = globalThis.fetch, createSocket = url => new WebSocket(url), random = Math.random,
 } = {}) {

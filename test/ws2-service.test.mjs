@@ -8,24 +8,27 @@ import { attachWs2Service } from '../hub/ws2-service.mjs';
 import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
 import { createWs2Client } from './helpers/ws2-client.mjs';
 
-function startHub({ upstream }) {
+// 上游上下文形状 = server.mjs 的真实提供形状（DEV-04 多目标）：每个目标各自
+// { ref, lease, desktopAppVersion, workspacePath, getClient, broker, schedule }。
+function startHub({ upstream, upstreams = null }) {
   const server = http.createServer(() => {});
   let currentUpstream = upstream;
-  const broker = createSubscriptionBroker({
-    getClient: () => currentUpstream?.lease?.client ?? null,
-    upstreamClientId: 'client-hub-ws2svc-test',
-  });
+  const byRef = upstreams ?? {};
   return new Promise(resolve => {
     server.listen(0, '127.0.0.1', () => {
-      const service = attachWs2Service({ server, getUpstream: () => currentUpstream, broker });
-      resolve({ server, service, setUpstream: v => { currentUpstream = v; }, port: server.address().port, broker });
+      const service = attachWs2Service({
+        server,
+        getUpstream: ref => (ref ? byRef[ref] ?? null : currentUpstream),
+      });
+      resolve({ server, service, setUpstream: v => { currentUpstream = v; }, port: server.address().port, broker: upstream?.broker });
     });
   });
 }
 
-const connectedUpstream = (workspacePath = '/tmp/proj-a') => {
+const connectedUpstream = (workspacePath = '/tmp/proj-a', ref = 'acct::mid::sid') => {
   const lease = { valid: true, client: { getChannel: () => { throw new Error('no upstream channel in this test'); } } };
-  return { lease, desktopAppVersion: '4.1.2', workspacePath, getClient: () => lease.client };
+  const broker = createSubscriptionBroker({ getClient: () => lease.client, upstreamClientId: 'client-hub-ws2svc-test' });
+  return { ref, lease, broker, schedule: task => task(), desktopAppVersion: '4.1.2', workspacePath, getClient: () => lease.client };
 };
 
 const closeHub = hub => {
@@ -107,4 +110,56 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lea
 
   ws.close();
   closeHub(hub);
+});
+
+test('DEV-04：ticket 绑定目标——桥开在该目标的上游；另一目标换代不波及它', async () => {
+  const targetA = connectedUpstream('/tmp/proj-a', 'acct::mid-a::sid-a');
+  const targetB = connectedUpstream('/tmp/proj-b', 'acct::mid-b::sid-b');
+  const hub = await startHub({ upstream: targetA, upstreams: { 'acct::mid-b::sid-b': targetB } });
+  try {
+    // 选了设备 B 的页面：ticket 带 B 的目标
+    const ticketB = hub.service.tickets.issue('acct::mid-b::sid-b');
+    assert.equal(ticketB.ref, 'acct::mid-b::sid-b');
+    const pageB = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${ticketB.token}`);
+    await pageB.open();
+    pageB.sendJson({ type: 'auth_init', device_sid: 'sid-b' });
+    assert.equal((await pageB.next(m => m.type === 'auth_ack')).pair_status, 'matched');
+    pageB.sendJson({ type: 'data', payload: { zcode_type: 'bootstrap-request', requestId: 'b-b' } });
+    const bootB = await pageB.next(m => m.type === 'data' && m.payload?.zcode_type === 'bootstrap-response');
+    assert.equal(bootB.payload.result.workspaces[0].workspacePath, '/tmp/proj-b', 'bootstrap 列出的是 B 的工作区');
+    // B 上不能开 A 的工作区（目标隔离）
+    pageB.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-b1', bridgeSessionId: crypto.randomUUID(), workspaceKey: '/tmp/proj-a' } });
+    const rejected = await pageB.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-error');
+    assert.equal(rejected.payload.reason, 'workspace-closed');
+    const bridgeB = crypto.randomUUID();
+    pageB.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-b2', bridgeSessionId: bridgeB, workspaceKey: '/tmp/proj-b' } });
+    const readyB = await pageB.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-ready');
+    assert.equal(readyB.payload.bridge.workspacePath, '/tmp/proj-b');
+
+    // 默认目标（不带目标）的页面
+    const pageA = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await pageA.open();
+    pageA.sendJson({ type: 'auth_init', device_sid: 'sid-a' });
+    await pageA.next(m => m.type === 'auth_ack');
+    const bridgeA = crypto.randomUUID();
+    pageA.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-a1', bridgeSessionId: bridgeA, workspaceKey: '/tmp/proj-a' } });
+    await pageA.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-ready');
+    assert.equal(hub.service.bridges.size, 2);
+
+    // A 的上游换代：只有 A 的桥被终结，B 的桥继续存在
+    hub.service.onUpstreamGenerationChanged('acct::mid-a::sid-a');
+    const degradedA = await pageA.next(m => m.type === 'data' && m.payload?.zcode_type === 'bridge-degraded');
+    assert.equal(degradedA.payload.bridgeSessionId, bridgeA);
+    assert.equal(hub.service.bridges.size, 1, 'B 的桥不受 A 换代影响');
+    assert.equal([...hub.service.bridges.values()][0].targetRef, 'acct::mid-b::sid-b');
+    // 未绑定目标的 ticket 不落默认：桥开被拒
+    const stray = hub.service.tickets.issue('acct::x::y');
+    const pageX = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${stray.token}`);
+    await pageX.open();
+    pageX.sendJson({ type: 'auth_init', device_sid: 'y' });
+    assert.equal((await pageX.next(m => m.type === 'auth_ack')).pair_status, 'waiting', '未知目标不得落到默认上游');
+    pageB.close(); pageA.close(); pageX.close();
+  } finally {
+    closeHub(hub);
+  }
 });

@@ -11,9 +11,11 @@ import { Upstream } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
 import { attachWs2Service } from './ws2-service.mjs';
 import { createSubscriptionBroker } from './subscription-broker.mjs';
-import { createTargetRegistry, targetRefOf } from './target-registry.mjs';
+import { createTargetRegistry } from './target-registry.mjs';
 import { createObserver, assembleObserveReport } from './observe.mjs';
 import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
+import { createTargetStore, validateCredentials } from './target-store.mjs';
 
 const VERSION = '0.3.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
@@ -38,172 +40,224 @@ if (ADMIN_TOKEN.length < 32 || CODEX_TOKEN.length < 32 || PHONE_TOKEN.length < 3
 }
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 
-// ---------- 凭据（只存文件、只给上游连接用，任何响应都不带 jwt） ----------
-const CREDS = path.join(DATA_DIR, 'credentials.json');
-const loadCreds = () => {
-  try {
-    return JSON.parse(fs.readFileSync(CREDS, 'utf8'));
-  } catch {
-    return null;
-  }
-};
-const saveCreds = value => {
-  const temporary = `${CREDS}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600, flag: 'wx' });
-  fs.renameSync(temporary, CREDS);
-};
-const credsSummary = () => {
-  const creds = loadCreds();
-  return creds
-    ? { present: true, provider: creds.provider, name: creds.name || null, savedAt: creds.savedAt || null, linkSaved: Boolean(creds.link) }
-    : { present: false, linkSaved: false };
-};
-const needCreds = () => {
-  const creds = loadCreds();
-  if (!creds || !creds.jwt || !creds.link) throw Object.assign(new Error('credentials-missing'), { code: 'credentials-missing' });
-  return creds;
-};
-
-// ---------- 常驻上游（阶段 2；FIX-06/07 起 broker 托管订阅与命令台账） ----------
-let upstream = null;
-let ws2Service = null; // attachWs2Service 返回值；upstream 建立后回调通知换代
-// broker 在 hub 进程级单例：Codex 数据层（channelWrapper）与手机网关共用同一订阅事实。
-const broker = createSubscriptionBroker({
-  getClient: () => {
-    const up = upstream;
-    return up && !up.closed && up.connected ? up.getClient() : null;
-  },
-  upstreamClientId: getV4ClientId(),
-  // DEV-08/10：命令提交与手机网关共用同一优先级队列；交互回答的优先级继承由 broker 判定
-  enqueue: (task, { priority } = {}) => getUpstream().call(priority ?? 10, task),
+// ---------- 目标配对存储（DEV-04）：多套配对，身份 account::设备MID::窗口SID ----------
+// 展示名不参与身份；旧版单凭据 credentials.json 首次加载自动迁移为一个目标（默认）。
+const targetStore = createTargetStore({
+  file: path.join(DATA_DIR, 'targets.json'),
+  legacyFile: path.join(DATA_DIR, 'credentials.json'),
 });
-// 目标注册表（DEV-04）+ 观察环（DEV-07）。真实桌面单窗口（ENV-02）→ 单一注册目标；
-// 多目标行为由受控夹具覆盖（test/s1-registry-observe.test.mjs）。
+const contexts = new Map(); // ref → { ref, target, up, broker }（每目标一条上游 + 一个 broker）
+let ws2Service = null; // attachWs2Service 返回值；目标上游换代时回调终结该目标的桥
+
+// 目标注册表（DEV-04）+ 观察环（DEV-07）。
 const registry = createTargetRegistry();
 const observer = createObserver({ ringMax: 512 });
-const getUpstream = () => {
-  const creds = needCreds();
-  if (!upstream || upstream.closed) {
-    upstream = new Upstream({
-      jwt: creds.jwt, link: creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000,
-      onGenerationChanged: () => {
-        // 上游换代：页面桥全部失效（页面走官方恢复），broker 托管订阅一并作废。
-        broker.resetForGeneration();
-        ws2Service?.onUpstreamGenerationChanged();
-        observer.event('upstream-generation-changed', { generation: upstream?.generation ?? null });
-      },
-      channelWrapper: broker.wrappedAgentChannel(),
-      // 受控夹具（DEV-17）：ZCODE_RELAY_FIXTURE_ORIGIN=http://127.0.0.1:PORT 时，
-      // 上游连接改指本地夹具桌面（fetcher/createSocket 重写；生产不受影响）。
-      ...(process.env.ZCODE_RELAY_FIXTURE_ORIGIN ? { relayDeps: makeRelayFixtureDeps(process.env.ZCODE_RELAY_FIXTURE_ORIGIN) } : {}),
-    });
-  }
-  return upstream;
+
+const credsSummaryOf = target => ({
+  present: true, provider: target.creds.provider, name: target.creds.name || null,
+  savedAt: target.creds.savedAt || null, linkSaved: Boolean(target.creds.link),
+});
+const credsSummary = () => {
+  const target = targetStore.get(targetStore.defaultRef());
+  return target ? credsSummaryOf(target) : { present: false, linkSaved: false };
 };
-// 连接成功后的注册与观察（在 connect 的 onGenerationChanged 之外，这里用轮询快照简化：
-// snapshot 驱动注册，避免侵入 upstream 内部）。
+
+// 夹具依赖：把 vendor runtime 对 zcode.z.ai 的 HTTP/WS 请求改指本地夹具（仅路径保持官方形状）。
+// ZCODE_RELAY_FIXTURE_ORIGIN 为默认；ZCODE_RELAY_FIXTURE_ORIGINS='{"<sid或mid>":"http://…"}' 可按目标指定（多设备夹具）。
+const fixtureOrigins = () => {
+  try { return JSON.parse(process.env.ZCODE_RELAY_FIXTURE_ORIGINS || '{}'); } catch { return {}; }
+};
+const makeRelayFixtureDeps = origin => ({
+  fetcher: async (input, init) => {
+    const url = typeof input === 'string' ? new URL(input) : input;
+    return fetch(origin + url.pathname, init);
+  },
+  createSocket: url => {
+    const parsed = new URL(url);
+    return new WebSocket(origin.replace(/^http/, 'ws') + parsed.pathname + parsed.search);
+  },
+});
+// 按设备的夹具源覆盖：启动时取自 ZCODE_RELAY_FIXTURE_ORIGINS；运行中可经
+// PUT /v1/admin/fixture-origin 登记（仅夹具模式存在；生产无 ZCODE_RELAY_FIXTURE_ORIGIN 时该端点与映射均不存在）。
+const fixtureOriginOverrides = new Map(Object.entries(fixtureOrigins()));
+const relayDepsFor = target => {
+  if (!process.env.ZCODE_RELAY_FIXTURE_ORIGIN) return null;
+  const origin = fixtureOriginOverrides.get(target.deviceSid) ?? fixtureOriginOverrides.get(target.deviceMid)
+    ?? process.env.ZCODE_RELAY_FIXTURE_ORIGIN;
+  return makeRelayFixtureDeps(origin);
+};
+
+/**
+ * 目标上下文（上游连接 + 该目标专属 broker）。ref 为空取默认目标。
+ * 默认目标 = 首个登记的配对：Codex/旧 API 沿用它；手机在页面上选择设备不改变默认（DEV-04）。
+ * 未登记的显式 ref 直接抛 target-not-found——绝不静默落到默认目标（目标隔离）。
+ */
+const contextFor = (ref = null) => {
+  const target = ref ? targetStore.get(ref) : targetStore.get(targetStore.defaultRef());
+  if (!target) {
+    if (ref) throw Object.assign(new Error(`target-not-found: ${ref}`), { code: 'target-not-found' });
+    throw Object.assign(new Error('credentials-missing'), { code: 'credentials-missing' });
+  }
+  const existing = contexts.get(target.ref);
+  if (existing && !existing.up.closed) return existing;
+  const entry = { ref: target.ref, target, up: null, broker: null };
+  const upstream = new Upstream({
+    jwt: target.creds.jwt, link: target.creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000,
+    onGenerationChanged: () => {
+      // 该目标上游换代：它的页面桥全部失效（页面走官方恢复），其 broker 托管订阅一并作废。
+      entry.broker?.resetForGeneration();
+      ws2Service?.onUpstreamGenerationChanged(target.ref);
+      observer.event('upstream-generation-changed', { target: target.ref, generation: upstream.generation ?? null });
+    },
+    ...(relayDepsFor(target) ? { relayDeps: relayDepsFor(target) } : {}),
+  });
+  entry.up = upstream;
+  const broker = createSubscriptionBroker({
+    getClient: () => (entry.up && !entry.up.closed && entry.up.connected ? entry.up.getClient() : null),
+    upstreamClientId: getV4ClientId(),
+    // DEV-08/10：命令提交与手机网关共用同一优先级队列；交互回答的优先级继承由 broker 判定
+    enqueue: (task, { priority } = {}) => entry.up.call(priority ?? 10, task),
+  });
+  entry.broker = broker;
+  upstream.channelWrapper = broker.wrappedAgentChannel();
+  registry.register({
+    accountId: target.accountId, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
+    name: target.creds.name || target.deviceSid, platform: process.platform, source: 'hub-target',
+  });
+  contexts.set(target.ref, entry);
+  return entry;
+};
+
+/** 释放某目标的连接（删除配对时）。 */
+const releaseContext = ref => {
+  const entry = contexts.get(ref);
+  if (!entry) return;
+  contexts.delete(ref);
+  entry.broker?.resetForGeneration();
+  try { entry.up.close(); } catch { /* 已释放 */ }
+  ws2Service?.onUpstreamGenerationChanged(ref);
+};
+
+// 连接快照驱动注册表 live 状态（轮询，不侵入 upstream 内部）。
 const syncRegistryFromUpstream = () => {
-  try {
-    const creds = loadCreds();
-    if (!creds?.jwt) return null;
-    const up = upstream;
-    if (!up) return null;
-    const snap = up.snapshot();
-    const ref = targetRefOf({ accountId: `${creds.provider}:${creds.name ?? '-'}`, deviceMid: 'hub-local', deviceSid: 'hub-local' });
-    registry.register({
-      accountId: `${creds.provider}:${creds.name ?? '-'}`,
-      deviceMid: 'hub-local', deviceSid: 'hub-local',
-      name: '本机（经 hub）', platform: process.platform, source: 'hub-synthetic',
-    });
-    registry.setLiveState(ref, {
-      phase: snap.phase, generation: snap.generation,
-      desktopAppVersion: snap.desktopAppVersion, workspacePath: snap.workspacePath,
-      error: snap.error,
-    });
-    registry.markGenerationChanged(ref, snap.generation);
-    return ref;
-  } catch { return null; }
+  for (const entry of contexts.values()) {
+    try {
+      const snap = entry.up.snapshot();
+      registry.setLiveState(entry.ref, {
+        phase: snap.phase, generation: snap.generation,
+        desktopAppVersion: snap.desktopAppVersion, workspacePath: snap.workspacePath,
+        error: snap.error,
+      });
+      registry.markGenerationChanged(entry.ref, snap.generation);
+    } catch { /* 该目标尚未连接 */ }
+  }
 };
 const syncRegistryTimer = setInterval(syncRegistryFromUpstream, 5000);
 syncRegistryTimer.unref?.();
 observer.event('hub-started', { version: VERSION });
-// 夹具依赖：把 vendor runtime 对 zcode.z.ai 的 HTTP/WS 请求改指本地夹具（仅路径保持官方形状）。
-const makeRelayFixtureDeps = origin => ({
-  fetcher: async (input, init) => {
-    const url = typeof input === 'string' ? new URL(input) : input;
-    const rewritten = origin + url.pathname;
-    return fetch(rewritten, init);
-  },
-  createSocket: url => {
-    const parsed = new URL(url);
-    const wsUrl = origin.replace(/^http/, 'ws') + parsed.pathname + parsed.search;
-    return new WebSocket(wsUrl);
-  },
-});
+
+/**
+ * 设备列表（官方 GET /api/v1/remote/device 形状）：逐目标探测 relay，不建立 ws 连接。
+ * 名称取 relay 登记的设备名（权威）；探测失败的目标按上游连接快照回退，均无则按离线处理。
+ */
+const listDevices = async () => Promise.all(targetStore.list().map(async target => {
+  let row = null;
+  try {
+    const devices = await probeRelayDevices({ jwt: target.creds.jwt }, relayDepsFor(target) ?? {});
+    row = Array.isArray(devices) ? devices.find(item => item?.device_sid === target.deviceSid && item?.device_mid === target.deviceMid) ?? null : null;
+  } catch { /* 探测失败：按未知处理，下面回退到本地连接快照 */ }
+  const snap = contexts.get(target.ref)?.up.snapshot?.() ?? null;
+  const online = row ? row.online === true : Boolean(snap?.connected);
+  return {
+    device_sid: target.deviceSid,
+    device_mid: target.deviceMid,
+    online,
+    created_at: Math.floor((target.creds.savedAt ?? Date.now()) / 1000),
+    meta: {
+      name: (typeof row?.name === 'string' && row.name.trim()) || target.creds.name || target.deviceSid,
+      ...(snap?.desktopAppVersion ? { version: snap.desktopAppVersion } : {}),
+    },
+    connections: online ? [{ device_sid: target.deviceSid, terminal_sid: 'upstream', created_at: 0, meta: {} }] : [],
+  };
+}));
+
+/** 业务请求的目标上下文：显式 ?target=<ref>（或 body.target）优先，否则默认目标。 */
+const resolveContext = (url, body = {}) => contextFor(url.searchParams.get('target') || body?.target || null);
 
 // Codex 的调用走高优先级（数值小），手机的调用走默认。
 const PRIORITY_CODEX = 0;
 const PRIORITY_PHONE = 10;
-const codexCall = task => getUpstream().call(PRIORITY_CODEX, task);
-const phoneCall = task => getUpstream().call(PRIORITY_PHONE, task);
-const callFor = role => (role === 'phone' ? phoneCall : codexCall);
+const codexCall = (ctx, task) => ctx.up.call(PRIORITY_CODEX, task);
+const phoneCall = (ctx, task) => ctx.up.call(PRIORITY_PHONE, task);
+const callFor = (role, ctx) => (role === 'phone' ? phoneCall.bind(null, ctx) : codexCall.bind(null, ctx));
 
 // ---------- 处理器：返回 [状态码, 响应体] ----------
-const handleStatus = () => [200, { ok: true, hub: { version: VERSION }, credentials: credsSummary(), upstream: upstream?.info ?? { connected: false } }];
+const defaultInfo = () => {
+  try { return contextFor().up.info; } catch (error) { return { connected: false, error: errorCode(error) }; }
+};
+const targetsSummary = () => targetStore.list().map(target => ({
+  ref: target.ref, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
+  provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
+}));
+const handleStatus = () => [200, { ok: true, hub: { version: VERSION }, credentials: credsSummary(), upstream: defaultInfo() }];
 
 const handleAdminStatus = async () => {
-  const base = { ok: true, hub: { version: VERSION }, credentials: credsSummary() };
-  try {
-    const info = upstream?.info ?? { connected: false };
-    return [200, { ...base, upstream: info }];
-  } catch (error) {
-    return [200, { ...base, upstream: { connected: false, error: errorCode(error) } }];
-  }
+  const base = { ok: true, hub: { version: VERSION }, credentials: credsSummary(), targets: targetsSummary(), defaultTarget: targetStore.defaultRef() };
+  return [200, { ...base, upstream: defaultInfo() }];
 };
 
 const handlePutCredentials = body => {
-  const { jwt, provider, name, link } = body || {};
-  if (typeof jwt !== 'string' || !jwt || jwt.length > 16384 || /\s/.test(jwt) || !PROVIDERS.includes(provider)) {
-    return [400, { ok: false, error: 'invalid-credentials' }];
-  }
-  if (typeof link !== 'string' || !/^https:\/\/zcode\.z\.ai\/remote\/v4\?/.test(link)) return [400, { ok: false, error: 'invalid-link' }];
-  saveCreds({ jwt, provider, name: String(name ?? ''), link, savedAt: Date.now() });
-  return [200, { ok: true, credentials: credsSummary() }];
+  const { creds, error } = validateCredentials(body);
+  if (error) return [400, { ok: false, error }];
+  const { ref, defaultRef } = targetStore.put(creds);
+  // 同一目标更新凭据：旧连接必须作废（jwt 已换），下次使用按新凭据重连
+  releaseContext(ref);
+  return [200, { ok: true, target: ref, defaultTarget: defaultRef, credentials: credsSummary(), targets: targetsSummary() }];
+};
+const handleDeleteTarget = url => {
+  const ref = url.searchParams.get('target');
+  if (!ref) return [400, { ok: false, error: 'target-required' }];
+  if (!targetStore.get(ref)) return [404, { ok: false, error: 'target-not-found' }];
+  releaseContext(ref);
+  try { registry.unregister(ref); } catch { /* 仍有租约：注册表保留，配对已删除 */ }
+  targetStore.remove(ref);
+  return [200, { ok: true, defaultTarget: targetStore.defaultRef(), targets: targetsSummary() }];
 };
 
 const service = createSessionService();
-const phoneReadCall = (key, task) => getUpstream().callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
+const phoneReadCall = (ctx, key, task) => ctx.up.callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
 const listTask = query => async environment => [200, await service.list(environment, {
   workspace: query.get('workspace') || '', q: query.get('q') || '',
   limit: Math.min(200, Math.max(1, Number(query.get('limit')) || 50)),
 })];
-const handleListSessions = (query, role) => (role === 'phone'
-  ? phoneReadCall(`sessions:${query.get('q') ?? ''}`, listTask(query)) // 后台级+合并（DEV-09）
-  : codexCall(listTask(query)));
+const handleListSessions = (query, role, ctx) => (role === 'phone'
+  ? phoneReadCall(ctx, `sessions:${query.get('q') ?? ''}`, listTask(query)) // 后台级+合并（DEV-09）
+  : codexCall(ctx, listTask(query)));
 
-const handleHistory = (sessionId, body, role) => {
+const handleHistory = (sessionId, body, role, ctx) => {
   const task = async environment => [200, await service.history(environment, {
     session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
   })];
   // 手机历史轮询：后台级 + 同会话合并（DEV-09）；Codex 保持前台优先
-  return role === 'phone' ? phoneReadCall(`history:${sessionId}:${body?.full === true ? 'full' : 'brief'}`, task) : codexCall(task);
+  return role === 'phone' ? phoneReadCall(ctx, `history:${sessionId}:${body?.full === true ? 'full' : 'brief'}`, task) : codexCall(ctx, task);
 };
 
-const handleSend = (sessionId, body, role) => {
+const handleSend = (sessionId, body, role, ctx) => {
+  const call = callFor(role, ctx);
   const text = String(body?.text ?? '');
   if (!text.trim() || text.length > 100000) return Promise.resolve([400, { ok: false, error: 'invalid-text' }]);
   const waitSeconds = Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0));
   // FIX-09（INV-04）：提交是队列里的短任务；模型回复等待在队列外轮询——
   // 每次轮询是独立入队的短任务，Codex 请求可在轮询间隙插队，不占执行位。
   return (async () => {
-    const submitted = await callFor(role)(environment => service.submitSend(environment, {
+    const submitted = await call(environment => service.submitSend(environment, {
       session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
       wait_seconds: waitSeconds,
     }));
     if (!submitted.ok) return [200, submitted];
     let reply = null;
     if (waitSeconds > 0) {
-      const poll = () => callFor(role)(environment => service.history(environment, {
+      const poll = () => call(environment => service.history(environment, {
         session_id: sessionId, limit: 200, full: true,
       }));
       const deadline = Date.now() + waitSeconds * 1000;
@@ -291,6 +345,7 @@ const httpError = error => {
   }
   if (HINTS[code]) return [409, { ok: false, error: code, hint: HINTS[code] }];
   if (/找不到唯一的本机会话/.test(String(error?.message || ''))) return [404, { ok: false, error: 'session-not-found' }];
+  if (code === 'target-not-found') return [404, { ok: false, error: code, message: String(error?.message || '').slice(0, 200) }];
   if (['invalid-json', 'body-too-large', 'invalid-arguments', 'model-not-found', 'invalid-effort'].includes(code)) return [400, { ok: false, error: code, message: error.message }];
   return [502, { ok: false, error: code, message: String(error?.message || error).slice(0, 300) }];
 };
@@ -342,17 +397,37 @@ const server = http.createServer(async (req, res) => {
     if (route === 'GET /v1/admin/status' && role === 'admin') return send(res, ...(await handleAdminStatus()));
     if (route === 'GET /v1/admin/observe' && role === 'admin') {
       syncRegistryFromUpstream();
-      const up = upstream;
+      const entries = [...contexts.values()];
+      const primary = entries.find(entry => entry.ref === targetStore.defaultRef()) ?? entries[0] ?? null;
+      // 队列观察：各目标各自一条上游队列；汇总 + 按目标分列
+      const perTarget = Object.fromEntries(entries.map(entry => [entry.ref, entry.up.queueStats()]));
+      const merged = entries.reduce((acc, entry) => {
+        const stats = entry.up.queueStats();
+        acc.queued += stats.queued;
+        acc.draining = acc.draining || stats.draining;
+        for (const [kind, count] of Object.entries(stats.byPriority ?? {})) acc.byPriority[kind] = (acc.byPriority[kind] ?? 0) + count;
+        return acc;
+      }, { queued: 0, draining: false, byPriority: { codex: 0, phone: 0, phoneBackground: 0 }, maxQueue: 128 });
       return send(res, 200, assembleObserveReport({
         registry,
-        upstreams: up ? { snapshot: up.snapshot(), info: up.info } : null,
-        broker,
+        upstreams: entries.map(entry => ({ target: entry.ref, snapshot: entry.up.snapshot(), info: entry.up.info })),
+        broker: primary?.broker ?? null,
         bridges: () => ws2Service?.bridgesSnapshot?.() ?? [],
-        queueStats: up?.queueStats?.() ?? { queued: 0, draining: false },
+        queueStats: { ...merged, byTarget: perTarget },
         observer,
       }));
     }
     if (route === 'PUT /v1/admin/credentials' && role === 'admin') return send(res, ...handlePutCredentials(body));
+    if (route === 'DELETE /v1/admin/credentials' && role === 'admin') return send(res, ...handleDeleteTarget(url));
+    if (route === 'PUT /v1/admin/fixture-origin' && role === 'admin' && process.env.ZCODE_RELAY_FIXTURE_ORIGIN) {
+      // 夹具专用：登记某设备（按 sid）的本地假桌面地址；只接受回环 http 源
+      const { sid: fixtureSid, origin } = body || {};
+      if (typeof fixtureSid !== 'string' || !fixtureSid || typeof origin !== 'string' || !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin)) {
+        return send(res, 400, { ok: false, error: 'invalid-fixture-origin' });
+      }
+      fixtureOriginOverrides.set(fixtureSid, origin);
+      return send(res, 200, { ok: true });
+    }
     if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
     if (route === 'POST /v1/admin/probe' && role === 'admin') {
@@ -365,7 +440,7 @@ const server = http.createServer(async (req, res) => {
       const fields = body2?.fields && typeof body2.fields === 'object' ? body2.fields : {};
       const ttlMs = Math.min(120_000, Math.max(1_000, Number(body2?.ttl_ms) || 30_000));
       try {
-        const result = await phoneCall(async environment => {
+        const result = await phoneCall(resolveContext(url, body), async environment => {
           const { nativeRequest: request } = await import('../vendor/codex-mobile-bridge/renderer.mjs');
           if (action === 'snooze-command') {
             // snooze 是 sendConversationCommandV4 的命令类型（command.ts:342），不是服务方法。
@@ -388,48 +463,43 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === 'GET /v1/status') return send(res, ...handleStatus());
     if (route === 'GET /v1/ws-ticket') {
-      const up = getUpstream();
-      const snap = up.snapshot();
-      if (!snap.connected && !snap.connecting) void up.connect().catch(() => { /* 连接失败由 pairStatus 反映 */ });
-      return send(res, 200, { ok: true, ...ws2Service.tickets.issue(), upstreamConnected: snap.connected });
+      // ticket 绑定目标（DEV-04）：页面带 sid/mid 则必须是已登记目标（未登记不落默认，INV-02）；
+      // 不带则取默认目标。连接按需触发，结果由 ws2 的 pair_status 反映。
+      const sid = url.searchParams.get('sid');
+      const target = sid
+        ? targetStore.findByDevice(sid, url.searchParams.get('mid') ?? undefined)
+        : targetStore.get(targetStore.defaultRef());
+      if (!target) return send(res, sid ? 404 : 409, { ok: false, error: sid ? 'target-not-found' : 'credentials-missing' });
+      const ctx = contextFor(target.ref);
+      const snap = ctx.up.snapshot();
+      if (!snap.connected && !snap.connecting) void ctx.up.connect().catch(() => { /* 连接失败由 pairStatus 反映 */ });
+      return send(res, 200, { ok: true, ...ws2Service.tickets.issue(target.ref), upstreamConnected: snap.connected });
     }
     if (route === 'GET /v1/devices') {
       syncRegistryFromUpstream();
-      // 手机入口 devices() 端口：hub 当前唯一受管目标（与 ws2/ticket 同一连接快照）。
-      // 必须触发首连并等待（DEF-004）：devices 只读快照会让官方设备入口死锁——
-      // 页面先看设备列表才走 ws-ticket，而 ws-ticket 之前无人触发 connect，列表永远为空。
-      const up = getUpstream();
-      let snap = up.snapshot();
-      if (!snap.connected && !snap.connecting) void up.connect().catch(() => { /* 结果由快照反映 */ });
-      const deadline = Date.now() + 20_000;
-      while (!snap.connected && !up.closed && Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, 400));
-        snap = up.snapshot();
-        if (snap.connected) break;
-        if (snap.error === 'auth-required') break; // 凭据问题等不到连接，直接回空列表
-      }
-      const device = {
-        device_sid: 'hub-local',
-        device_mid: 'hub-local',
-        online: snap.connected,
-        created_at: Math.floor(Date.now() / 1000),
-        meta: { name: '本机（经 hub）', ...(snap.desktopAppVersion ? { version: snap.desktopAppVersion } : {}) },
-        connections: snap.connected ? [{ device_sid: 'hub-local', terminal_sid: 'upstream', created_at: 0, meta: {} }] : [],
-      };
-      return send(res, 200, { ok: true, devices: snap.connected ? [device] : [], connected: snap.connected });
+      // 手机入口 devices() 端口：逐目标探测 relay（权威在线状态与设备名），不为此建立 ws 连接。
+      // 默认目标后台预热首连（Codex 通道与首次开桥时延），不阻塞响应——列表为空不再取决于是否已连上（DEF-004）。
+      try {
+        const primary = contextFor();
+        const snap = primary.up.snapshot();
+        if (!snap.connected && !snap.connecting) void primary.up.connect().catch(() => { /* 结果由快照反映 */ });
+      } catch { /* 无配对：列表为空 */ }
+      const devices = await listDevices();
+      return send(res, 200, { ok: true, devices, connected: devices.some(device => device.online) });
     }
-    if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role)));
-    if (route === 'GET /v1/models') return send(res, 200, await callFor(role)(environment => service.models(environment)));
+    if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role, resolveContext(url))));
+    if (route === 'GET /v1/models') return send(res, 200, await callFor(role, resolveContext(url))(environment => service.models(environment)));
     if (route === 'POST /v1/sessions') {
       validateTool('zcode_create_session', body);
       if (!body.request_id) return send(res, 400, { ok: false, error: 'request-id-required' });
-      return send(res, 200, await callFor(role)(environment => service.create(environment, body)));
+      return send(res, 200, await callFor(role, resolveContext(url, body))(environment => service.create(environment, body)));
     }
 
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
-      const result = await (action === 'history' ? handleHistory(sessionId, body, role) : handleSend(sessionId, body, role));
+      const ctx = resolveContext(url, body);
+      const result = await (action === 'history' ? handleHistory(sessionId, body, role, ctx) : handleSend(sessionId, body, role, ctx));
       return send(res, ...result);
     }
     return send(res, 404, { ok: false, error: 'not-found' });
@@ -445,19 +515,26 @@ server.headersTimeout = 20_000;
 // 消费同一连接快照；网关拿到的是 lease（FIX-02），通道对象按真实接口使用，不读 client.connected。
 ws2Service = attachWs2Service({
   server,
-  broker,
-  schedule: task => getUpstream().call(10, task), // PRIORITY.PHONE
-  getUpstream: () => {
-    const up = upstream;
-    if (!up || up.closed || !up.connected) return null;
+  registry,
+  observer,
+  // 页面连接按其 ticket 绑定的目标取上游（DEV-04）：lease=该目标上游的 lease（FIX-02）；
+  // broker/schedule 也是该目标专属——订阅、命令台账与队列不跨目标。
+  getUpstream: ref => {
+    let ctx;
+    try { ctx = contextFor(ref); } catch { return null; }
+    const up = ctx.up;
+    if (!up.connected) return null;
     try {
       const lease = up.acquire();
       return {
+        ref: ctx.ref,
         lease,
         generation: lease.generation,
         desktopAppVersion: up.state.desktopAppVersion,
         workspacePath: lease.workspacePath,
         getClient: () => (lease.valid ? lease.client : null),
+        broker: ctx.broker,
+        schedule: task => up.call(10, task), // PRIORITY.PHONE
         // 平台方法代理（DEV-11）：lease 失效即拒绝，不跨代转发
         appRequest: (payload, responseType) => (lease.valid
           ? up.appRequest(payload, responseType)

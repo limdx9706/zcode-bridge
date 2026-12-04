@@ -12,7 +12,7 @@ import { api, ApiError, clearToken, getToken } from "../api";
 
 // ---------- devices/token 端口（hub HTTP -> 官方形状/官方错误语义） ----------
 
-/** 设备列表：hub 只有唯一受管目标；401 映射 auth-required 让入口走重新登录。 */
+/** 设备列表：hub 登记的全部配对目标（含在线状态）；401 映射 auth-required 让入口走重新登录。 */
 export function createHubDevicePort(): (jwt: string, signal: AbortSignal) => Promise<WebRemoteControlRelayV2Device[]> {
   return async (jwt, signal) => {
     try {
@@ -31,13 +31,28 @@ export function createHubDevicePort(): (jwt: string, signal: AbortSignal) => Pro
   };
 }
 
-/** ws2 ticket：GET /v1/ws-ticket 返回 {token, expires_in}；401 语义同上。 */
+/** 当前页面选中的设备：官方入口选完设备后把 sid/mid 留在 URL（?sid=&mid=）。 */
+function selectedDeviceFromUrl(): { sid?: string | null; mid?: string | null } {
+  try {
+    const params = new URL(window.location.href).searchParams;
+    const sid = params.get("sid");
+    const mid = params.get("mid");
+    return sid ? { sid, mid } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * ws2 ticket：GET /v1/ws-ticket?sid=&mid= 返回 {token, expires_in}；401 语义同上。
+ * ticket 绑定到所选设备的目标（DEV-04）：连接只走该设备的上游，未登记设备由 hub 拒绝。
+ */
 export function createHubTicketPort(): (jwt: string, signal: AbortSignal) => Promise<string> {
   return async (jwt, signal) => {
     try {
       return await withWebRemoteControlHttpSignal(signal, async () => {
         if (jwt !== getToken()) throw new WebRemoteControlV2ConnectionError("auth-required");
-        const result = await api.wsTicket();
+        const result = await api.wsTicket(selectedDeviceFromUrl());
         return result.token;
       });
     } catch (error) {

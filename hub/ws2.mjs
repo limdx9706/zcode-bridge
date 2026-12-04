@@ -135,9 +135,10 @@ class Ws2Session {
   #queue = [];
   #queueBytes = 0;
   #drainTimer = null;
-  constructor({ socket, terminalSid, handlers }) {
+  constructor({ socket, terminalSid, handlers, ticket = null }) {
     this.socket = socket;
     this.terminalSid = terminalSid;
+    this.ticket = ticket; // takeTicket 的返回值：{ ref } = 该连接绑定的目标
     this.handlers = handlers; // {getPairStatus, onPayload, onClosed}
     this.authenticated = false;
     this.lastSeen = Date.now();
@@ -304,8 +305,9 @@ class Ws2Session {
  * options:
  *   server        http.Server
  *   path          匹配的 upgrade 路径（默认 /ws2/terminal）
- *   takeTicket(query) -> boolean   校验并消费一次性 ticket（Upgrade 前调用）
- *   pairStatus() -> 'waiting' | 'matched'
+ *   takeTicket(query) -> truthy   校验并消费一次性 ticket（Upgrade 前调用）；返回值挂在 session.ticket
+ *                                 （ws2-service 用它携带 ticket 绑定的目标 ref，DEV-04）
+ *   pairStatus(session) -> boolean
  *   onPayload(payload, session)    业务分发
  *   onClosed(session, reason)
  */
@@ -319,7 +321,8 @@ export function attachWs2(options) {
     if (!key || req.headers.upgrade?.toLowerCase() !== 'websocket') {
       socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); socket.destroy(); return;
     }
-    if (!takeTicket(url)) {
+    const ticket = takeTicket(url);
+    if (!ticket) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); socket.destroy(); return;
     }
     // 拒绝压缩扩展（契约未含；保持帧语义简单）
@@ -334,8 +337,9 @@ export function attachWs2(options) {
     const session = new Ws2Session({
       socket,
       terminalSid,
+      ticket,
       handlers: {
-        getPairStatus: () => (pairStatus() ? 'matched' : 'waiting'),
+        getPairStatus: () => (pairStatus(session) ? 'matched' : 'waiting'),
         onPayload: (payload, s) => onPayload(payload, s),
         onClosed: reason => { sessions.delete(session); onClosed?.(session, reason); },
       },

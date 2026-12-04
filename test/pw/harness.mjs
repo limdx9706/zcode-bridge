@@ -83,15 +83,17 @@ function attachCollectors(page, sink) {
 
 /** 带采集与证据落盘的页面包装。 */
 function wrapPage(page, ev, label) {
+  // 证据文件名统一为 "序号-名称"；用例传入的名称若自带序号前缀则去掉，避免 "01-01-xxx"
+  const clean = name => String(name).replace(/^\d+-/, '');
   const shot = async (name, { fullPage = false } = {}) => {
-    const file = ev.file(`${name}.png`);
+    const file = ev.file(`${clean(name)}.png`);
     await page.screenshot({ path: file, fullPage });
     ev.record.screenshots.push({ label, name, file: path.relative(ROOT, file) });
     return file;
   };
   const a11y = async name => {
     const snapshot = String(await page.locator('body').ariaSnapshot().catch(error => `ariaSnapshot 失败: ${error?.message}`));
-    const file = ev.file(`${name}.a11y.yml`);
+    const file = ev.file(`${clean(name)}.a11y.yml`);
     fs.writeFileSync(file, snapshot);
     ev.record.structureEvidence.push({ label, name, file: path.relative(ROOT, file) });
     return snapshot;
@@ -164,9 +166,21 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
     };
     const primary = await newPage('phone-1');
 
+    // 触屏语义：tap 后把鼠标移开——Playwright 的 click 会把鼠标留在元素上触发 hover 提示框，
+    // 真机触屏没有这一步（窄屏下提示框会被挤成一列压住列表）。
+    const tapOn = async (target, locator, label) => {
+      await locator.tap();
+      await target.page.mouse.move(0, 0);
+      ev.action(`tap ${label}`);
+    };
+
     const t = {
       id, mode, runId, stack, baseUrl, loginToken, ev, record, dir,
-      browser, newPage, page: primary.page, shot: primary.shot, a11y: primary.a11y, bodyText: primary.bodyText,
+      browser, newPage,
+      setTarget(patch) { Object.assign(record.target ??= {}, patch); },
+      page: primary.page, shot: primary.shot, a11y: primary.a11y, bodyText: primary.bodyText,
+      /** 当前用例默认操作的设备（受控栈：默认目标；可切换到 stack.devices[i]） */
+      device: stack?.devices?.[0] ?? null,
       /** 登录门 → 输入手机令牌 → 连接 → 官方设备列表出现 */
       async login(target = primary, { token: override = loginToken, expectDevice = true } = {}) {
         await target.page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
@@ -174,24 +188,72 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
         if (override !== null) await target.page.fill('input', override);
         ev.action('打开站点，观察登录门');
         if (override !== null) {
-          ev.action(`输入手机令牌并点击连接`);
+          ev.action('输入手机令牌并点击连接');
           await target.page.getByRole('button', { name: /连接/ }).click();
+          await target.page.mouse.move(0, 0);
         }
         if (expectDevice) {
-          await target.page.waitForSelector('text=本机（经 hub）', { timeout: 30_000 });
+          await target.page.getByRole('heading', { name: '选择电脑' }).waitFor({ timeout: 30_000 });
           ev.action('等待官方设备列表出现');
         }
       },
-      /** 点击设备 → 配对 → 桥接 → 官方 Root */
-      async openDevice(target = primary) {
-        ev.action('点击设备卡片');
-        await target.page.getByText('本机（经 hub）', { exact: true }).first().click();
+      /** 点击设备卡片 → 配对 → 桥接 → 官方 Root（首页） */
+      async openDevice(device = t.device, target = primary, { waitHome = true } = {}) {
+        if (!device) throw new Error('openDevice 需要设备（stack.devices[i]）');
+        ev.action(`点击设备卡片「${device.name}」`);
+        await target.page.getByRole('button', { name: new RegExp(device.name) }).first().tap();
+        await target.page.mouse.move(0, 0);
+        t.setTarget({ mid: device.mid, sid: device.sid, taskId: null });
+        if (waitHome) await t.waitHome(target);
       },
-      setTarget(patch) { Object.assign(record.target ??= {}, patch); },
+      /** 等官方首页（任务列表）可见 */
+      async waitHome(target = primary, timeout = 40_000) {
+        await target.page.getByText('任务列表', { exact: true }).waitFor({ timeout });
+        ev.action('首页任务列表已显示');
+      },
+      /** tap 一个元素（触屏语义） */
+      async tap(locator, label, target = primary) { await tapOn(target, locator, label); },
+      /** 首页点任务标题进入会话，等会话页（输入框）出现 */
+      async openTask(title, target = primary) {
+        ev.action(`tap 任务「${title}」`);
+        await target.page.getByText(title, { exact: true }).first().tap();
+        await target.page.mouse.move(0, 0);
+        await target.page.getByRole('textbox').waitFor({ timeout: 30_000 });
+        ev.action('会话页输入框已出现');
+      },
+      /** 返回任务首页 */
+      async backHome(target = primary) {
+        const back = target.page.getByRole('button', { name: /返回任务首页/ });
+        if (await back.count()) { await tapOn(target, back.first(), '返回任务首页'); await t.waitHome(target); }
+      },
+      composer: (target = primary) => target.page.getByRole('textbox').last(),
+      /** 输入正文（逐字，触屏聚焦） */
+      async type(text, target = primary) {
+        await tapOn(target, t.composer(target), '输入框');
+        await target.page.keyboard.type(text, { delay: 12 });
+        ev.action(`输入 ${JSON.stringify(text.slice(0, 40))}${text.length > 40 ? '…' : ''}`);
+      },
+      async send(target = primary) { await tapOn(target, target.page.getByRole('button', { name: '发送', exact: true }), '发送'); },
+      /** 断言文本可见 */
+      async seeText(text, target = primary, timeout = 15_000) {
+        await target.page.getByText(text, { exact: false }).first().waitFor({ timeout });
+        ev.observe(`seen:${text.slice(0, 30)}`, true);
+      },
+      async count(locator) { return locator.count(); },
       sleep: ms => new Promise(r => setTimeout(r, ms)),
-      async codex(pathname, body, { method = 'POST' } = {}) {
+      /** 等待条件成立（轮询），超时抛错 */
+      async until(check, { timeout = 15_000, interval = 200, what = '条件' } = {}) {
+        const deadline = Date.now() + timeout;
+        for (;;) {
+          const value = await check();
+          if (value) return value;
+          if (Date.now() > deadline) throw new Error(`等待超时：${what}`);
+          await new Promise(r => setTimeout(r, interval));
+        }
+      },
+      async codex(pathname, body, { method = 'POST', target } = {}) {
         if (!stack) throw new Blocked('codex() 仅受控栈可用');
-        const res = await fetch(stack.baseUrl + pathname, {
+        const res = await fetch(stack.baseUrl + pathname + (target ? `?target=${encodeURIComponent(target)}` : ''), {
           method, headers: { authorization: `Bearer ${stack.tokens.codex}`, 'content-type': 'application/json' },
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: AbortSignal.timeout(45_000),
@@ -231,6 +293,7 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
     } catch { /* 现场采集失败不影响结论 */ }
   } finally {
     record.durationMs = Date.now() - started;
+    record.evidenceDir = path.relative(ROOT, dir);
     for (const context of contexts) await context.close().catch(() => {});
     await browser?.close().catch(() => {});
     if (stack) await stack.stop();

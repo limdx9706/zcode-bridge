@@ -75,8 +75,15 @@ export type HistoryResult = {
 };
 
 // ws2 ticket（候选页官方 transport 建连用；token 在 Upgrade 时被 hub 原子消费）
-export type WsTicketResult = { ok: true; token: string; expires_in: number; upstreamConnected: boolean };
-// 设备列表（候选页官方设备入口用；hub 唯一受管目标）
+export type WsTicketResult = {
+  ok: true;
+  token: string;
+  expires_in: number;
+  upstreamConnected: boolean;
+  /** ticket 绑定的目标 ref（DEV-04）：连接只走这台设备的上游 */
+  ref?: string | null;
+};
+// 设备列表（候选页官方设备入口用；hub 登记的全部配对目标，含在线状态与设备名）
 export type DevicesResult = {
   ok: true;
   devices: Array<Record<string, unknown>>;
@@ -85,7 +92,13 @@ export type DevicesResult = {
 
 export const api = {
   status: () => call<HubStatus>("/v1/status"),
-  wsTicket: () => call<WsTicketResult>("/v1/ws-ticket"),
+  // 带所选设备（DEV-04）：hub 把 ticket 绑定到该目标；未登记的设备 404，不落到默认目标
+  wsTicket: (device?: { sid?: string | null; mid?: string | null }) => {
+    const query = device?.sid
+      ? `?sid=${encodeURIComponent(device.sid)}${device.mid ? `&mid=${encodeURIComponent(device.mid)}` : ""}`
+      : "";
+    return call<WsTicketResult>(`/v1/ws-ticket${query}`);
+  },
   devices: () => call<DevicesResult>("/v1/devices"),
   sessions: (q?: string) =>
     call<{ ok: true; total: number; sessions: SessionSummary[] }>(

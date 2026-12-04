@@ -1,7 +1,9 @@
 // 受控栈编排（DEV-17）：假桌面 relay + 真实 hub 子进程（上游指夹具）+ 真实候选页静态资源。
+// 支持多设备（DEV-04）：每个设备一个夹具桌面 relay、一套配对；首个登记的设备为默认目标。
 // 用法（Playwright spec 内）：
-//   const stack = await startControlledStack({ channelsFactory, bootstrapExtras });
-//   ... 用 stack.pageUrl / stack.hubBaseUrl / stack.relay.state 断言 ...
+//   const stack = await startControlledStack({ channelsFactory });              // 单设备（兼容）
+//   const stack = await startControlledStack({ devices: [{ sid, mid, name, workspacePath, channelsFactory? }, ...] });
+//   ... 用 stack.pageUrl / stack.devices[i].state / stack.admin() 断言 ...
 //   await stack.stop();
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,6 +18,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 const randomToken = () => crypto.randomBytes(24).toString('base64url');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const newState = () => ({
+  received: [], subscribes: [], unsubscribes: [], resyncs: [], commands: [], bridgesOpened: 0,
+  bridgeDisposes: [], frameListenArgs: [], kicked: false, unhandled: [], unsupported: [],
+});
 
 export async function startControlledStack({
   sid = 'fixture-sid-1', mid = 'fixture-mid-1', name = '夹具桌面',
@@ -24,21 +30,42 @@ export async function startControlledStack({
   bootstrapExtras = {},
   webDist = path.join(ROOT, 'hub/web-dist'),
   hubEnv = {},
+  accountName = 'fixture-account',
+  /** 多设备定义（给出则忽略上面的单设备参数）：[{ sid, mid, name, workspacePath, channelsFactory?, bootstrapExtras?, online? }] */
+  devices = null,
 } = {}) {
-  const state = { received: [], subscribes: [], unsubscribes: [], resyncs: [], commands: [], bridgesOpened: 0, bridgeDisposes: [], frameListenArgs: [], kicked: false };
-  const relay = createFakeDesktopRelay({
-    sid, mid, name, workspacePath, bootstrapExtras,
-    // workspacePathOf 供夹具按桥工作区推导默认值；channelsFactory 可完全替换服务面
-    channelsFactory: ctx => channelsFactory
-      ? channelsFactory({ ...ctx, state })
-      : createFixtureChannels({ state, workspacePathOf: () => ctx.workspacePath }),
-    log: m => hubLog.push(`[fixture-relay] ${m}\n`),
-  });
-  const { httpOrigin } = await relay.listen();
+  const defs = devices ?? [{ sid, mid, name, workspacePath, channelsFactory, bootstrapExtras }];
+  const hubLog = [];
+  const deviceEntries = [];
+
+  const startRelay = def => {
+    const state = newState();
+    const relay = createFakeDesktopRelay({
+      sid: def.sid, mid: def.mid, name: def.name, workspacePath: def.workspacePath,
+      online: def.online ?? true,
+      bootstrapExtras: def.bootstrapExtras ?? {},
+      platformHandlers: def.platformHandlers ?? {},
+      channelsFactory: ctx => (def.channelsFactory
+        ? def.channelsFactory({ ...ctx, state })
+        : channelsFactory
+          ? channelsFactory({ ...ctx, state })
+          : createFixtureChannels({ state, workspacePathOf: () => ctx.workspacePath })),
+      log: message => hubLog.push(`[fixture-relay:${def.mid}] ${message}\n`),
+    });
+    const entry = { def, state, relay, httpOrigin: null, jwt: 'fixture-jwt-' + randomToken(), ref: null };
+    deviceEntries.push(entry);
+    return entry;
+  };
+
+  for (const def of defs) {
+    const entry = startRelay(def);
+    entry.httpOrigin = (await entry.relay.listen()).httpOrigin;
+  }
 
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'controlled-hub-'));
   const tokens = { admin: randomToken(), codex: randomToken(), phone: randomToken() };
   const port = 19000 + Math.floor(Math.random() * 2000);
+  const originsBySid = () => JSON.stringify(Object.fromEntries(deviceEntries.map(entry => [entry.def.sid, entry.httpOrigin])));
   const hub = spawn(process.execPath, [path.join(ROOT, 'hub/server.mjs')], {
     cwd: ROOT,
     env: {
@@ -48,7 +75,8 @@ export async function startControlledStack({
       ZCODE_HUB_ADMIN_TOKEN: tokens.admin,
       ZCODE_HUB_CODEX_TOKEN: tokens.codex,
       ZCODE_HUB_PHONE_TOKEN: tokens.phone,
-      ZCODE_RELAY_FIXTURE_ORIGIN: httpOrigin,
+      ZCODE_RELAY_FIXTURE_ORIGIN: deviceEntries[0].httpOrigin,
+      ZCODE_RELAY_FIXTURE_ORIGINS: originsBySid(),
       ZCODE_HUB_WEB: webDist, // 页面构建目录（验收用 hub/web-dist；调试可指向 development 模式包）
       BROKER_DEBUG: process.env.BROKER_DEBUG ?? '',
       ZCODE_HUB_DEBUG: process.env.ZCODE_HUB_DEBUG ?? '',
@@ -56,10 +84,10 @@ export async function startControlledStack({
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const hubLog = [];
   hub.stderr.on('data', chunk => hubLog.push(chunk.toString()));
 
   const baseUrl = `http://127.0.0.1:${port}`;
+  const headers = token => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
   // 等 healthz
   let healthy = false;
   for (let i = 0; i < 40 && !healthy; i += 1) {
@@ -67,44 +95,93 @@ export async function startControlledStack({
     healthy = await fetch(`${baseUrl}/healthz`).then(r => r.ok).catch(() => false);
   }
   if (!healthy) {
-    relay.close();
+    for (const entry of deviceEntries) entry.relay.close();
     hub.kill();
     throw new Error(`受控 hub 未就绪：${hubLog.slice(-10).join('')}`);
   }
-  // 推凭据（link 形状对齐 parseLink：zcode.z.ai/remote/v4?sid&mid）
-  const link = `https://zcode.z.ai/remote/v4?sid=${encodeURIComponent(sid)}&mid=${encodeURIComponent(mid)}&name=${encodeURIComponent(name)}`;
-  await fetch(`${baseUrl}/v1/admin/credentials`, {
-    method: 'PUT',
-    headers: { authorization: `Bearer ${tokens.admin}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ jwt: 'fixture-jwt-' + randomToken(), provider: 'zai', name: 'fixture-account', link }),
-  });
-  // 触发上游连接（sessions 调用 → getUpstream().call → connect），随后轮询状态
-  await fetch(`${baseUrl}/v1/sessions?limit=1`, {
-    headers: { authorization: `Bearer ${tokens.codex}` },
-  }).catch(() => {});
-  // 等上游连上夹具（ticket→ws→bridge→handshake）
+
+  const pairingLink = def => `https://zcode.z.ai/remote/v4?sid=${encodeURIComponent(def.sid)}&mid=${encodeURIComponent(def.mid)}&name=${encodeURIComponent(def.name)}`;
+  /** 向 hub 登记一个设备的配对（PUT /v1/admin/credentials）；首个登记的即默认目标。 */
+  const pushPairing = async entry => {
+    const res = await fetch(`${baseUrl}/v1/admin/credentials`, {
+      method: 'PUT', headers: headers(tokens.admin),
+      body: JSON.stringify({ jwt: entry.jwt, provider: 'zai', name: accountName, link: pairingLink(entry.def) }),
+    }).then(r => r.json());
+    if (!res.ok) throw new Error(`配对推送失败：${JSON.stringify(res)}`);
+    entry.ref = res.target;
+    return res;
+  };
+  for (const entry of deviceEntries) await pushPairing(entry);
+
+  // 触发默认目标首连（sessions 调用 → call → connect），随后轮询状态
+  await fetch(`${baseUrl}/v1/sessions?limit=1`, { headers: headers(tokens.codex) }).catch(() => {});
   let connected = false;
   for (let i = 0; i < 60 && !connected; i += 1) {
     await sleep(250);
-    const status = await fetch(`${baseUrl}/v1/admin/status`, {
-      headers: { authorization: `Bearer ${tokens.admin}` },
-    }).then(r => r.json()).catch(() => null);
+    const status = await fetch(`${baseUrl}/v1/admin/status`, { headers: headers(tokens.admin) }).then(r => r.json()).catch(() => null);
     connected = status?.upstream?.connected === true;
   }
   if (!connected) {
-    relay.close(); hub.kill();
+    for (const entry of deviceEntries) entry.relay.close();
+    hub.kill();
     throw new Error(`受控上游未连上夹具：${hubLog.slice(-15).join('')}`);
   }
 
-  return {
-    relay, hub, baseUrl, tokens, state, dataDir, workspacePath, sid, mid,
+  const publicDevice = entry => ({
+    sid: entry.def.sid, mid: entry.def.mid, name: entry.def.name, ref: entry.ref,
+    workspacePath: entry.def.workspacePath, httpOrigin: entry.httpOrigin,
+    relay: entry.relay, state: entry.state,
+  });
+
+  const stack = {
+    hub, baseUrl, tokens, dataDir, hubLog,
+    devices: deviceEntries.map(publicDevice),
+    /** 运行中新增一台设备：起夹具桌面 + 登记配对（不改默认目标）。 */
+    async addDevice(def) {
+      const entry = startRelay(def);
+      entry.httpOrigin = (await entry.relay.listen()).httpOrigin;
+      await pushPairing(entry);
+      // hub 进程启动时未知此设备：登记其夹具源（仅夹具模式存在的管理端点）
+      await fetch(`${baseUrl}/v1/admin/fixture-origin`, {
+        method: 'PUT', headers: headers(tokens.admin),
+        body: JSON.stringify({ sid: def.sid, origin: entry.httpOrigin }),
+      }).catch(() => {});
+      const device = publicDevice(entry);
+      stack.devices.push(device);
+      return device;
+    },
+    /** 删除一台设备的配对并关闭其夹具桌面。 */
+    async removeDevice(targetSid) {
+      const index = deviceEntries.findIndex(entry => entry.def.sid === targetSid);
+      if (index < 0) return false;
+      const entry = deviceEntries[index];
+      await fetch(`${baseUrl}/v1/admin/credentials?target=${encodeURIComponent(entry.ref)}`, { method: 'DELETE', headers: headers(tokens.admin) }).catch(() => {});
+      entry.relay.close();
+      deviceEntries.splice(index, 1);
+      stack.devices = deviceEntries.map(publicDevice);
+      return true;
+    },
+    admin: (pathname, { method = 'GET', body } = {}) => fetch(baseUrl + pathname, {
+      method, headers: headers(tokens.admin), body: body === undefined ? undefined : JSON.stringify(body),
+    }).then(r => r.json()),
+    /** Codex 通道调用（旧 API：不带 target 即默认目标）。 */
+    codex: (pathname, { method = 'GET', body, target } = {}) => fetch(baseUrl + pathname + (target ? `?target=${encodeURIComponent(target)}` : ''), {
+      method, headers: headers(tokens.codex), body: body === undefined ? undefined : JSON.stringify(body),
+    }).then(r => r.json()),
     pageUrl: `${baseUrl}/`,
     logs: () => hubLog.join(''),
     async stop() {
       hub.kill('SIGTERM');
-      relay.close();
+      for (const entry of deviceEntries) entry.relay.close();
       await sleep(150);
       try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 临时目录 */ }
     },
   };
+  // 单设备兼容字段（首个 = 默认设备）
+  const primary = stack.devices[0];
+  Object.assign(stack, {
+    relay: primary.relay, state: primary.state, workspacePath: primary.workspacePath,
+    sid: primary.sid, mid: primary.mid, name: primary.name,
+  });
+  return stack;
 }

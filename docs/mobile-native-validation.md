@@ -55,7 +55,7 @@
 4. Root props 按 main.tsx:1582-1631 抄录：composerClientNamespace=`mobile:hub-local`、isWebRemoteControl 语义由 switcher 注入体现、supportsSettings=false、allowRemoteWorkspace=false、preferDirectoryBrowser。
 5. 构建在官方工作区 workspace 内做（bridge-mobile 包），产物同步 hub/web-dist-candidate/，候选 hub 挂载该目录（ZCODE_HUB_WEB）。
 6. 首个验收：候选页登录→设备页→桥开→读列表（官方 ProjectSidebar）→截图 OCR 对比官方基线。
-| DEV-04 | DONE(受控) | `hub/target-registry.mjs`：身份=account::mid::sid（名称不参与）；同 MID 多 SID 各为目标；显式 sid 未注册不落默认（INV-02）；默认目标兼容旧 API；真实桌面单目标（ENV-02），多目标行为受控覆盖 | test/s1-registry-observe.test.mjs #1/#2 |
+| DEV-04 | DONE(受控) | **2026-12-04 补完产品实现**（此前只有注册表单测）：`hub/target-store.mjs` 多配对存储（身份 account::mid::sid 取自配对链接，旧 credentials.json 自动迁移，首个登记=默认目标）；server 每目标一条上游 + 专属 broker（`contextFor(ref)`）；ws2 ticket 绑定所选设备（页面 `?sid=&mid=` → `/v1/ws-ticket?sid&mid`），未登记设备 404 不落默认；上游换代只终结该目标的桥；设备列表改为逐目标 relay 探测（真实 sid/mid/设备名/在线状态，不建连）；Codex/旧 API 沿用默认目标、可显式 `?target=<ref>`——手机选择不改默认。test/multi-target.test.mjs（4 条）+ ws2-service #4。真实桌面多窗口仍受 ENV-02 限制，页面级设备切换由 PW-B 组受控覆盖 | test/multi-target.test.mjs |
 | DEV-05 | DONE(受控) | `resolveWorkspaceScope`：本地路径/workspaceIdentity/remoteSessionId 三类身份互异，同路径不同身份不同工作区；ws2 bridge-open 按作用域校验（远程 scope 桌面桥能力未开放→官方 workspace-closed 拒绝，能力边界记录；换 scope 顶替语义随官方恢复） | 同上 #4 + ws2-service |
 | DEV-06 | DONE(受控) | 注册表租约台账：持有/释放/换代 stale 标记/有未释放租约禁注销（INV-03）；桥持有租约、dispose/换代释放；broker 订阅引用计数快照可观察（页面退订只减引用） | 同上 #3/#6 |
 | DEV-07 | DONE(代码) | `hub/observe.mjs` 有界事件环(512)+`GET /v1/admin/observe`（targets/queue/bridges/subscriptions/flows/ledger/rss/events，无令牌字段断言）；hub-started/换代/桥开-拒-关事件埋点；**live 检查待下一真实窗口** | 同上 #5 + server.mjs |

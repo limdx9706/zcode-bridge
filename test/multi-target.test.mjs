@@ -1,0 +1,164 @@
+// 多目标（DEV-04）：按账号/设备 MID/窗口 SID 分组的多套配对，各有一 条上游与 broker。
+// - 设备列表：真实身份与 relay 设备名，在线状态来自 relay 探测
+// - Codex/旧 API 沿用默认目标；显式 ?target=<ref> 绑定；未知目标 404（不落默认）
+// - 页面 ticket 绑定所选设备；在该连接上不能开别的设备的工作区（目标隔离）
+// - 手机选择不改变 Codex 默认目标；删除/更新配对后行为正确
+// - 旧版单凭据文件自动迁移
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startControlledStack } from './fixtures/controlled-stack.mjs';
+import { createFixtureChannels } from './fixtures/fixture-services.mjs';
+import { createWs2Client } from './helpers/ws2-client.mjs';
+import { createTargetStore, validateCredentials, identityOfCredentials } from '../hub/target-store.mjs';
+
+const tasksFor = (prefix, workspacePath) => [
+  { taskId: `sess_${prefix}-a`, title: `${prefix} 的任务甲`, workspacePath, pinned: false, updatedAt: Date.now() - 1000 },
+  { taskId: `sess_${prefix}-b`, title: `${prefix} 的任务乙`, workspacePath, pinned: false, updatedAt: Date.now() - 2000 },
+];
+const channelsWithTasks = tasks => ({ state }) => createFixtureChannels({ state, overrides: { tasks } });
+const linkOf = (sid, mid) => `https://zcode.z.ai/remote/v4?sid=${sid}&mid=${mid}`;
+
+const deviceA = { sid: 'dev-a-sid', mid: 'dev-a-mid', name: '夹具桌面 A', workspacePath: '/tmp/proj-a', channelsFactory: channelsWithTasks(tasksFor('A', '/tmp/proj-a')) };
+const deviceB = { sid: 'dev-b-sid', mid: 'dev-b-mid', name: '夹具桌面 B', workspacePath: '/tmp/proj-b', channelsFactory: channelsWithTasks(tasksFor('B', '/tmp/proj-b')) };
+
+const headers = token => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
+const getJson = (baseUrl, token, pathname) => fetch(baseUrl + pathname, { headers: headers(token) }).then(async r => ({ status: r.status, body: await r.json() }));
+
+test('DEV-04：两台设备——列表真实身份、Codex 默认目标与显式绑定、ticket 绑定与目标隔离', async () => {
+  const stack = await startControlledStack({ devices: [deviceA, deviceB] });
+  try {
+    const [a, b] = stack.devices;
+    assert.equal(a.ref, 'zai:fixture-account::dev-a-mid::dev-a-sid', '目标身份 = account::mid::sid');
+    assert.notEqual(a.ref, b.ref);
+
+    // 设备列表：两台都在，身份/名称来自配对与 relay
+    const devices = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices');
+    assert.equal(devices.status, 200);
+    assert.deepEqual(devices.body.devices.map(d => [d.device_sid, d.device_mid, d.meta.name, d.online]).sort(),
+      [['dev-a-sid', 'dev-a-mid', '夹具桌面 A', true], ['dev-b-sid', 'dev-b-mid', '夹具桌面 B', true]]);
+
+    // Codex 旧 API：不带 target → 默认目标（首个登记的 A）
+    const byDefault = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10');
+    assert.deepEqual(byDefault.body.sessions.map(s => s.sessionId).sort(), ['sess_A-a', 'sess_A-b'], '默认目标是 A');
+    // 显式绑定 B
+    const byB = await getJson(stack.baseUrl, stack.tokens.codex, `/v1/sessions?limit=10&target=${encodeURIComponent(b.ref)}`);
+    assert.deepEqual(byB.body.sessions.map(s => s.sessionId).sort(), ['sess_B-a', 'sess_B-b'], '显式 target 取 B 的会话');
+    assert.ok((await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10&target=acct::nope::nope')).status === 404, '未知目标 404');
+
+    // 页面选了 B：ticket 绑定 B；bootstrap 是 B 的工作区；不能在 B 的连接上开 A 的工作区
+    const ticket = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/ws-ticket?sid=dev-b-sid&mid=dev-b-mid');
+    assert.equal(ticket.body.ref, b.ref);
+    const ws = createWs2Client(`ws://127.0.0.1:${new URL(stack.baseUrl).port}/ws2/terminal?token=${encodeURIComponent(ticket.body.token)}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'dev-b-sid' });
+    assert.equal((await ws.next(m => m.type === 'auth_ack')).pair_status, 'matched');
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'bootstrap-request', requestId: 'b1' } });
+    const boot = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'bootstrap-response');
+    assert.deepEqual(boot.payload.result.workspaces.map(w => w.workspacePath), ['/tmp/proj-b']);
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'b2', bridgeSessionId: '00000000-0000-4000-8000-0000000000b1', workspaceKey: '/tmp/proj-a' } });
+    const rejected = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-error');
+    assert.equal(rejected.payload.reason, 'workspace-closed');
+    // 未登记设备：不落默认
+    assert.equal((await getJson(stack.baseUrl, stack.tokens.phone, '/v1/ws-ticket?sid=ghost&mid=ghost')).body.error, 'target-not-found');
+    ws.close();
+
+    // 手机选了 B 之后，Codex 默认目标仍是 A
+    const afterPhone = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10');
+    assert.deepEqual(afterPhone.body.sessions.map(s => s.sessionId).sort(), ['sess_A-a', 'sess_A-b']);
+
+    // 观察报告：两个目标、各自队列
+    const observe = await getJson(stack.baseUrl, stack.tokens.admin, '/v1/admin/observe');
+    assert.deepEqual(observe.body.targets.map(t => t.deviceSid).sort(), ['dev-a-sid', 'dev-b-sid']);
+    assert.equal(Object.keys(observe.body.queue.byTarget).length, 2);
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('DEV-04：删除配对后该目标消失且不影响其余目标；更新配对凭据后重连可用', async () => {
+  const stack = await startControlledStack({ devices: [deviceA, deviceB] });
+  try {
+    const [, b] = stack.devices;
+    // 让 B 连上（ticket 触发连接）
+    await getJson(stack.baseUrl, stack.tokens.phone, '/v1/ws-ticket?sid=dev-b-sid&mid=dev-b-mid');
+    await new Promise(r => setTimeout(r, 1500));
+
+    // 删除 B
+    const removed = await stack.admin(`/v1/admin/credentials?target=${encodeURIComponent(b.ref)}`, { method: 'DELETE' });
+    assert.equal(removed.ok, true);
+    const devices = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices');
+    assert.deepEqual(devices.body.devices.map(d => d.device_sid), ['dev-a-sid'], 'B 已不在列表');
+    assert.equal((await getJson(stack.baseUrl, stack.tokens.phone, '/v1/ws-ticket?sid=dev-b-sid&mid=dev-b-mid')).status, 404);
+    assert.equal((await getJson(stack.baseUrl, stack.tokens.codex, `/v1/sessions?target=${encodeURIComponent(b.ref)}`)).status, 404);
+    // A 不受影响
+    const aSessions = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10');
+    assert.deepEqual(aSessions.body.sessions.map(s => s.sessionId).sort(), ['sess_A-a', 'sess_A-b']);
+
+    // 更新 A 的凭据（同一目标再推送）：默认目标不变，旧连接作废后重连可用
+    const a = stack.devices[0];
+    const rePush = await stack.admin('/v1/admin/credentials', {
+      method: 'PUT', body: { jwt: 'fixture-jwt-rotated-' + Date.now(), provider: 'zai', name: 'fixture-account', link: linkOf('dev-a-sid', 'dev-a-mid') },
+    });
+    assert.equal(rePush.ok, true);
+    assert.equal(rePush.target, a.ref);
+    assert.equal(rePush.defaultTarget, a.ref, '更新凭据不改变默认目标');
+    const again = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10');
+    assert.deepEqual(again.body.sessions.map(s => s.sessionId).sort(), ['sess_A-a', 'sess_A-b'], '新凭据重连后可用');
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('DEV-04：离线设备在列表中标记为离线（relay 探测），不为其建立连接', async () => {
+  const stack = await startControlledStack({ devices: [deviceA, { ...deviceB, online: false }] });
+  try {
+    const devices = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices');
+    const offline = devices.body.devices.find(d => d.device_sid === 'dev-b-sid');
+    assert.equal(offline.online, false);
+    assert.deepEqual(offline.connections, []);
+    stack.devices[1].relay.setOnline(true);
+    await new Promise(r => setTimeout(r, 100));
+    const back = (await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices')).body.devices.find(d => d.device_sid === 'dev-b-sid');
+    assert.equal(back.online, true, 'relay 恢复在线后列表随之更新');
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('目标存储：凭据校验、身份推导、旧版单凭据迁移、默认目标顺序', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'target-store-'));
+  try {
+    const file = path.join(dir, 'targets.json');
+    const legacyFile = path.join(dir, 'credentials.json');
+    fs.writeFileSync(legacyFile, JSON.stringify({ jwt: 'legacy-jwt', provider: 'zai', name: 'me', link: linkOf('s1', 'm1'), savedAt: 1 }));
+    const store = createTargetStore({ file, legacyFile });
+    const migrated = store.list();
+    assert.equal(migrated.length, 1);
+    assert.equal(migrated[0].ref, 'zai:me::m1::s1');
+    assert.equal(store.defaultRef(), 'zai:me::m1::s1');
+    assert.ok(fs.existsSync(file), '迁移后落盘 targets.json');
+
+    const second = store.put({ jwt: 'j2', provider: 'zai_cn', name: 'me', link: linkOf('s2', 'm1') });
+    assert.equal(second.ref, 'zai_cn:me::m1::s2', '同 MID 不同 SID 是不同目标');
+    assert.equal(second.defaultRef, 'zai:me::m1::s1', '新目标不抢默认');
+    assert.equal(store.findByDevice('s2', 'm1').ref, second.ref);
+    assert.equal(store.findByDevice('s2', 'm9'), null, 'mid 不匹配不算同一设备');
+    assert.equal(store.findByDevice('s9', 'm1'), null);
+    assert.equal(store.put({ jwt: 'j1-new', provider: 'zai', name: 'me', link: linkOf('s1', 'm1') }).isNew, false, '同身份为更新');
+    assert.equal(store.list().length, 2);
+
+    assert.deepEqual(validateCredentials({ jwt: 'x', provider: 'nope', link: linkOf('s', 'm') }), { error: 'invalid-credentials' });
+    assert.equal(validateCredentials({ jwt: 'x', provider: 'zai', link: 'https://evil.example/remote/v4?sid=s&mid=m' }).error, 'invalid-link');
+    assert.equal(identityOfCredentials({ provider: 'zai', link: 'https://zcode.z.ai/remote/v4?sid=s' }), null, '缺 mid 的链接无身份');
+
+    // 重新加载：顺序与默认保持
+    const reloaded = createTargetStore({ file, legacyFile });
+    assert.equal(reloaded.defaultRef(), 'zai:me::m1::s1');
+    assert.equal(reloaded.list().length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -29,17 +29,20 @@ export function createTicketStore() {
   }, 30_000);
   sweeper.unref?.();
   return {
-    issue() {
+    /** 签发；ref = ticket 绑定的目标（DEV-04：页面选了哪台设备，连接就只走那台的上游）。 */
+    issue(ref = null) {
       const token = crypto.randomBytes(16).toString('base64url');
-      tickets.set(token, { expiresAt: Date.now() + TICKET_TTL_MS });
-      return { token, expires_in: Math.round(TICKET_TTL_MS / 1000) };
+      tickets.set(token, { expiresAt: Date.now() + TICKET_TTL_MS, ref });
+      return { token, expires_in: Math.round(TICKET_TTL_MS / 1000), ref };
     },
-    consume(token) {
+    /** 消费并取出绑定目标；无效/过期返回 null。 */
+    take(token) {
       const entry = tickets.get(token);
-      if (!entry || entry.expiresAt <= Date.now()) return false;
+      if (!entry || entry.expiresAt <= Date.now()) return null;
       tickets.delete(token);
-      return true;
+      return { ref: entry.ref ?? null };
     },
+    consume(token) { return Boolean(this.take(token)); },
     size() { return tickets.size; },
   };
 }
@@ -47,19 +50,21 @@ export function createTicketStore() {
 /**
  * 挂载 ws2 业务端点。
  * deps:
- *   getUpstream(): { lease, desktopAppVersion, workspacePath, getClient } | null
+ *   getUpstream(ref): 该目标的 { ref, lease, desktopAppVersion, workspacePath, getClient, appRequest,
+ *     broker, schedule(task) } | null —— ref 来自页面 ticket 绑定的目标（DEV-04）；null 取默认目标。
  *     lease=上游 lease（.valid/.client，FIX-02）；workspacePath=桥绑定工作区（目标隔离权威事实）。
- *   broker:        订阅 broker（FIX-06/07）
- *   schedule(task): 统一调度入口（FIX-09，与 Codex 同一队列）
  */
-export function attachWs2Service({ server, getUpstream, broker, schedule, registry = null, observer = null }) {
+export function attachWs2Service({ server, getUpstream, registry = null, observer = null }) {
   const emit = (type, fields) => { try { observer?.event(type, fields); } catch { /* 观察不阻断业务 */ } };
   const tickets = createTicketStore();
   const bridges = new Map(); // terminalSid -> { gateway, workspacePath }
   const viewStates = new Map(); // terminalSid -> viewState（DEV-16 恢复用）
 
-  const workspaceTarget = () => {
-    const up = getUpstream();
+  /** 页面连接绑定的目标上下文：ticket 带 ref 则取该目标，否则默认目标。 */
+  const upstreamFor = session => getUpstream(session?.ticket?.ref ?? null);
+
+  const workspaceTarget = (session = null) => {
+    const up = upstreamFor(session);
     if (!up?.lease?.valid || !up.workspacePath) return [];
     return [{
       workspacePath: up.workspacePath,
@@ -72,12 +77,15 @@ export function attachWs2Service({ server, getUpstream, broker, schedule, regist
   const ws2 = attachWs2({
     server,
     path: '/ws2/terminal',
-    takeTicket: url => tickets.consume(url.searchParams.get('token')),
-    pairStatus: () => Boolean(getUpstream()?.lease?.valid),
+    takeTicket: url => {
+      const ticket = tickets.take(url.searchParams.get('token'));
+      return ticket ? { ref: ticket.ref } : false; // 真值挂在 session.ticket（hub/ws2.mjs）
+    },
+    pairStatus: session => Boolean(upstreamFor(session)?.lease?.valid),
     onPayload: (payload, session) => {
       const type = payload?.zcode_type;
       if (type === 'bootstrap-request') {
-        const up = getUpstream();
+        const up = upstreamFor(session);
         session.push({
           zcode_type: 'bootstrap-response',
           requestId: payload.requestId,
@@ -85,17 +93,17 @@ export function attachWs2Service({ server, getUpstream, broker, schedule, regist
           result: {
             windowControlSessionId: 'hub-' + session.terminalSid.slice(0, 12),
             ...(up?.desktopAppVersion ? { desktopAppVersion: up.desktopAppVersion } : {}),
-            workspaces: workspaceTarget(),
+            workspaces: workspaceTarget(session),
           },
         });
         return;
       }
       if (type === 'workspace-list-request') {
-        session.push({ zcode_type: 'workspace-list-response', requestId: payload.requestId, success: true, result: { workspaces: workspaceTarget() } });
+        session.push({ zcode_type: 'workspace-list-response', requestId: payload.requestId, success: true, result: { workspaces: workspaceTarget(session) } });
         return;
       }
       if (type === 'workspace-bridge-open') {
-        const up = getUpstream();
+        const up = upstreamFor(session);
         const requested = payload.workspaceKey;
         // DEV-05：请求作用域按官方三类身份解析；本地路径须与上游桥绑定工作区一致，
         // 远程 scope 桌面桥能力未开放（官方同等条件，能力边界记录在台账 DEV-05）。
@@ -119,17 +127,17 @@ export function attachWs2Service({ server, getUpstream, broker, schedule, regist
           generation: payload.bridgeGeneration ?? 1,
           ...(payload.recoveryId ? { recoveryId: payload.recoveryId } : {}),
           getLease: () => (up.lease?.valid ? up.lease : null),
-          broker,
-          ...(typeof schedule === 'function' ? { schedule } : {}),
+          broker: up.broker, // 每个目标各自的 broker（订阅/命令台账不跨目标）
+          ...(typeof up.schedule === 'function' ? { schedule: up.schedule } : {}),
           session,
           target: { workspacePath: up.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
         });
         // DEV-06：桥持有注册表租约（holder=terminalSid），dispose 时释放
         const registryLease = registry
-          ? registry.acquireLease(registry.resolveRef({ deviceSid: session.deviceSid }) ?? registry.defaultRef(), `bridge:${session.terminalSid.slice(0, 12)}`, { generation: payload.bridgeGeneration ?? 1 })
+          ? registry.acquireLease(up.ref ?? registry.defaultRef(), `bridge:${session.terminalSid.slice(0, 12)}`, { generation: payload.bridgeGeneration ?? 1 })
           : null;
         bridges.set(session.terminalSid, {
-          gateway, workspacePath: up.workspacePath,
+          gateway, workspacePath: up.workspacePath, targetRef: up.ref ?? null,
           registryLease,
           scope,
           openedAt: Date.now(),
@@ -179,7 +187,7 @@ export function attachWs2Service({ server, getUpstream, broker, schedule, regist
           reply({ success: false, error: `platform method not allowed: ${String(method)}` });
           return;
         }
-        const up = getUpstream();
+        const up = upstreamFor(session);
         if (!up?.lease?.valid || typeof up.appRequest !== 'function') {
           reply({ success: false, error: 'upstream disconnected' });
           return;
@@ -228,19 +236,21 @@ export function attachWs2Service({ server, getUpstream, broker, schedule, regist
     scope: entry.scope?.key ?? null,
     openedAt: entry.openedAt,
     leaseHolder: entry.registryLease ? `bridge:${sid.slice(0, 12)}` : null,
+    target: entry.targetRef,
   }));
 
   return {
     tickets,
     ws2,
     bridgesSnapshot,
-    /** 上游换代：所有桥失效并通知页面（页面走官方恢复重建） */
-    onUpstreamGenerationChanged() {
+    /** 上游换代：该目标的桥全部失效（页面走官方恢复重建）；不给 ref 则全部目标。 */
+    onUpstreamGenerationChanged(targetRef = null) {
       for (const [sid, entry] of bridges) {
+        if (targetRef !== null && entry.targetRef !== targetRef) continue;
         entry.gateway.dispose('terminal-owner-ended');
         entry.registryLease?.release();
         bridges.delete(sid);
-        emit('bridge-disposed', { terminalSid: sid.slice(0, 12), reason: 'terminal-owner-ended' });
+        emit('bridge-disposed', { terminalSid: sid.slice(0, 12), reason: 'terminal-owner-ended', target: entry.targetRef });
       }
     },
     bridges,
