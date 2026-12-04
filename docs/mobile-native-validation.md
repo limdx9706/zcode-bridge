@@ -209,9 +209,9 @@
 | PW-J03 | BLOCKED(需真实桌面) | 受控 | 终端入口（真实 PTY）需真实桌面——真实窗口阶段执行 | …/PW-J03/attempt-* |
 | PW-J04 | PASS(受控) | 受控 | 队列可见（运行中）；更多菜单条目枚举记录 | …/PW-J04/attempt-* |
 | PW-J05 | PASS(受控) | 受控 | 设置页导航+返回；搜索入口；无静默失效 | …/PW-J05/attempt-* |
-| PW-J06 | TODO | - | | |
-| PW-J07 | TODO | - | | |
-| PW-J08 | TODO | - | | |
+| PW-J06 | PASS(受控) | 受控 | CLI 7 命令手机并行期间全部兼容；hub 传输明确 | …/PW-J06/attempt-* |
+| PW-J07 | PASS(受控) | 受控 | 生产构建 buildId 与 gitSha 一致（重建后）；深层路由刷新 OK；无静态资源失败 | …/PW-J07/attempt-* |
+| PW-J08 | PASS(受控) | 受控 | 受控栈内存隔离说明+清理前队列快照；真实桌面 QA 会话清理归真实窗口 | …/PW-J08/attempt-* |
 
 ### PW-X 增补（DEV-02 盘点发现的官方入口）
 
