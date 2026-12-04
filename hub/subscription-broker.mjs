@@ -93,15 +93,44 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
   const INTERACTION_COMMAND_TYPES = new Set([
     'resolveInteraction', 'respond_permission', 'respond_elicitation', 'respond_workspace_hook_review',
   ]);
-  const hasPendingCodexCommand = sessionId => {
+  // 会话有活跃 Codex 工作链（G10 实证修正）：最近同会话存在 hub 身份提交的命令。
+  // 两档窗口（DEV-10：依赖由服务端真实 pending/等待关系核验的务实近似）：
+  //   - 回执未回（在途）：5 分钟——模型回合最长可容忍；
+  //   - 已 accepted：120 秒——命令接纳后回合运行期的保守上界（期间可能产生 pending 交互）。
+  // 超窗视为工作链已结束，回答不再继承（避免无关手机命令提权）。
+  const CODEX_INFLIGHT_WINDOW_MS = 5 * 60_000;
+  const CODEX_ACCEPTED_WINDOW_MS = 120_000;
+  const hasActiveCodexWork = sessionId => {
     if (!sessionId) return false;
+    const inflightDeadline = now() - CODEX_INFLIGHT_WINDOW_MS;
+    const acceptedDeadline = now() - CODEX_ACCEPTED_WINDOW_MS;
     for (const entry of ledger.values()) {
-      if (entry.sessionId === sessionId && !entry.ack && entry.sourceClientId === upstreamClientId) return true;
+      if (entry.sessionId !== sessionId || entry.sourceClientId !== upstreamClientId) continue;
+      if (!entry.ack && entry.at >= inflightDeadline) return true; // 在途未回执
+      if (entry.ack?.status === 'accepted' && entry.at >= acceptedDeadline) return true; // 已接纳，回合期内
     }
     return false;
   };
+  const hasPendingCodexCommand = hasActiveCodexWork; // 兼容旧名
   /** 命令提交（DEV-08/10 共用）：envelope.clientId 重写 → 统一队列（可继承 Codex 优先级）→ 台账。
    *  pending 在提交时即登记（回执不明先对账的依据；回执后结算）——交互回答的依赖继承据此判定。 */
+  /** 提交（不经 enqueue——调用方已在队列临界区内；DEF-011 同型重入的根治）。 */
+  const submitDirect = async (args, token) => {
+    const envelope = { ...(args?.envelope ?? {}) };
+    const sourceClientId = envelope.clientId ?? null;
+    envelope.clientId = upstreamClientId;
+    recordCommand(envelope.commandId, envelope.sessionId, null, sourceClientId);
+    let ack;
+    try {
+      ack = await agentChannel().call('sendConversationCommandV4', [{ ...args, envelope }], token);
+    } catch (error) {
+      recordCommand(envelope.commandId, envelope.sessionId, { status: 'failed', reasonCode: 'upstream-error' }, sourceClientId);
+      throw error;
+    }
+    recordCommand(envelope.commandId, envelope.sessionId, ack ?? { status: 'failed', reasonCode: 'upstream-no-ack' }, sourceClientId);
+    return ack;
+  };
+
   const submitCommand = async (args, token) => {
     const envelope = { ...(args?.envelope ?? {}) };
     const sourceClientId = envelope.clientId ?? null;
@@ -399,7 +428,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
             return forwardResync(resyncFamily, wireArgs ?? []);
           }
           if (command === 'sendConversationCommandV4') {
-            return submitCommand(arg0, token);
+            // 调用方（Codex 数据层/nativeRequest）本身已在统一队列的临界区内
+            //（server 的 callFor→upstream.call→drain 槽）——这里直接提交，
+            // 不再二次入队（DEF-011 同型重入；提交走 submit 的同一登记/回执语义，仅跳过 enqueue）
+            return submitDirect(arg0, token);
           }
           if (command === 'queryConversationCommandsV4') {
             if (arg0?.clock) return agentChannel().call(command, wireArgs, token); // 纯时钟探测走桌面

@@ -247,36 +247,42 @@ function attachWindowController(state, { tasks, workspacePathOf }) {
 function attachConversationFrames(state) {
   const emitter = new Emitter();
   const perTopic = new Map(); // topic → { ordinal, fromSeq }
+  // session → Set<subscriptionId>：多订阅者（页面 tap + Codex attach）各自独立登记，
+  // 一个订阅者退订不影响其余（G03 教训：单值 map 被 codex detach 覆盖删除后页面收不到 deltas）
   state.subscriptionIdBySession = state.subscriptionIdBySession ?? {};
   state.emitConversation = (sessionId, payload, { deliveryKind = 'online' } = {}) => {
-    const subscriptionId = state.subscriptionIdBySession[sessionId];
-    if (!subscriptionId) return false; // 无人订阅：桌面也不会凭空推帧
+    const subscriptionIds = [...(state.subscriptionIdBySession[sessionId] ?? [])];
+    if (!subscriptionIds.length) return false; // 无人订阅：桌面也不会凭空推帧
     const topic = `conversation/${sessionId}`;
-    const book = perTopic.get(topic) ?? { ordinal: 0, toSeq: 0 };
-    book.ordinal += 1;
-    book.toSeq += 1;
-    perTopic.set(topic, book);
-    // payload 可为函数：收到本帧 toSeq（快照的 snapshot.seq 必须等于承载它的帧的 toSeq）
-    const resolved = typeof payload === 'function' ? payload(book.toSeq) : payload;
-    const fromSeq = resolved?.kind === 'snapshot' ? 0 : book.toSeq - 1; // 快照帧从 0 起（官方约束）
-    emitter.fire({
-      wireVersion: 3,
-      kind: 'complete',
-      deliveryKind,
-      logicalFrameId: `fx-frame-${topic}-${book.ordinal}`,
-      logicalFrameOrdinal: book.ordinal,
-      topic,
-      subscriptionId,
-      frame: {
+    let sent = false;
+    for (const subscriptionId of subscriptionIds) {
+      const book = perTopic.get(topic) ?? { ordinal: 0, toSeq: 0 };
+      book.ordinal += 1;
+      book.toSeq += 1;
+      perTopic.set(topic, book);
+      // payload 可为函数：收到本帧 toSeq（快照的 snapshot.seq 必须等于承载它的帧的 toSeq）
+      const resolved = typeof payload === 'function' ? payload(book.toSeq) : payload;
+      const fromSeq = resolved?.kind === 'snapshot' ? 0 : book.toSeq - 1; // 快照帧从 0 起（官方约束）
+      emitter.fire({
+        wireVersion: 3,
+        kind: 'complete',
+        deliveryKind,
+        logicalFrameId: `fx-frame-${topic}-${book.ordinal}`,
+        logicalFrameOrdinal: book.ordinal,
         topic,
         subscriptionId,
-        fromSeq,
-        toSeq: book.toSeq,
-        sentAt: Date.now(),
-        payload: resolved,
-      },
-    });
-    return true;
+        frame: {
+          topic,
+          subscriptionId,
+          fromSeq,
+          toSeq: book.toSeq,
+          sentAt: Date.now(),
+          payload: resolved,
+        },
+      });
+      sent = true;
+    }
+    return sent;
   };
   return listener => emitter.event(listener);
 }
@@ -595,7 +601,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
               // 官方语义：不存在的会话不可订阅（页面显示不可用，不拿到任何旧内容）
               throw Object.assign(new Error('fault.subscription.sessionNotFound'), { code: 'fault.subscription.sessionNotFound' });
             }
-            state.subscriptionIdBySession[target] = subscriptionId;
+            (state.subscriptionIdBySession[target] ??= new Set()).add(subscriptionId);
             // 桌面行为：快照在 ack 时已在途（帧先于 ack 序列化）→ 客户端 staged，activate 时与 live 原子应用
             state.emitSnapshot?.(target, { deliveryKind: 'initial' });
           }
@@ -603,8 +609,9 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         }
         if (/^unsubscribe/.test(command)) {
           state.unsubscribes.push(args?.[0]);
-          for (const [sidKey, subId] of Object.entries(state.subscriptionIdBySession ?? {})) {
-            if (subId === args?.[0]?.subscriptionId) delete state.subscriptionIdBySession[sidKey];
+          for (const [sidKey, subs] of Object.entries(state.subscriptionIdBySession ?? {})) {
+            subs?.delete(args?.[0]?.subscriptionId);
+            if (subs && !subs.size) delete state.subscriptionIdBySession[sidKey];
           }
           return undefined;
         }
@@ -646,6 +653,17 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
               revisionAtDecision: 1,
               result: { type: 'resolveInteraction', resolvedBy: { clientId: envelope.clientId, ...(envelope.payload?.optionId ? { optionId: envelope.payload.optionId } : {}) } },
             };
+          }
+          if (envelope?.type === 'stop') {
+            // 停止当前执行（官方命令类型；页面在 pending 交互出现时可能自动停止回合）
+            const target = tasks.find(t => t.taskId === envelope.sessionId && !t.deleted);
+            if (target) {
+              target.phase = target.pendingInteractions?.length ? target.phase : 'completedInterrupted';
+              target.liveStatus = target.pendingInteractions?.length ? 'waiting' : 'idle';
+              state.updateState?.(envelope.sessionId, { control: controlOf(target.phase) });
+              state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(target) });
+            }
+            return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1 };
           }
           if (envelope?.type === 'createSession') {
             // 实测官方流程（a4b44451 UI）：createSession{workspaceId, sessionId} → 紧接着对新会话 sendText。

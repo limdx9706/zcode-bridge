@@ -275,10 +275,12 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
           await new Promise(r => setTimeout(r, interval));
         }
       },
-      async codex(pathname, body, { method = 'POST', target } = {}) {
+      // 默认 GET（列表/历史多为 GET）；带 body 时自动 POST（与 CLI/hub API 语义一致）
+      async codex(pathname, body, { method, target } = {}) {
         if (!stack) throw new Blocked('codex() 仅受控栈可用');
+        const effective = method ?? (body !== undefined ? 'POST' : 'GET');
         const res = await fetch(stack.baseUrl + pathname + (target ? `?target=${encodeURIComponent(target)}` : ''), {
-          method, headers: { authorization: `Bearer ${stack.tokens.codex}`, 'content-type': 'application/json' },
+          method: effective, headers: { authorization: `Bearer ${stack.tokens.codex}`, 'content-type': 'application/json' },
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: AbortSignal.timeout(45_000),
         });

@@ -99,9 +99,11 @@ test('DEV-10：交互回答继承 Codex 优先级——同会话存在 Codex 在
     listen: () => () => {},
   };
   const enqueueLog = [];
+  let fakeNow = Date.now();
   const broker = createSubscriptionBroker({
     getClient: () => ({ getChannel: () => fakeAgentChannel }),
     upstreamClientId: 'client-codex',
+    now: () => fakeNow, // 可控时钟：验证 accepted 窗口语义
     enqueue: async (task, { priority, inherited } = {}) => {
       enqueueLog.push({ priority, inherited });
       calls.push(`enqueue:p${priority}${inherited ? ':inherited' : ''}`);
@@ -120,13 +122,18 @@ test('DEV-10：交互回答继承 Codex 优先级——同会话存在 Codex 在
   // 手机回答同一会话的交互（不释放屏障也应入队并提交——回答不被 Codex 等待阻塞）
   await broker.sendCommand(envelopeOf('cmd-page-answer', 'client-page-1', 'resolveInteraction'));
   assert.deepEqual(calls.filter(c => c.startsWith('enqueue')), ['enqueue:p0:inherited'], '回答必须以 Codex 优先级入队（继承标记）');
-  // 释放屏障：Codex 在途命令结算（回执），pending 清空
+  // 释放屏障：Codex 在途命令结算（accepted）
   releaseBarrier();
   await codexInflight;
-  // 无 Codex 在途时，回答保持手机优先级
+  // 已 accepted 但仍在回合期内（<120s）：回答继续继承（命令接纳后回合可能产生 pending 交互）
   calls.length = 0; enqueueLog.length = 0;
   await broker.sendCommand(envelopeOf('cmd-page-answer-2', 'client-page-1', 'resolveInteraction'));
-  assert.deepEqual(enqueueLog[0], { priority: 10, inherited: false }, '无依赖时不提权');
+  assert.deepEqual(enqueueLog[0], { priority: 0, inherited: true }, 'accepted 回合期内回答仍继承');
+  // 时钟推过 accepted 窗口（120s）：工作链视为结束，回答保持手机优先级
+  fakeNow += 121_000;
+  calls.length = 0; enqueueLog.length = 0;
+  await broker.sendCommand(envelopeOf('cmd-page-answer-3', 'client-page-1', 'resolveInteraction'));
+  assert.deepEqual(enqueueLog[0], { priority: 10, inherited: false }, '超窗后不提权');
 });
 
 test('DEV-08：命令提交入队（手机网关与 Codex 同一队列事实）', async () => {

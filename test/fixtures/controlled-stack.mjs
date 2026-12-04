@@ -79,7 +79,7 @@ export async function startControlledStack({
       ZCODE_RELAY_FIXTURE_ORIGIN: deviceEntries[0].httpOrigin,
       ZCODE_RELAY_FIXTURE_ORIGINS: originsBySid(),
       ZCODE_HUB_WEB: webDist, // 页面构建目录（验收用 hub/web-dist；调试可指向 development 模式包）
-      BROKER_DEBUG: process.env.BROKER_DEBUG ?? '',
+      BROKER_DEBUG: process.env.BROKER_DEBUG ?? "1",
       ZCODE_HUB_DEBUG: process.env.ZCODE_HUB_DEBUG ?? '',
       ...hubEnv,
     },

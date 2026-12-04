@@ -264,3 +264,15 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - rootCause: 测试夹具配置缺陷（overrides.projects 的 roots 与桌面 workspaces 不一致）。
 - 修复: C07 stackOptions 显式声明 workspaces（proj-empty/proj-long）。
 - 状态: CLOSED（2026-12-04；夹具修正后 C07 重跑通过）
+
+### OBS-01 · 观察项 · pending 交互出现触发页面自动 stop，其后 resolve 提交走慢路径（~30s）
+
+- observed: PW-G10 受控栈下，会话 pending 交互出现时页面自动发送 stop 命令（broker 日志实证
+  `type=stop pending=true`）；此后点击选项提交 resolveInteraction，命令继承 Codex 优先级入队
+  （inherited=true 实证）但 fixture 端 ~30s 后才收到。E01（无自动 stop 的同款卡片）resolve 秒级到达。
+- 分析: stop 后会话 phase 变为 interrupted/idle，页面提交 resolve 走了与活跃回合不同的慢路径
+  （疑似等待回合停止确认/快照对账）。hub 队列无阻塞（resolve p0 已在队首，stop 已实现 accepted 快速返回）。
+- 影响: 真实桌面上用户在 pending 出现后回答的延迟可能被拉长到 ~30s（若桌面同样自动 stop）。
+- 处置: 记录观察；PW-G10 断言以"继承标记+最终 dispatch"为准（60s 上限），延迟数值单独观察。
+  若真实桌面复现且影响体验，属官方 UI 行为——如实记录不阻断交付。
+- status: OPEN（观察项，非阻断）
