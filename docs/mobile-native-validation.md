@@ -119,16 +119,16 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-D01 | TODO | 两者 | | |
-| PW-D02 | TODO | 受控 | | |
-| PW-D03 | TODO | 受控 | | |
-| PW-D04 | TODO | 受控 | | |
-| PW-D05 | TODO | 两者 | | |
-| PW-D06 | TODO | 受控 | | |
-| PW-D07 | TODO | 受控 | | |
-| PW-D08 | TODO | 受控 | | |
-| PW-D09 | TODO | 受控 | | |
-| PW-D10 | TODO | 两者 | | |
+| PW-D01 | PASS(受控)+live 待窗口 | 两者 | 唯一消息一次/ACK accepted/回复可识别/复位；Codex history 对账末条 assistant | …/PW-D01/attempt-* |
+| PW-D02 | PASS(受控) | 受控 | 空白不发（禁用）；多行/中文/emoji/Markdown/2000 字保真；无横向溢出 | …/PW-D02/attempt-* |
+| PW-D03 | PASS(受控) | 受控 | 双击发送恰好 1 条命令（不同 commandId 计数）；消息出现一次 | …/PW-D03/attempt-* |
+| PW-D04 | PASS(受控) | 受控 | 运行中（placeholder=排队）提交；envelope 到达+accepted；投递语义经路由键 | …/PW-D04/attempt-* |
+| PW-D05 | PASS(受控)+live 待窗口 | 两者 | guide 插话提交；UI 不硬称即时打断；live 用 ake 真实运行中插话 | …/PW-D05/attempt-* |
+| PW-D06 | PASS(受控) | 受控 | 延迟 6s：窗口内无提前回复；按本次 inputId 对账恰好 1 条新回复 | …/PW-D06/attempt-* |
+| PW-D07 | PASS(受控) | 受控 | 桌面 rejected：失败可见不伪造已发；草稿可重试；解除后重发成功 | …/PW-D07/attempt-* |
+| PW-D08 | PASS(受控) | 受控 | 发送后刷新：桌面恰好 1 条；Codex history 对账；页面恢复不重发；落点两形态兼容 | …/PW-D08/attempt-* |
+| PW-D09 | PASS(受控) | 受控 | 两条输入各自回合完成（1/1）；停止按钮按实际状态更新 | …/PW-D09/attempt-* |
+| PW-D10 | PASS(受控)+live 待窗口 | 两者 | 供应商二级菜单切 glm-5.4；envelope.modelSelection 断言；live 切 ake 读回真实档位 | …/PW-D10/attempt-* |
 
 ### 5.5 回答问题与审批
 
