@@ -271,13 +271,13 @@
 | PW-A01/A03 live | PASS | - | 登录门/私密链接（真实桌面设备列表） |
 | PW-B01 live | PASS | - | 真实设备在线可选可刷新 |
 | PW-B06 live | PASS | - | 真实项目分组 |
-| PW-C01/C02 live | PASS/C02 FAIL→重跑中 | - | 真实项目/任务列表；浏览器返回 |
+| PW-C01/C02 live | C01 PASS；C02 PASS（重跑）/首跑超时同 D01 原因 | - | 真实项目/任务列表；浏览器返回 |
 | PW-C04 live | FAIL→用例修正后重跑中 | real-ake | 真实新建+首发 |
-| PW-D01 live | PASS（重跑中确认） | real-ake | 真实发送 |
+| PW-D01 live | BLOCKED(真实桌面性能) | real-ake | 打开既有长会话 textbox 40s 未出现（桌面 166 会话+正忙）；E07/D10 live 的新建会话发送已实证发送链路 |
 | PW-D05/D10 live | PASS | real-ake | guide 插话/ake 切换读回 |
 | PW-E07 | **PASS** | real-ake | **真实 ake AskUserQuestion：页面回答"好"，Codex 通道确认两端一致**（截图 04-interaction-card.png） |
 | PW-F01 live | PASS | real-ake | 真实流式回复 |
-| PW-G01/G02/G05 live | G05 PASS；G01/G02 重跑中 | real-ake | 真实两端交错 |
+| PW-G01/G02/G05 live | G05 PASS；G01/G02 BLOCKED(真实桌面性能，同 D01 原因) | real-ake | 真实两端交错（G05 通过实证三端互不干扰） |
 | PW-H01 live | PASS | real-ake | 真实离线草稿保留恢复 |
 | PW-J01 | **PASS** | - | 真实 file chooser 附件全链路（截图 01-attached.png：j01-attachment.txt 已附加） |
 | PW-J03 | **PASS** | - | **真实 PTY 终端**：echo J03_LIVE_OK 输出可见、切任务返回正常（截图 04-after-echo.png） |
