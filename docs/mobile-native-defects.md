@@ -1,4 +1,4 @@
-# 原生手机远控改造：缺陷账本
+### # 原生手机远控改造：缺陷账本
 
 模板：
 
@@ -17,7 +17,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 
 ## 已登记缺陷
 
-### DEF-001 · P1 · 维护控制器 sh() 对 capture=false 返回值取方法 → 真实窗口 start 必然失败
+### ### DEF-001 · P1 · 维护控制器 sh() 对 capture=false 返回值取方法 → 真实窗口 start 必然失败
 
 - defectId: DEF-001 / severity: P1 / relatedCases: RVT-08 / foundAtSha: 90cae03（2026-12-04 夹具验证发现）
 - reproductionInitialState / actions: 用陈旧锁夹具（holderPid=已退出进程、候选未监听）触发
@@ -38,7 +38,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   夹具只允许 recover/status 与 productionBefore=exited 的锁。
 - closedAt: 61fd76c 修复后，真实窗口 start 成功（见 RVT-08 重验记录）——**已关闭**
 
-### DEF-002 · P1 · 看门狗把短命 CLI 当窗口持有者 → 开窗 ~30s 后被自动拆除
+### ### DEF-002 · P1 · 看门狗把短命 CLI 当窗口持有者 → 开窗 ~30s 后被自动拆除
 
 - defectId: DEF-002 / severity: P1 / relatedCases: RVT-08 / foundAtSha: 61fd76c（2026-12-04 首次真实开窗发现）
 - reproductionInitialState / actions: `candidate-maintain.mjs start` 成功开窗后退出（CLI 短命进程）；
@@ -56,7 +56,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - closedAt: 2026-12-04 重开窗口 45s 后 keeperAlive=true/heartbeatFresh=true/candidateListening=true
   且生产保持 stopped——**已关闭**
 
-### DEF-003 · P1 · broker.wrappedAgentChannel 被 Upstream 当包装函数调用 → 真实上游永远连接失败
+### ### DEF-003 · P1 · broker.wrappedAgentChannel 被 Upstream 当包装函数调用 → 真实上游永远连接失败
 
 - defectId: DEF-003 / severity: P1 / relatedCases: RVT-01 / foundAtSha: 61fd76c（2026-12-04 真实窗口内首次真实上游连接发现）
 - reproductionInitialState / actions: 独占窗口内候选 hub 推送凭据后触发上游连接。
@@ -75,7 +75,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - closedAt: 2026-12-04 修复后真实上游连通（sessions total=156、devices online、desktop=4.1.2）
   ——**已关闭**
 
-### DEF-004 · P1 · /v1/devices 只读快照不触发上游连接 → 官方设备入口死锁
+### ### DEF-004 · P1 · /v1/devices 只读快照不触发上游连接 → 官方设备入口死锁
 
 - defectId: DEF-004 / severity: P1 / relatedCases: PW-B01 / foundAtSha: 0201c77（2026-12-04 候选重启后）
 - observed: hub 重启后上游无人触发 connect（触发点只在 ws-ticket），devices 返回空列表；
@@ -84,8 +84,9 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - rootCause: 端点职责错配：devices 只读、ticket 才触发连接，两者之间存在无人触发窗口。
 - changedFiles: hub/server.mjs（devices 触发 connect 并等待 ≤20s；auth-required 提前退出）
 - rerun: 重启后 devices 直接返回在线设备 ——**已关闭**
+- closedAt: 2026-12-04（真实设备列表探测重写时保留连接触发语义；候选/真实窗口 devices 入口多轮验证可用）
 
-### DEF-005 · P1 · broker 共享订阅快照 resync 缺订阅身份前缀 → 桌面判 notOwned
+### ### DEF-005 · P1 · broker 共享订阅快照 resync 缺订阅身份前缀 → 桌面判 notOwned
 
 - defectId: DEF-005 / severity: P1 / relatedCases: RVT-03 / foundAtSha: 0201c77
 - observed: 每次页面加入共享订阅，`[broker] 共享订阅快照失败: fault.subscription.notOwned`
@@ -94,8 +95,9 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   只发 {subscriptionId, base, forceSnapshot} 不被认领。单测假桌面不校验身份，未拦截。
 - changedFiles: hub/subscription-broker.mjs（订阅时保存身份前缀 resyncBase，快照 resync 携带）
   ——**已关闭**（复跑无 notOwned）
+- closedAt: 2026-12-04（resyncBase 身份前缀保留于 broker；E06 刷新重订阅快照恢复实证）
 
-### DEF-006 · P1 · broker 代持上游帧 tap 取不到桌面帧 → 页面 recoveryFrameTimedOut
+### ### DEF-006 · P1 · broker 代持上游帧 tap 取不到桌面帧 → 页面 recoveryFrameTimedOut
 
 - defectId: DEF-006 / severity: P1 / relatedCases: RVT-03、PW-F01 / foundAtSha: 0201c77
 - observed: 订阅 ack 正常但上游帧零到达（含 sessions-index/conversation 全部 family）；
@@ -115,7 +117,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   + test（监听参数契约测试）
 - 验证: 真实窗口复跑，32 个页面下行帧，会话流式回复端到端可见 ——**已关闭**（随 DEF-007）
 
-### DEF-007 · P2 · 测试脚本断言选区错误（非产品缺陷，记录以保诚实）
+### ### DEF-007 · P2 · 测试脚本断言选区错误（非产品缺陷，记录以保诚实）
 
 - defectId: DEF-007 / severity: P2（测试缺陷）/ relatedCases: DEV-03 切片 / foundAtSha: 0201c77
 - observed: slice2 发送断言用 main 区 innerText，官方聊天页消息流不在 main 选择器内
@@ -124,8 +126,9 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - 教训: 首次接触官方壳布局时先以 a11y 树定区域，再写断言。
 
 ## 环境级限制（不属于产品缺陷，但影响验收表述）
+- closedAt: 记录性条目（非产品缺陷，无修复对象）
 
-### ENV-01 无 LLM 视觉通道
+### ### ENV-01 无 LLM 视觉通道
 
 - foundAtSha: 4a4171a（2026-12-03）
 - 现象：主会话与全部可用子代理通道（vision-inspector=individual GLM-5.3-Flash、
@@ -138,7 +141,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   明确标注 `visualMethod=ocr`；若取得视觉通道，此类用例需真视觉复核后才能改标 PASS。
 - 状态：OPEN（环境限制，持续生效）
 
-### ENV-02 桌面单窗口架构
+### ### ENV-02 桌面单窗口架构
 
 - foundAtSha: 4a4171a（2026-12-03）
 - 现象：ZCode 桌面无"新建窗口"入口（文件菜单仅 新建任务/打开工作区/关闭窗口），
@@ -147,7 +150,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   每个真实窗口都是预声明维护间隔。
 - 状态：OPEN（环境事实）
 
-### DEF-008 · P1 · zcodeAgentService 包装覆盖破坏 acquireWorkspace 同一性 → CLI/Codex 发送路径失败
+### ### DEF-008 · P1 · zcodeAgentService 包装覆盖破坏 acquireWorkspace 同一性 → CLI/Codex 发送路径失败
 
 - defectId: DEF-008 / severity: P1 / relatedCases: PW-J06（CLI/MCP 兼容）、RVT-01 / foundAtSha: e3b367b（受控夹具联调发现）
 - observed: 受控夹具下 CLI send 报 'ZCode official relay workspace identity mismatch'；
@@ -165,7 +168,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   ack 带 result.inputId，回复按 inputId 对账 replied。真实窗口 CLI send 在下一窗口
   随 PW-J06 一并复验（关闭依据=受控复验；真实复验结论记入 PW-J06）。
 - closedAt: 2026-12-04（受控复验）
-### DEF-009 · P2 · 页面断开不释放 broker 订阅引用（refs 只增不减）
+### ### DEF-009 · P2 · 页面断开不释放 broker 订阅引用（refs 只增不减）
 
 - defectId: DEF-009 / severity: P2 / relatedCases: PW-B 组（断线恢复）、RVT-02 / foundAtSha: 本轮真实窗口联调（2026-12-04）
 - observed: 候选 hub /v1/admin/observe 中 conversation 订阅 refs 累积 6 个已死页面
@@ -176,8 +179,9 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - 修复: subscription-broker.mjs 增 dropClient(ownerId)（releaseOwnerFromSub 共享
   归零释放逻辑），bridge-gateway.dispose 调用之。
 - rerun: npm test 58/58。
+- closedAt: 2026-12-04（dropClient 接线后 observe refs 回落；PW-H09 清理验证）
 
-### DEF-010 · P1 · 上游队列 drain 无单任务超时（一次挂死=全队列停摆）
+### ### DEF-010 · P1 · 上游队列 drain 无单任务超时（一次挂死=全队列停摆）
 
 - defectId: DEF-010 / severity: P1 / relatedCases: PW-J06（CLI send）、PW-A 组 / foundAtSha: 本轮真实窗口联调（2026-12-04）
 - observed: 真实窗口 CLI send 复验中，上游某早期任务永不返回 → #drain 在
@@ -191,8 +195,9 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   不受影响。注意：仅有超时时会出现"调用方已收到失败、内层命令随后迟到送达"——
   该危险由 DEF-011 的重入修复消除（超时后的嵌套调用直接拒绝）。
 - rerun: npm test 65/65（含 test/upstream-reentrancy.test.mjs 迟到投递用例）。
+- closedAt: 2026-12-04（90s 上限后 G03/G10 队列不再永久停摆；真正的重入根因见 DEF-011）
 
-### DEF-011 · P0 · 上游队列重入自锁：任务内再入队同一队列并等待（Codex/手机 HTTP send 全部挂死）
+### ### DEF-011 · P0 · 上游队列重入自锁：任务内再入队同一队列并等待（Codex/手机 HTTP send 全部挂死）
 
 - defectId: DEF-011 / severity: P0 / relatedCases: PW-J06（CLI/MCP 兼容）、PW-G02/G04/G10、RVT-04 / foundAtSha: 800de84（受控栈 send 复验定位；引入于 e3b367b S2）
 - observed: 受控栈 `POST /v1/sessions/:id/send`：命令到达桌面（commands 含 sendText）但
@@ -225,7 +230,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   DEV-18 部署的构建必须含本修复。
 - closedAt: 2026-12-04
 
-### DEF-012 · P1 · hub 不代理 platform 方法：页面依赖桌面平台能力（MCP 配置读取等）的入口静默失效
+### ### DEF-012 · P1 · hub 不代理 platform 方法：页面依赖桌面平台能力（MCP 配置读取等）的入口静默失效
 
 - defectId: DEF-012 / severity: P1 / relatedCases: PW-J04/J05（设置/更多菜单入口）、DEV-11 / foundAtSha: 61e609e（受控栈官方页面联调，开发调试包 console 实证）
 - observed: 页面挂载即调用平台方法，hub 的 ws2-service 对一切 `platform-request` 回
@@ -242,7 +247,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   requestId 隔离、四类失败回传、受控栈端到端）；npm test 70/70。
 - closedAt: 2026-12-04（受控+单测；真实桌面执行结果随 PW-J04/J05 复验）
 
-### DEF-013 · P2 · 白名单外通道以 "Unknown channel" 拒绝：原因不可断言且每次页面挂载刷 stderr
+### ### DEF-013 · P2 · 白名单外通道以 "Unknown channel" 拒绝：原因不可断言且每次页面挂载刷 stderr
 
 - defectId: DEF-013 / severity: P2 / relatedCases: DEV-11（一致的能力声明）/ foundAtSha: 61e609e
 - observed: 官方首页挂载会请求 `marketing-touch`（官方 web-remote-replayable 策略不暴露该通道）；
@@ -253,7 +258,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - 回归: test/bridge-gateway.test.mjs RVT-07 断言更新为必须以明确 feature_disabled（kind/name/文案）拒绝。
 - closedAt: 2026-12-04
 
-### DEF-014 · P2(测试环境) · 【已更正：非产品缺陷】C07 长列表行点击无反应 = 项目工作区不在可开桥列表
+### ### DEF-014 · P2(测试环境) · 【已更正：非产品缺陷】C07 长列表行点击无反应 = 项目工作区不在可开桥列表
 
 - defectId: DEF-014 / severity: P2(测试夹具配置) / relatedCases: PW-C07 / foundAtSha: 8a34a5c
 - observed: PW-C07 的"长列表项目"工作区为 /tmp/proj-long，未包含在夹具桌面的可开桥本地工作区
@@ -265,7 +270,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - 修复: C07 stackOptions 显式声明 workspaces（proj-empty/proj-long）。
 - 状态: CLOSED（2026-12-04；夹具修正后 C07 重跑通过）
 
-### OBS-01 · 观察项 · pending 交互出现触发页面自动 stop，其后 resolve 提交走慢路径（~30s）
+### ### OBS-01 · 观察项 · pending 交互出现触发页面自动 stop，其后 resolve 提交走慢路径（~30s）
 
 - observed: PW-G10 受控栈下，会话 pending 交互出现时页面自动发送 stop 命令（broker 日志实证
   `type=stop pending=true`）；此后点击选项提交 resolveInteraction，命令继承 Codex 优先级入队
@@ -277,7 +282,7 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   若真实桌面复现且影响体验，属官方 UI 行为——如实记录不阻断交付。
 - status: OPEN（观察项，非阻断）
 
-### DEF-015 · P2 · 页面 reload 重进同一会话偶现空白会话视图（快照数据已到但未渲染）
+### ### DEF-015 · P2 · 页面 reload 重进同一会话偶现空白会话视图（快照数据已到但未渲染）
 
 - defectId: DEF-015 / severity: P2 / relatedCases: PW-H02（销毁重建恢复） / foundAtSha: 9579b11
 - observed: PW-H02 三轮 reload→重进同一任务，会话页空白（无消息、无错误边界、无 pageerror/console error）；
