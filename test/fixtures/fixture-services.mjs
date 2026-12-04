@@ -5,6 +5,8 @@ import {
   Emitter,
   ServiceChannels,
 } from '../../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import { randomUUID } from 'node:crypto';
+import { buildConversationSnapshot, buildBasicRows } from './snapshot-builders.mjs';
 
 const neverEvent = () => listener => ({ dispose() { /* 永不触发 */ } });
 
@@ -76,6 +78,50 @@ function attachConversationFrames(state) {
 /** 任务列表夹具（计划 4.4）：两个项目、置顶、未读、长标题等由 overrides 扩展。 */
 export function createFixtureChannels({ state, overrides = {} } = {}) {
   const conversationFrameListenerFactory = attachConversationFrames(state);
+  // 会话消息台账（readSession 动态化 + sendText 回复仿真）：
+  // sendText 命令 → 追加 user/assistant 消息 → emit deltas（页面实时可见）
+  state.sessionMessages = state.sessionMessages ?? {};
+  state.rowSeq = state.rowSeq ?? {};
+  const messagesOf = sessionId => {
+    if (!state.sessionMessages[sessionId]) {
+      const now = Date.now();
+      state.sessionMessages[sessionId] = [
+        { info: { messageId: 'm1', role: 'user', time: { created: now - 3000_000 } }, parts: [{ type: 'text', text: '夹具用户消息一' }] },
+        { info: { messageId: 'm2', role: 'assistant', time: { created: now - 2900_000 } }, parts: [{ type: 'text', text: '夹具助手回复一。' }] },
+      ];
+    }
+    return state.sessionMessages[sessionId];
+  };
+  // sendText 回合仿真：追加消息并广播 deltas（与快照行序衔接，rowId 从 4 起）
+  // 消息形状对齐 4.1.2 实测（lib/terminal.mjs waitForReply 注）：用户消息
+  // metadata.inputIntent.sourceCommandId === ack.result.inputId；助手消息带 time.completed。
+  // 可脚本化：overrides.replyText / state.replyDelayMs 控制回复内容与时延（PW-D06 延迟回复等）。
+  state.replyDelayMs = state.replyDelayMs ?? 120;
+  state.simulateSendText = (sessionId, text, { reply = '夹具回复：已收到并处理。', inputId = null, turnId = null } = {}) => {
+    const messages = messagesOf(sessionId);
+    const now = Date.now();
+    const userId = `m-u-${messages.length + 1}`;
+    messages.push(
+      { info: { messageId: userId, role: 'user', time: { created: now }, ...(inputId ? { metadata: { inputIntent: { sourceCommandId: inputId } } } : {}) }, parts: [{ type: 'text', text }] },
+      { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: reply }] },
+    );
+    const book = state.rowSeq[sessionId] ?? { next: 4 };
+    const n = book.next; // rowId 连续分配：n/n+1/n+2（快照初始三行占 1~3）
+    const thisTurn = turnId ?? `msg_fixture_turn_${n}`;
+    const row = (kind, extra, rowId = book.next) => ({
+      rowId, turnId: thisTurn, entityId: thisTurn, productTurnId: thisTurn,
+      visibility: 'visible', createdAt: now, createdAtSeq: rowId, ...extra,
+    });
+    const deltas = [
+      { op: 'row.appended', row: row('turnHeader', { kind: 'turnHeader', origin: 'userInput', executionKind: 'agent', historyRoundCount: 1, state: 'completedSuccess', startedAt: now, endedAt: now + 10, activeMs: 10, outputTokens: 0 }, n) },
+      { op: 'row.appended', row: row('userInput', { kind: 'userInput', inputOrigin: 'mobile', text, origin: 'realUser', sourceCommandId: inputId ?? undefined }, n + 1) },
+      { op: 'row.appended', row: row('assistantText', { kind: 'assistantText', assistantResponseId: `resp-${n}`, text: reply, state: 'complete', actions: { canFork: true } }, n + 2) },
+    ];
+    book.next += 3;
+    state.rowSeq[sessionId] = book;
+    state.emitConversation?.(sessionId, { kind: 'deltas', deltas });
+    return { deltas: deltas.length };
+  };
   const tasks = overrides.tasks ?? [
     {
       taskId: 'sess_fixture-a', title: '夹具任务一（置顶）', workspacePath: '/tmp/fixture-workspace',
@@ -173,8 +219,23 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
         if (/^subscribe/.test(command)) {
           state.subscribes.push({ channel: 'agent', command, args: args?.[0] });
           const subscriptionId = `sub-${state.subscribes.length}`;
-          if (command === 'subscribeConversationV4' && args?.[0]?.sessionId) {
-            state.subscriptionIdBySession[args[0].sessionId] = subscriptionId;
+          const target = args?.[0]?.sessionId;
+          if (command === 'subscribeConversationV4' && target) {
+            state.subscriptionIdBySession[target] = subscriptionId;
+            // 桌面行为：快照在 ack 时已在途（帧先于 ack 序列化）→ 客户端 f.begin 窗口
+            // 内 staged，activate 时与 live 原子应用——renderer 不存在"live 无快照"窗口。
+            // 若推帧晚于 ack 被消费，attach 的 live 检查会先观察到 status=live 而
+            // snapshot=null，抛"原 App 会话或连接已变化"。
+            const task = tasks.find(t => t.taskId === target);
+            const delivered = state.emitConversation?.(target, {
+              kind: 'snapshot',
+              snapshot: buildConversationSnapshot(target, {
+                title: task?.title ?? '夹具会话',
+                rows: buildBasicRows(),
+              }),
+            }, { deliveryKind: 'initial' });
+            state.frameLog = state.frameLog ?? [];
+            state.frameLog.push({ at: Date.now(), target, delivered, listeners: state.frameListenArgs.length });
           }
           return { ack: { subscriptionId, mode: 'snapshot', logEpoch: 'e1' } };
         }
@@ -190,8 +251,19 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
           return { ack: { subscriptionId: args?.[0]?.subscriptionId ?? 'sub-x', mode: 'snapshot', logEpoch: 'e2' } };
         }
         if (command === 'sendConversationCommandV4') {
-          state.commands.push(args?.[0]?.envelope);
-          return { commandId: args?.[0]?.envelope?.commandId, status: 'accepted', revisionAtDecision: 1 };
+          const envelope = args?.[0]?.envelope;
+          state.commands.push(envelope);
+          const ackInputId = 'input-' + randomUUID();
+          if (envelope?.type === 'sendText' && envelope?.sessionId) {
+            state.lastSendCommandId = envelope.commandId;
+            // 桌面行为：命令受理后模型回复（异步，模拟模型延迟；用例可置 state.replyDelayMs）
+            const inputId = ackInputId;
+            setTimeout(() => {
+              try { state.simulateSendText?.(envelope.sessionId, envelope.payload?.text ?? '', { inputId }); } catch { /* 台账异常不阻断 ack */ }
+            }, state.replyDelayMs);
+          }
+          // ack 形状对齐 4.1.2：status + result.inputId（history 对账键）
+          return { commandId: envelope?.commandId, status: 'accepted', result: { inputId: ackInputId }, revisionAtDecision: 1 };
         }
         if (command === 'queryConversationCommandsV4') return { results: [] };
         if (command === 'getWorkspaceRuntimeIdentity') {
@@ -200,14 +272,11 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
         }
         if (command === 'ensureSessionReady') return { ready: true };
         if (command === 'readSession') {
-          // 会话快照夹具（计划 4.4 消息夹具的静态子集；流式增量由用例按需注入）
+          // 会话消息走动态台账（sendText 会追加；初始为 m1/m2 静态两条）
           const sessionId = args?.[0]?.sessionId;
           return {
             session: { sessionId, workspace: { workspacePath: args?.[0]?.workspacePath ?? '/tmp/fixture-workspace' } },
-            messages: [
-              { info: { messageId: 'm1', role: 'user', time: { created: Date.now() - 3000_000 } }, parts: [{ type: 'text', text: '夹具用户消息一' }] },
-              { info: { messageId: 'm2', role: 'assistant', time: { created: Date.now() - 2900_000 } }, parts: [{ type: 'text', text: '夹具助手回复一。' }] },
-            ],
+            messages: messagesOf(sessionId),
             revision: 1,
           };
         }

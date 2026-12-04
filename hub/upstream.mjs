@@ -2,6 +2,7 @@
 // 这是阶段 2 的核心：阶段 1 里每个请求都连一次上游，会踢掉手机远控；阶段 2 常驻一座桥。
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRelay } from '../vendor/codex-mobile-bridge/zcode-official/runtime.mjs';
 import { nativeRequest } from '../vendor/codex-mobile-bridge/renderer.mjs';
 import { ProxyChannel, ServiceChannels } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
@@ -11,16 +12,22 @@ const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`
 // DEV-08/09：调度优先级（数值小先执行）。临界区必须短（提交/读快照）——模型长等待
 // 由 HTTP 轮询独立入队，绝不进队列占执行位（INV-04）。
 export const PRIORITY = { CODEX: 0, PHONE: 10, PHONE_BACKGROUND: 20 };
+const taskTimeoutError = () => Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout', retryable: true });
 const MAX_QUEUE = 128; // 计划 4.5/PW-F07 默认：待调度业务队列上限，超限拒绝（可重试）
 
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
-  constructor({ jwt, link, timeoutMs = 60_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null }) {
+  constructor({ jwt, link, timeoutMs = 60_000, taskTimeoutMs = 90_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null }) {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
-    this.taskTimeoutMs = 90_000; // 队列单任务上限：等待模型回复的轮询在队列外，不适用
+    // 队列单任务上限（DEF-010）：上游 RPC 自身无超时，桌面不回时不得无限占执行位。
+    // 等待模型回复的轮询在队列外，不适用。attach(≤60s)+send+detach(≤5s) 的最坏合法路径须留足余量。
+    this.taskTimeoutMs = taskTimeoutMs;
+    // 执行槽上下文（DEF-011）：标记"当前是否在 drain 任务内"。任务内再 call() 同一队列
+    // 必须内联——再入队会等待自己让出执行位（draining=true 期间 #drain 直接返回）→ 自锁。
+    this.taskContext = new AsyncLocalStorage();
     this.reconnectBudgetMs = reconnectBudgetMs;
     this.onGenerationChanged = onGenerationChanged;
     // channelWrapper(name, rawChannel)：环境服务经它包装（broker 拦截订阅/命令面，FIX-06/07）。
@@ -191,6 +198,16 @@ export class Upstream {
   // priority 数值小的先执行；相同优先级按到达顺序。
   call(priority, task) {
     if (this.closed) return Promise.reject(Object.assign(new Error('upstream-closed'), { code: 'upstream-closed' }));
+    // 重入（DEF-011）：已在执行槽内 → 同一工作单元，内联执行（沿用外层优先级与同一代 environment）。
+    const parent = this.taskContext.getStore();
+    if (parent?.state === 'active') {
+      return Promise.resolve().then(() => task(parent.environment));
+    }
+    if (parent?.state === 'timedOut') {
+      // 外层已被告知超时：此后的"提交"不得迟到执行（调用方不会重发，但也不该在我们报失败后投递）
+      return Promise.reject(taskTimeoutError());
+    }
+    // state==='settled'（外层已结束的游离 continuation）或无上下文 → 正常入队
     if (this.queue.length >= MAX_QUEUE) {
       return Promise.reject(Object.assign(new Error('queue-full'), { code: 'queue-full', retryable: true }));
     }
@@ -234,13 +251,21 @@ export class Upstream {
           const environment = await this.connect();
           // 单任务超时（DEF-010）：队列里只该有短任务（submitSend/history/list），
           // 上游 RPC 无响应时不得堵死整个 drain（一次挂死=全队列停摆）。
-          job.resolve(await Promise.race([
-            job.task(environment),
-            new Promise((_, rejectTask) => setTimeout(
-              () => rejectTask(Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout', retryable: true })),
-              this.taskTimeoutMs,
-            )),
-          ]).finally(() => {}));
+          const slot = { state: 'active', environment };
+          let timer;
+          try {
+            const result = await new Promise((resolveTask, rejectTask) => {
+              timer = setTimeout(() => { slot.state = 'timedOut'; rejectTask(taskTimeoutError()); }, this.taskTimeoutMs);
+              this.taskContext.run(slot, () => Promise.resolve().then(() => job.task(environment)).then(resolveTask, rejectTask));
+            });
+            if (slot.state === 'active') slot.state = 'settled';
+            job.resolve(result);
+          } catch (error) {
+            if (slot.state === 'active') slot.state = 'settled';
+            throw error;
+          } finally {
+            clearTimeout(timer);
+          }
         } catch (error) {
           job.reject(error);
           // 连接失败：把断掉的这一代清掉，下一次调用会重建

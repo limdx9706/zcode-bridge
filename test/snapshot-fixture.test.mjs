@@ -118,16 +118,17 @@ test('快照夹具经真实 SessionDataLayer 达到 live', async () => {
   const transport = createAgentConversationTransport(agent, { workspacePath: '/tmp/fixture-workspace' });
   const layer = new SessionDataLayer({ transport });
   const lease = layer.acquire('sess_fixture-a');
-  // 等 store live（快照帧 30ms 后到；给 3s 预算）
+  // 等 store 就绪：live 且快照已投影（projectionReady）。只等 status==='live' 会踩到
+  // "live 但快照帧尚未应用"的窗口（并行负载下必现）——renderer attach 的判据同样是 live+snapshot。
   let live = false;
   let lastState = null;
   for (let i = 0; i < 60; i += 1) {
     await new Promise(r => setTimeout(r, 50));
     lastState = lease.store.getState();
-    if (lastState.status === 'live') { live = true; break; }
+    if (lastState.status === 'live' && lastState.projectionReady && lastState.snapshot) { live = true; break; }
     if (lastState.status === 'error') break;
   }
-  assert.equal(live, true, `store 未 live：status=${lastState?.status} lastError=${lastState?.lastError ?? '-'}`);
+  assert.equal(live, true, `store 未就绪：status=${lastState?.status} projectionReady=${lastState?.projectionReady} lastError=${lastState?.lastError ?? '-'}`);
   const rows = lastState.snapshot?.rows?.window ?? [];
   assert.equal(rows.length, 3, '快照三行可投影');
   assert.equal(rows[0]?.kind, 'turnHeader');

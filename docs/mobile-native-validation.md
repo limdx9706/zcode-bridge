@@ -59,9 +59,9 @@
 | DEV-05 | DONE(受控) | `resolveWorkspaceScope`：本地路径/workspaceIdentity/remoteSessionId 三类身份互异，同路径不同身份不同工作区；ws2 bridge-open 按作用域校验（远程 scope 桌面桥能力未开放→官方 workspace-closed 拒绝，能力边界记录；换 scope 顶替语义随官方恢复） | 同上 #4 + ws2-service |
 | DEV-06 | DONE(受控) | 注册表租约台账：持有/释放/换代 stale 标记/有未释放租约禁注销（INV-03）；桥持有租约、dispose/换代释放；broker 订阅引用计数快照可观察（页面退订只减引用） | 同上 #3/#6 |
 | DEV-07 | DONE(代码) | `hub/observe.mjs` 有界事件环(512)+`GET /v1/admin/observe`（targets/queue/bridges/subscriptions/flows/ledger/rss/events，无令牌字段断言）；hub-started/换代/桥开-拒-关事件埋点；**live 检查待下一真实窗口** | 同上 #5 + server.mjs |
-| DEV-08 | DONE(受控) | 统一队列贯通：server 注入 schedule/enqueue——手机网关通道调用与命令提交与 Codex 同一优先级队列（REV-05 补完）；模型长等待在队列外轮询（FIX-09）；任务=短临界区 | test/s2-scheduling.test.mjs G03/#5 |
+| DEV-08 | DONE(受控+集成) | 统一队列贯通：server 注入 schedule/enqueue——手机网关通道调用与命令提交与 Codex 同一优先级队列（REV-05 补完）；模型长等待在队列外轮询（FIX-09）；任务=短临界区。**2026-12-04 更正**：S2 时仅以替身 enqueue 验证，真实 `callFor` 外层 + broker 内层 enqueue 会重入自锁（DEF-011，Codex/手机 HTTP send 全挂死）——已修（执行槽上下文重入内联/超时拒绝）并以 test/upstream-reentrancy.test.mjs + test/controlled-send.test.mjs 集成回归覆盖 | test/s2-scheduling.test.mjs + 上述两文件 |
 | DEV-09 | DONE(受控) | PRIORITY 三级（codex0/phone10/background20）+队列上限128（queue-full 可重试）+手机读合并（callRead 同 key 共享在途）；手机历史/列表走后台合并级；身份由 bearer 决定（既有） | 同上 DEV-09/#3 |
-| DEV-10 | DONE(受控) | 交互回答（resolveInteraction/respond_*）在同会话存在 Codex 来源 pending 命令时继承 Codex 优先级（提交时登记 pending——回执不明对账依据）；原始 actor 不变不提权；send/queue/guide 由原生命令自带 delivery 透传 | 同上 DEV-10/#4 |
+| DEV-10 | DONE(受控) | 交互回答（resolveInteraction/respond_*）在同会话存在 Codex 来源 pending 命令时继承 Codex 优先级（提交时登记 pending——回执不明对账依据）；原始 actor 不变不提权；send/queue/guide 由原生命令自带 delivery 透传。继承判定经替身 enqueue 验证；手机网关命令面为非重入路径（单次入队），重入路径见 DEV-08/DEF-011。端到端行为（PW-G10）待 PW 执行 | 同上 DEV-10/#4 |
 | DEV-11 | TODO | 服务适配契约 | - |
 | DEV-12 | TODO | 实时会话同步 | - |
 | DEV-13 | TODO | 原生页面装配 | - |

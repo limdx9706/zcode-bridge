@@ -160,9 +160,11 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   真实桌面回归（真实 CLI 发送路径同样会失败，此前窗口未测 CLI send）。
 - 修复: upstream.mjs 环境的 acquireWorkspace 锚定包装实例做同一性校验，底层以
   原版代理委托 relay.acquireWorkspace（官方校验语义保持，broker 拦截保留）。
-- rerun: npm test 57/57 + 受控夹具 history OK（消息经 renderer→readSession 全链）；
-  send 链路在夹具会话快照 live 后复验（断点见台账 S3 行）。
-- closedAt: （send 受控复验后关闭）
+- rerun: 受控栈 send 复验通过（test/controlled-send.test.mjs，Codex/手机两角色）：
+  attach→acquireWorkspace→sendText→ack accepted→detach 全链无 identity mismatch；
+  ack 带 result.inputId，回复按 inputId 对账 replied。真实窗口 CLI send 在下一窗口
+  随 PW-J06 一并复验（关闭依据=受控复验；真实复验结论记入 PW-J06）。
+- closedAt: 2026-12-04（受控复验）
 ### DEF-009 · P2 · 页面断开不释放 broker 订阅引用（refs 只增不减）
 
 - defectId: DEF-009 / severity: P2 / relatedCases: PW-B 组（断线恢复）、RVT-02 / foundAtSha: 本轮真实窗口联调（2026-12-04）
@@ -181,9 +183,44 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - observed: 真实窗口 CLI send 复验中，上游某早期任务永不返回 → #drain 在
   `await job.task()` 上无限阻塞（draining=true），后续 send/history 全部排队
   6 分钟以上无进展；CLI 超时 error 23，history 探针同样挂起。
-- rootCause: drain 循环 `job.resolve(await job.task(environment))` 无超时——队列
-  约定只进短任务，但上游 RPC（ChannelClient.call）本身无超时，桌面不回即永久挂起。
-- 修复: upstream.mjs #drain 每任务 Promise.race 90s 上限（taskTimeoutMs），超时
-  以 upstream-task-timeout（retryable）拒绝该任务并继续排空；等待模型回复的
-  轮询本就在队列外，不受影响。
-- rerun: npm test 58/58。
+- rootCause（2026-12-04 更正）: 当时归因为"桌面不回"是**误判**。队列卡死的真因是
+  DEF-011（任务内向同一队列重入自锁），本条只是它的症状；"上游 RPC 自身无超时"这层
+  风险仍成立，作为纵深防御保留。
+- 修复: upstream.mjs #drain 每任务 90s 上限（taskTimeoutMs，构造可配），超时以
+  upstream-task-timeout（retryable）拒绝该任务并继续排空；等待模型回复的轮询在队列外，
+  不受影响。注意：仅有超时时会出现"调用方已收到失败、内层命令随后迟到送达"——
+  该危险由 DEF-011 的重入修复消除（超时后的嵌套调用直接拒绝）。
+- rerun: npm test 65/65（含 test/upstream-reentrancy.test.mjs 迟到投递用例）。
+
+### DEF-011 · P0 · 上游队列重入自锁：任务内再入队同一队列并等待（Codex/手机 HTTP send 全部挂死）
+
+- defectId: DEF-011 / severity: P0 / relatedCases: PW-J06（CLI/MCP 兼容）、PW-G02/G04/G10、RVT-04 / foundAtSha: 800de84（受控栈 send 复验定位；引入于 e3b367b S2）
+- observed: 受控栈 `POST /v1/sessions/:id/send`：命令到达桌面（commands 含 sendText）但
+  ack 90s 不回，最终 upstream-task-timeout；真实窗口 CLI send error 23、history 探针同样
+  挂起；/v1/admin/observe 显示 draining=true、队列里多出一条 phone 级任务、台账 pending=1。
+  全量测试耗时由 11s 变为 91s（套件内也有用例在等 90s 超时）。
+- rootCause: `callFor()`（Codex CLI/MCP 的 send/create、probe respond，以及手机 HTTP send）
+  把整段业务包成外层任务进 `Upstream` 队列；任务内 renderer nativeRequest →
+  `broker.sendCommand` → 注入的 `enqueue` → **再次 `Upstream.call()` 入同一队列并 await**。
+  此时 `#drain` 正卡在外层任务上（draining=true），对内层入队直接 return——外层等内层、
+  内层等外层让出执行位 → 自锁。S2 的受控测试用替身 enqueue（直接执行）验证继承判定，
+  没有覆盖"真实 Upstream + broker 组合"，所以 57/57 全绿而真实装配即死锁（与 DEF-003
+  同类教训：替身掩盖装配形状）。
+- 危害: ① Codex 通道 send/create 自 S2 起全部不可用；② 仅有超时兜底时，外层被报失败后
+  drain 继续，**内层命令这才送达桌面**——调用方被告知 timeout（且 retryable），命令却迟到
+  执行，重试即重复发送。
+- 修复（hub/upstream.mjs）: `AsyncLocalStorage` 标记执行槽上下文。`call()` 遇
+  active 上下文 → **内联执行**（同一工作单元，沿用外层优先级与同一代 environment，嵌套
+  调用不会被无关任务插队也不降级）；遇 timedOut 上下文 → 直接拒绝（杜绝迟到投递）；
+  settled（外层已结束的游离 continuation）或无上下文 → 正常入队。broker 的
+  enqueue 注入保留给非重入调用方（手机网关命令面）与单测。
+- 回归: test/upstream-reentrancy.test.mjs（4 条：重入内联/不降级/超时后拒绝迟到投递/
+  游离 continuation 正常入队——修复前 3 条真实失败）；test/controlled-send.test.mjs
+  （3 条：Codex 角色、手机角色、并发双发——有界时间内 accepted、恰好送达一次、
+  按 inputId 对账 replied、队列与台账归零）。npm test 65/65 连跑三轮稳定，耗时回到 ~19s。
+- 遗留核对: 修复前的真实窗口里那条"DEF008复验"消息可能已在超时后迟到送达 QA 会话
+  sess_04ee4bd2（指定 QA 对象内，不影响用户数据）——下一真实窗口读 history 核实并记入
+  PW-J08 清理。生产容器不受影响（证据：`docker exec zcode-bridge-hub ls hub` 仅
+  server.mjs/upstream.mjs/web-dist，为 a82c84d 时期形态，未部署 90cae03 之后的任何改动）；
+  DEV-18 部署的构建必须含本修复。
+- closedAt: 2026-12-04

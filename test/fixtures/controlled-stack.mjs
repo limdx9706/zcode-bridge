@@ -31,7 +31,7 @@ export async function startControlledStack({
     channelsFactory: ctx => channelsFactory
       ? channelsFactory({ ...ctx, state })
       : createFixtureChannels({ state }),
-    log: () => {},
+    log: m => hubLog.push(`[fixture-relay] ${m}\n`),
   });
   const { httpOrigin } = await relay.listen();
 
@@ -48,6 +48,8 @@ export async function startControlledStack({
       ZCODE_HUB_CODEX_TOKEN: tokens.codex,
       ZCODE_HUB_PHONE_TOKEN: tokens.phone,
       ZCODE_RELAY_FIXTURE_ORIGIN: httpOrigin,
+      BROKER_DEBUG: process.env.BROKER_DEBUG ?? '',
+      ZCODE_HUB_DEBUG: process.env.ZCODE_HUB_DEBUG ?? '',
       ...hubEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
