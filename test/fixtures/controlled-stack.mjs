@@ -28,9 +28,10 @@ export async function startControlledStack({
   const state = { received: [], subscribes: [], unsubscribes: [], resyncs: [], commands: [], bridgesOpened: 0, bridgeDisposes: [], frameListenArgs: [], kicked: false };
   const relay = createFakeDesktopRelay({
     sid, mid, name, workspacePath, bootstrapExtras,
+    // workspacePathOf 供夹具按桥工作区推导默认值；channelsFactory 可完全替换服务面
     channelsFactory: ctx => channelsFactory
       ? channelsFactory({ ...ctx, state })
-      : createFixtureChannels({ state }),
+      : createFixtureChannels({ state, workspacePathOf: () => ctx.workspacePath }),
     log: m => hubLog.push(`[fixture-relay] ${m}\n`),
   });
   const { httpOrigin } = await relay.listen();
@@ -48,6 +49,7 @@ export async function startControlledStack({
       ZCODE_HUB_CODEX_TOKEN: tokens.codex,
       ZCODE_HUB_PHONE_TOKEN: tokens.phone,
       ZCODE_RELAY_FIXTURE_ORIGIN: httpOrigin,
+      ZCODE_HUB_WEB: webDist, // 页面构建目录（验收用 hub/web-dist；调试可指向 development 模式包）
       BROKER_DEBUG: process.env.BROKER_DEBUG ?? '',
       ZCODE_HUB_DEBUG: process.env.ZCODE_HUB_DEBUG ?? '',
       ...hubEnv,

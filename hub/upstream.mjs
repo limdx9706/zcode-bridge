@@ -218,6 +218,14 @@ export class Upstream {
     });
   }
 
+  /** 应用层请求透传（DEV-11 平台方法代理）：走上游同一 app 通道与请求台账；连接无效即拒绝。 */
+  appRequest(payload, responseType) {
+    if (this.closed || !this.relay?.connected || typeof this.relay.appRequest !== 'function') {
+      return Promise.reject(Object.assign(new Error('upstream-closed'), { code: 'upstream-closed' }));
+    }
+    return this.relay.appRequest(payload, responseType);
+  }
+
   /** 重复读合并（DEV-09）：同 key 在途读共享一次上游调用；过期手机刷新不再各自打上游。 */
   callRead(key, priority, task) {
     const inflight = this.reads?.get(key);

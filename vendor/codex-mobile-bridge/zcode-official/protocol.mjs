@@ -137,7 +137,10 @@ export async function connectProtocol({ jwt, link, timeoutMs = 120_000, waitForD
       clearTimeout(deadline); connected = true;
       const ownerEpoch = bootstrap.windowControlSessionId + ':' + hello.connectionId;
       state({ connected: true });
-      resolveConnection({ services, bootstrap, device, ownerEpoch, bridge, client, get connected() { return connected; }, dispose: stop });
+      resolveConnection({ services, bootstrap, device, ownerEpoch, bridge, client, get connected() { return connected; }, dispose: stop,
+        // 应用层请求透传（hub 平台方法代理 DEV-11）：与 bootstrap/workspace-list 共用同一请求台账与超时。
+        // 上游 requestId 由本层生成（不把页面 requestId 泄露给桌面），调用方按返回体自行关联。
+        appRequest: (payload, responseType) => request(payload, responseType) });
     } catch (error) { stop(error instanceof RelayFailure ? error.reason : 'desktop-rejected'); }
   }
   try {

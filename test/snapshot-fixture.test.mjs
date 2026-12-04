@@ -41,7 +41,6 @@ test('快照夹具经真实 SessionDataLayer 达到 live', async () => {
               // 桌面行为：订阅 ack 后推快照帧。事件参数是逻辑帧包装（vendor il schema，
               // strict：wireVersion=3/kind/deliveryKind/logicalFrameId/Ordinal + frame 内层帧）
               setTimeout(() => {
-                console.error('fire frame; listeners-registered=', state.frameListenArgs.length);
                 const inner = {
                   topic: `conversation/${sessionId}`,
                   subscriptionId: lastSubscriptionId,

@@ -282,10 +282,14 @@ test('RVT-07（REV-08）：gen-ui 只放行 listState；其他方法 feature_dis
   }));
   await highspeed.getSnapshot({});
 
+  // 白名单外通道：显式 feature_disabled（对齐官方 exposure policy 的不暴露语义）。
+  // 不再依赖 ChannelServer 的 "Unknown channel"（那会向 stderr 刷日志且原因不可断言）。
   const skillSync = ProxyChannel.toService(link.pageClient.getChannel('skill-sync'));
   await assert.rejects(
-    () => skillSync.anything?.() ?? Promise.reject(new Error('no method')),
-    /Unknown channel|not allowed|no method/,
+    () => skillSync.anything({ x: 1 }),
+    error => error?.kind === 'feature_disabled' && error?.name === 'FeatureDisabled'
+      && /skill-sync\.anything is not exposed to mobile/.test(error.message),
+    '白名单外通道必须以明确的 feature_disabled 拒绝',
   );
   link.gateway.dispose('test-end');
 });

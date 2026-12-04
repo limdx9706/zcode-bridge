@@ -1,7 +1,7 @@
 // ws2 业务层：把候选手机页面的官方 payload 协议接到 hub 的唯一上游。
 // payload schema 依据：packages/shared/src/web-remote-control.ts（官方 a4b44451）。
 // DEV-03 切片范围：bootstrap / workspace-list / workspace-bridge-open / rpc-frame 直通；
-// workspace-reconnect / platform-request / 视图状态推送按能力逐步补齐并如实报不支持。
+// platform-request 按官方 8 方法白名单转发桌面执行（DEV-11）；workspace-reconnect / 视图状态推送逐步补齐。
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { resolveWorkspaceScope } from './target-registry.mjs';
@@ -10,6 +10,15 @@ import { createBridgeGateway } from './bridge-gateway.mjs';
 
 const log = (...parts) => process.stderr.write(`[ws2-svc] ${parts.join(' ')}\n`);
 const TICKET_TTL_MS = 60_000;
+
+// 平台方法白名单（DEV-11）：与官方 WebRemoteControlPlatformMethodArgsMap 的键一一对应
+// （packages/shared/src/web-remote-control.ts）。hub 不自行实现，只把白名单内的请求原样转发给
+// 桌面执行并回传结果；白名单外一律拒绝——不向手机开放任意反射 RPC。
+export const PLATFORM_METHODS = Object.freeze([
+  'isDockerAvailable', 'listWSLDistros', 'listDockerContainers', 'listSSHConfigAliases',
+  'createTempTextAttachment', 'loadMcpFromUserDirectory', 'saveMcpToUserDirectory', 'migrateLegacyCommonMcp',
+]);
+const PLATFORM_REQUEST_TIMEOUT_MS = 60_000;
 
 /** 一次性 ws2 ticket：签发 60s、Upgrade 时原子消费（对齐官方 token 语义）。 */
 export function createTicketStore() {
@@ -161,7 +170,35 @@ export function attachWs2Service({ server, getUpstream, broker, schedule, regist
         return;
       }
       if (type === 'platform-request') {
-        session.push({ zcode_type: 'platform-response', requestId: payload.requestId, method: payload.method, success: false, error: 'hub does not proxy platform methods yet' });
+        // 平台方法代理（DEV-11）：白名单内原样转发桌面（桌面 platformHandlers 执行），回传结果。
+        // requestId 在 hub 侧重新关联：页面的 id 不出 hub，桌面的 id 不进页面。
+        const requestId = payload.requestId;
+        const method = payload.method;
+        const reply = fields => session.push({ zcode_type: 'platform-response', requestId, method, ...fields });
+        if (typeof requestId !== 'string' || !requestId || !PLATFORM_METHODS.includes(method)) {
+          reply({ success: false, error: `platform method not allowed: ${String(method)}` });
+          return;
+        }
+        const up = getUpstream();
+        if (!up?.lease?.valid || typeof up.appRequest !== 'function') {
+          reply({ success: false, error: 'upstream disconnected' });
+          return;
+        }
+        emit('platform-request', { method: String(method), terminalSid: session.terminalSid.slice(0, 12) });
+        let timer;
+        Promise.race([
+          up.appRequest({ zcode_type: 'platform-request', method, args: payload.args }, 'platform-response'),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('platform request timeout'), { code: 'platform-timeout' })), PLATFORM_REQUEST_TIMEOUT_MS); }),
+        ]).then(response => {
+          // 注意：不能在此抛错——同一个 then() 的第二参不接第一参抛出的异常（会成为未处理拒绝）。
+          if (response?.zcode_type !== 'platform-response' || response.method !== method) {
+            return { success: false, error: 'platform response mismatch' };
+          }
+          if (response.success !== true) return { success: false, error: String(response.error || 'platform request failed').slice(0, 300) };
+          return { success: true, result: response.result };
+        }, error => ({ success: false, error: String(error?.message || error).slice(0, 300) }))
+          .then(reply)
+          .finally(() => clearTimeout(timer));
         return;
       }
       if (type === 'mobile-task-view-request') {

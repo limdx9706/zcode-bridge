@@ -280,6 +280,17 @@ export function createBridgeGateway({
     });
   }
 
+  // ---- 白名单外的已知通道：显式拒绝（对齐官方 exposure policy 的不暴露语义，fail-closed）----
+  // 不注册时 ChannelServer 以 "Unknown channel" 应答并向 stderr 刷日志（页面挂载时每次一条）；
+  // 这里给出可读、可断言的 feature_disabled 原因，且不污染日志。
+  for (const name of Object.values(ServiceChannels)) {
+    if (MOBILE_ALLOWED_CHANNELS.has(name)) continue;
+    server.registerChannel(name, {
+      call: async (ctx, command) => { throw featureDisabledError(`${name}.${command}`); },
+      listen: () => () => ({ dispose() { /* 白名单外无事件面 */ } }),
+    });
+  }
+
   const bridge = {
     terminalOwnerId: 'hub',
     bridgeSessionId,

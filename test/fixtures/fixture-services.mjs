@@ -1,38 +1,216 @@
 // 受控服务面（DEV-17）：真实 ChannelServer 语义下的可脚本化服务处理。
-// 未列出成员走通用空实现（call→undefined、listen→永不触发事件）——与官方
-// home-only 空服务同思路，但经 RPC 语义；具体用例在其上覆盖特定方法/帧。
+// 分层（自下而上）：
+//   1. 官方 home-only 空服务（test/fixtures/generated/official-empty-services.mjs，由官方源码生成）——
+//      未覆盖的成员按官方语义应答（空形状 / 明确 unsupported 抛错 / 永不触发的事件），
+//      而不是各处 undefined：官方 UI 会直接解引用某些返回值（如 taskGroupService.read().members）。
+//   2. 桥接后才有、官方无空实现的服务（task-groups/project/window-controller…）：按官方契约显式给出。
+//   3. 用例覆盖（overrides.channels）与具体方法覆盖（overrides.methods）。
+// 其余成员：call 记入 state.unhandled 并返回 undefined、listen 永不触发——留痕以便按契约补齐。
 import {
   Emitter,
   ServiceChannels,
 } from '../../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 import { randomUUID } from 'node:crypto';
 import { buildConversationSnapshot, buildBasicRows } from './snapshot-builders.mjs';
+import { FIXTURE_PROVIDER_CATALOG, DEFAULT_MODEL_SELECTION, findFixtureModel, fixtureModelSelectionView, fixtureProviderSettingsView } from './provider-catalog.mjs';
+import {
+  createHomeOnlyWebRemoteControlServices,
+  SERVICE_PROPERTY_CHANNELS,
+} from './generated/official-empty-services.mjs';
 
 const neverEvent = () => listener => ({ dispose() { /* 永不触发 */ } });
+const FIXTURE_EPOCH = 'fixture-epoch-1'; // 订阅 ack 与快照共用同一 logEpoch（resume 判定依赖二者相等）
 
-const emptyChannelHandler = ({ state, name }) => ({
+/** 夹具任务台账 → ZCodeTaskMeta（shared/validation.ts zcodeTaskMetaSchema；可选字段仅在有意义时出现）。 */
+const taskMetaOf = task => ({
+  taskId: task.taskId,
+  traceId: `trace-${task.taskId}`,
+  title: task.title ?? '',
+  ...(task.titleOverridden ? { titleOverridden: true } : {}),
+  workspacePath: task.workspacePath,
+  ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+  createdAt: task.createdAt ?? task.updatedAt ?? 0,
+  updatedAt: task.updatedAt ?? Date.now(),
+  mode: task.mode ?? 'build',
+  ...(task.model ? { model: task.model } : {}),
+  ...(task.thoughtLevel ? { thoughtLevel: task.thoughtLevel } : {}),
+  ...(task.unreadAt !== undefined && task.unreadAt !== null ? { unreadAt: task.unreadAt } : {}),
+  ...(task.lastError ? { lastError: task.lastError } : {}),
+});
+const record = (state, text) => { state.received.push(text); };
+
+/** 通道名 → 官方服务属性名（SERVICE_PROPERTY_CHANNELS 的反查）。 */
+const CHANNEL_TO_PROPERTY = Object.fromEntries(
+  Object.entries(SERVICE_PROPERTY_CHANNELS).filter(([property]) => !property.includes('.')).map(([property, channel]) => [channel, property]));
+
+/** 未实现成员的兜底服务（官方 createEmptyHomeOnlyService 语义）。 */
+const genericMember = (state, name, member) => {
+  if (/^onDynamic[A-Z]/.test(member)) return () => neverEvent();
+  if (/^on[A-Z]/.test(member)) return neverEvent();
+  return async () => { state.unhandled.push(`${name}.${member}`); return undefined; };
+};
+
+/**
+ * 把"服务对象"（官方空服务 + 方法覆盖）包成通道处理器。
+ * serviceFor(): 返回服务对象；成员缺失时走 genericMember。
+ */
+const channelHandler = (state, name, serviceFor) => ({
   call: async (ctx, command, args) => {
-    state.received.push(`${name}.${command}`);
-    if (/^subscribe/.test(command)) {
-      state.subscribes.push({ channel: name, command, args: args?.[0] });
-      return { ack: { subscriptionId: `sub-${command}-${state.subscribes.length}`, mode: 'snapshot', logEpoch: 'e1' } };
+    record(state, `${name}.${command}`);
+    const service = serviceFor();
+    const member = service[command];
+    if (typeof member !== 'function') return genericMember(state, name, command)();
+    try {
+      return await member.apply(service, Array.isArray(args) ? args : args === undefined ? [] : [args]);
+    } catch (error) {
+      if (/is not available before a Web remote control workspace bridge is connected/.test(String(error?.message))) {
+        (state.unsupported ??= []).push(`${name}.${command}`);
+      }
+      throw error;
     }
-    if (/^unsubscribe/.test(command)) { state.unsubscribes.push({ channel: name, command, args: args?.[0] }); return undefined; }
-    if (/^resync/.test(command)) {
-      state.resyncs.push({ channel: name, command, args: args?.[0] });
-      return { ack: { subscriptionId: args?.[0]?.subscriptionId ?? 'sub-x', mode: 'snapshot', logEpoch: 'e2' } };
-    }
-    if (command === 'sendConversationCommandV4') {
-      state.commands.push(args?.[0]?.envelope);
-      return { commandId: args?.[0]?.envelope?.commandId, status: 'accepted', revisionAtDecision: 1 };
-    }
-    return undefined;
   },
-  listen: (ctx, event) => {
-    if (/^onDynamic/.test(event)) state.frameListenArgs.push({ channel: name, event, arg: undefined });
+  listen: (ctx, event, arg) => {
+    if (/^onDynamic/.test(event)) state.frameListenArgs.push({ channel: name, event, arg });
+    const service = serviceFor();
+    let member = service[event];
+    if (typeof member !== 'function') member = genericMember(state, name, event);
+    if (/^onDynamic[A-Z]/.test(event)) {
+      const eventFn = member.call(service, arg);
+      return typeof eventFn === 'function' ? eventFn : neverEvent();
+    }
+    if (/^on[A-Z]/.test(event)) return typeof member === 'function' ? member : neverEvent();
     return neverEvent();
   },
 });
+
+/** 服务对象 = 方法覆盖 + 官方空服务兜底（Proxy 惰性取成员，保持官方 createEmptyHomeOnlyService 的语义）。 */
+const serviceWithFallback = (official, overrides) => new Proxy(overrides ?? {}, {
+  get: (target, property) => {
+    if (typeof property !== 'string') return undefined;
+    if (property in target) return target[property];
+    return official ? official[property] : undefined;
+  },
+});
+
+/**
+ * window-controller（桥接后才有，官方无空实现）：任务索引/工作区的 V4 实时通道 + 任务变更。
+ * 契约：packages/services/src/window-controller/windowController.ts 与
+ * shared/zcode-protocol-v4/controller.ts（topic: controller/workspaces | controller/tasks-index；
+ * 帧 {topic, subscriptionId, logEpoch, fromSeq, toSeq, sentAt, payload:{kind:snapshot|deltas}}，
+ * 经 onDynamicControllerFrame() 推送**内层帧**，不套逻辑帧包装——与官方桌面 host 一致）。
+ * 行为：订阅 ack 时快照已在途（与 conversation 同理，避免 live-无快照窗口）；
+ * mutateTask 改任务台账并推 task.upserted 增量（PW-C06 重命名/置顶/归档的桌面事实）。
+ */
+function attachWindowController(state, { tasks, workspacePathOf }) {
+  const emitter = new Emitter();
+  const topics = new Map();       // topic → { ordinal, toSeq, epoch }
+  const subs = new Map();         // subscriptionId → topic
+  const bookOf = topic => {
+    if (!topics.has(topic)) topics.set(topic, { ordinal: 0, toSeq: 0, epoch: `ctrl-epoch-${topic.split('/')[1]}` });
+    return topics.get(topic);
+  };
+  const rowOf = task => ({
+    address: { workspacePath: task.workspacePath, taskId: task.taskId },
+    meta: taskMetaOf(task),
+    membership: { pinned: Boolean(task.pinned), archived: Boolean(task.archived), active: Boolean(task.active) },
+    sourceAvailability: 'online',
+    liveStatus: task.liveStatus ?? (task.unreadAt ? 'completed' : 'idle'),
+    ...(task.activity ? { activity: task.activity } : {}),
+  });
+  const snapshotOf = topic => {
+    const epoch = bookOf(topic).epoch;
+    if (topic === 'controller/workspaces') {
+      return {
+        protocolVersion: 1, logEpoch: epoch,
+        workspaces: [...new Set(tasks.map(t => t.workspacePath))].sort().map(path => ({
+          workspacePath: path, sourceAvailability: 'online', connectionState: 'online',
+        })),
+      };
+    }
+    return { protocolVersion: 1, logEpoch: epoch, tasks: tasks.map(rowOf) };
+  };
+  const push = (topic, subscriptionId, payload) => {
+    const book = bookOf(topic);
+    book.ordinal += 1;
+    book.toSeq += 1;
+    const frame = {
+      topic, subscriptionId, logEpoch: book.epoch,
+      fromSeq: payload.kind === 'snapshot' ? 0 : book.toSeq - 1, toSeq: book.toSeq, sentAt: Date.now(), payload,
+    };
+    // 控制器通道发射的是**内层帧**（官方 host windowHostControllerService.ts:1085-1107：
+    // `onFrame: frame => frameEmitter.fire(frame)`、`onDynamicControllerFrame(){return frameEmitter.event}`）。
+    // 逻辑帧包装（wireVersion/kind/...）只用于 agent 通道三族（经页面 TopicWireDecoder）。
+    // 曾误包一层：页面注册表取 n.payload 得 undefined → 监听器抛错 → 适配器判 deliveryFailed → 整桥降级重建（重连风暴）。
+    emitter.fire(frame);
+  };
+  state.controller = {
+    /** 向该 topic 的全部订阅推送增量（用例：列表实时更新）。 */
+    emitTasksDelta(delta) { for (const [subId, topic] of subs) if (topic === 'controller/tasks-index') push(topic, subId, { kind: 'deltas', deltas: [delta] }); },
+    emitWorkspaceDelta(delta) { for (const [subId, topic] of subs) if (topic === 'controller/workspaces') push(topic, subId, { kind: 'deltas', deltas: [delta] }); },
+    subscriptions: () => Object.fromEntries(subs),
+  };
+  let seq = 0;
+  return {
+    call: async (ctx, command, args) => {
+      const arg0 = Array.isArray(args) ? args[0] : args;
+      record(state, `window-controller.${command}`);
+      (state.controllerCalls ??= []).push({ command, args: arg0 });
+      switch (command) {
+        case 'subscribeControllerV4': {
+          const topic = arg0?.topic;
+          const subscriptionId = `ctrl-${topic?.split('/')?.[1] ?? 'x'}-${++seq}`;
+          subs.set(subscriptionId, topic);
+          state.subscribes.push({ channel: 'window-controller', command, args: arg0 });
+          push(topic, subscriptionId, { kind: 'snapshot', snapshot: snapshotOf(topic) });
+          return { ack: { subscriptionId, mode: 'snapshot', logEpoch: bookOf(topic).epoch } };
+        }
+        case 'resyncControllerV4': {
+          const topic = subs.get(arg0?.subscriptionId);
+          state.resyncs.push({ channel: 'window-controller', command, args: arg0 });
+          if (!topic) throw new Error('fault.subscription.notOwned');
+          push(topic, arg0.subscriptionId, { kind: 'snapshot', snapshot: snapshotOf(topic) });
+          return { ack: { subscriptionId: arg0.subscriptionId, mode: 'snapshot', logEpoch: bookOf(topic).epoch } };
+        }
+        case 'unsubscribeControllerV4':
+          state.unsubscribes.push({ channel: 'window-controller', args: arg0 });
+          subs.delete(arg0?.subscriptionId);
+          return undefined;
+        case 'listTaskList': {
+          const rows = tasks.map(rowOf);
+          return { items: rows, total: rows.length, hasMore: false };
+        }
+        case 'getTaskMeta': {
+          const task = tasks.find(t => t.taskId === arg0?.address?.taskId && t.workspacePath === arg0?.address?.workspacePath);
+          return task ? rowOf(task).meta : null;
+        }
+        case 'mutateTask': {
+          const { address, mutation } = arg0 ?? {};
+          const task = tasks.find(t => t.taskId === address?.taskId && t.workspacePath === address?.workspacePath);
+          state.mutations = state.mutations ?? [];
+          state.mutations.push({ address, mutation });
+          if (!task) return null;
+          if (mutation?.kind === 'rename') { task.title = mutation.title; task.titleOverridden = true; }
+          else if (mutation?.kind === 'pin') task.pinned = Boolean(mutation.pinned);
+          else if (mutation?.kind === 'archive') task.archived = Boolean(mutation.archived);
+          else if (mutation?.kind === 'delete') task.deleted = true;
+          else if (mutation?.kind === 'mark-read') task.unreadAt = undefined;
+          else if (mutation?.kind === 'mark-unread') task.unreadAt = Date.now();
+          else if (mutation?.kind === 'open' || mutation?.kind === 'resume') { task.active = mutation.kind === 'open'; task.liveStatus = 'idle'; }
+          task.updatedAt = Date.now();
+          if (mutation?.kind !== 'delete') state.controller.emitTasksDelta({ op: 'task.upserted', task: rowOf(task) });
+          else state.controller.emitTasksDelta({ op: 'task.removed', address: rowOf(task).address });
+          return rowOf(task).meta;
+        }
+        default: return undefined;
+      }
+    },
+    listen: (ctx, event) => {
+      if (/^onDynamic/.test(event)) state.frameListenArgs.push({ channel: 'window-controller', event, arg: undefined });
+      if (event === 'onDynamicControllerFrame') return listener => emitter.event(listener);
+      return neverEvent();
+    },
+  };
+}
 
 /**
  * 会话帧发射器（PW E/F 组基座）：桌面行为仿真——订阅 ack 后登记订阅 ID，
@@ -76,7 +254,7 @@ function attachConversationFrames(state) {
 }
 
 /** 任务列表夹具（计划 4.4）：两个项目、置顶、未读、长标题等由 overrides 扩展。 */
-export function createFixtureChannels({ state, overrides = {} } = {}) {
+export function createFixtureChannels({ state, overrides = {}, workspacePathOf = () => '/tmp/fixture-workspace' } = {}) {
   const conversationFrameListenerFactory = attachConversationFrames(state);
   // 会话消息台账（readSession 动态化 + sendText 回复仿真）：
   // sendText 命令 → 追加 user/assistant 消息 → emit deltas（页面实时可见）
@@ -136,6 +314,13 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
       pinned: false, updatedAt: Date.now() - 7200_000,
     },
   ];
+  // 项目台账（计划 4.4）：默认两个项目；任务按 workspacePath 归属，未匹配任何项目根目录则为"无项目"。
+  const projects = overrides.projects ?? [
+    { id: 'proj-fixture-a', name: '夹具项目A', roots: ['/tmp/fixture-workspace'] },
+    { id: 'proj-fixture-b', name: '夹具项目B', roots: ['/tmp/fixture-project-b'] },
+  ];
+  const projectOf = workspacePath => projects.find(project => project.roots.includes(workspacePath)) ?? null;
+  state.projects = projects;
   const base = {
     [ServiceChannels.ZCodeTask]: {
       call: async (ctx, command, args) => {
@@ -151,6 +336,11 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
           case 'getTaskSnapshot': case 'getTaskSnapshotBody': case 'getTaskSnapshotRef': return null;
           case 'getTaskSnapshotWithEtag': return { snapshot: null };
           case 'getTaskTokenUsage': return { sessionId: args?.[0]?.taskId, totalTokens: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, modelRequestCount: 0, modelErrorCount: 0, inputBaselineBySource: {} };
+          // session/zcodeTaskService.ts:628：workspace+provider 的主配置文件路径
+          // session/zcodeTaskService.ts:667：任务快照路径；:640 原生日志路径（夹具无原生日志）
+          case 'getTaskSessionFilePath': return { path: `${args?.[0]?.workspacePath ?? '/tmp/fixture-workspace'}/.zcode/sessions/${args?.[0]?.taskId}.json`, exists: true };
+          case 'getTaskNativeSessionLogFile': return { provider: null, path: null, exists: false };
+          case 'getWorkspaceProviderConfigFile': return { provider: args?.[0]?.provider ?? 'zcode', path: `${args?.[0]?.workspacePath ?? '/tmp/fixture-workspace'}/.zcode/settings.json`, exists: true };
           default: return undefined;
         }
       },
@@ -159,47 +349,67 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
         return neverEvent();
       },
     },
-    [ServiceChannels.Setting]: {
-      call: async (ctx, command) => {
-        state.received.push(`setting.${command}`);
-        if (command === 'get') return { recentProjects: [], locale: 'zh-CN' };
-        if (command === 'getUserInstructions') return { instructions: '' };
-        return undefined;
-      },
-      listen: neverEvent,
-    },
-    [ServiceChannels.ModelSelection]: {
-      call: async (ctx, command) => {
-        state.received.push(`modelSelection.${command}`);
-        if (command === 'getView') return {
-          revision: 1,
-          providers: [
-            { id: 'provider-glm', name: 'GLM', models: [{ id: 'glm-5.4', name: 'GLM-5.4', vision: true }, { id: 'glm-5.3', name: 'GLM-5.3' }] },
-            { id: 'provider-ake', name: 'ake', models: [{ id: 'ake_code', name: 'ake_code' }] },
-          ],
-        };
-        return undefined;
-      },
-      listen: neverEvent,
-    },
-    [ServiceChannels.OAuth]: {
-      call: async (ctx, command) => {
-        state.received.push(`oauth.${command}`);
-        if (command === 'restoreCachedSessionState') return { status: 'signed-in', provider: 'glm' };
-        if (command === 'getProviders') return [];
-        if (command === 'getActiveProvider') return null;
-        return undefined;
-      },
-      listen: neverEvent,
-    },
-    [ServiceChannels.ProviderSettings]: {
-      call: async (ctx, command) => {
-        state.received.push(`providerSettings.${command}`);
-        if (command === 'getView' || command === 'refresh') return { revision: 1, providers: [] };
-        return undefined;
-      },
-      listen: neverEvent,
-    },
+    // 以下三项是"官方空服务之上的方法覆盖"：未列出的成员沿用官方 home-only 语义。
+    [ServiceChannels.Setting]: channelHandler(state, ServiceChannels.Setting, () => serviceWithFallback(official.settingService, {
+      get: async () => ({ recentProjects: [], locale: 'zh-CN' }), // 已连接桌面：真实设置
+      getUserInstructions: async () => '夹具全局指令（fixture）',
+    })),
+    // 模型选择 / Provider 设置：同一目录派生（provider-catalog.mjs；形状依 provider/src/facades.ts）
+    [ServiceChannels.ModelSelection]: channelHandler(state, ServiceChannels.ModelSelection, () => ({
+      // getView(input?: {selection})：按请求的选择返回 effectiveSelection（页面据此判定可否提交）
+      getView: async input => fixtureModelSelectionView({ selection: input?.selection ?? input ?? null }),
+      onDidChange: neverEvent(),
+    })),
+    [ServiceChannels.OAuth]: channelHandler(state, ServiceChannels.OAuth, () => serviceWithFallback(official.oauthService, {
+      restoreCachedSessionState: async () => ({ status: 'signed-in', provider: 'glm' }),
+      // OAuthAccountAvailability（shared/src/oauth.ts:175）：已登录的 bigmodel 账号
+      getAccountAvailability: async () => ({ loginProvider: 'bigmodel', userId: 'fixture-user', sessionRevision: 'fixture-r1', families: ['bigmodel', 'zai'] }),
+    })),
+    [ServiceChannels.ProviderSettings]: channelHandler(state, ServiceChannels.ProviderSettings, () => serviceWithFallback(official.providerSettingsService, {
+      getView: async () => fixtureProviderSettingsView(),
+      refresh: async () => fixtureProviderSettingsView(),
+    })),
+    // 聊天页挂载时会读的"已连接桌面"事实（官方 home-only 对这些是 unsupported 抛错）
+    [ServiceChannels.System]: channelHandler(state, ServiceChannels.System, () => ({
+      info: async () => ({ homedir: '/Users/fixture', platform: 'darwin' }), // SystemInfo（shared/src/protocol.ts:71）
+    })),
+    [ServiceChannels.HighspeedCard]: channelHandler(state, ServiceChannels.HighspeedCard, () => ({
+      getSnapshot: async () => ({ card: null, nextDrawAt: null, drawing: false }), // HighspeedServiceSnapshot
+      getCurrentOwnerKey: async () => null,
+      healthy: async () => null,
+      prepareTurn: async () => ({ kind: 'fallback', reason: 'no-card', nextDrawAt: null }), // HighspeedPrepareTurnResult：无卡 → 普通模型
+      invalidateCard: async () => false,
+    })),
+    // gitService.refresh（ui/src/hooks/useGitRepository.ts:471 解构 {summary, identity, ...}）；非 Git 目录
+    [ServiceChannels.Git]: channelHandler(state, ServiceChannels.Git, () => serviceWithFallback(official.gitService, {
+      refresh: async ({ workspacePath } = {}) => ({
+        summary: {
+          workspacePath, repoRoot: workspacePath, workspaceInRepoPath: '.', autoRefreshWatchPaths: [],
+          branchName: null, trackingBranchName: null, headRefType: 'branch', ahead: 0, behind: 0,
+          isDirty: false, isGitAvailable: true, isRepository: false,
+        },
+        identity: { userName: null, userEmail: null, nameSource: null, emailSource: null, scopeLabel: null },
+        unstagedChanges: [], stagedChanges: [],
+        branchComparison: { baseRef: null, headRef: null, comparisonLabel: null, changes: [] },
+      }),
+    })),
+    // ZCodeWorkspacePresentation（shared/zcode-protocol/index.ts:2530，strict）
+    [ServiceChannels.ZCodeSession]: channelHandler(state, ServiceChannels.ZCodeSession, () => serviceWithFallback(official.zcodeSessionService, {
+      readWorkspacePresentation: async params => ({
+        workspace: { workspacePath: params?.workspace?.workspacePath ?? params?.workspacePath ?? '/tmp/fixture-workspace' },
+        mode: 'build', slashCommands: [],
+      }),
+    })),
+    [ServiceChannels.CodingPlanSubscription]: channelHandler(state, ServiceChannels.CodingPlanSubscription, () => ({
+      getDynamicWorkflowClientConfig: async () => ({ mode: 'onDemand', enabled: true, source: 'default', offeredMode: 'onDemand' }),
+      getEnterprisePricing: async () => ({ productList: [] }), // EnterpriseCodingPlanPricingResponse
+    })),
+    [ServiceChannels.Bots]: channelHandler(state, ServiceChannels.Bots, () => ({
+      getBotStates: async () => [],
+    })),
+    [ServiceChannels.Subagents]: channelHandler(state, ServiceChannels.Subagents, () => ({
+      list: async () => ({ agents: [], userAgents: [], pluginAgents: [], capability: { userScopeAvailable: true, userScopeReason: 'ok' }, diagnostics: [] }), // AgentsListResult
+    })),
     [ServiceChannels.ZCodeAgent]: {
       call: async (ctx, command, args) => {
         state.received.push(`agent.${command}`);
@@ -227,17 +437,25 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
             // 若推帧晚于 ack 被消费，attach 的 live 检查会先观察到 status=live 而
             // snapshot=null，抛"原 App 会话或连接已变化"。
             const task = tasks.find(t => t.taskId === target);
+            const selection = task?.modelSelection ?? DEFAULT_MODEL_SELECTION;
+            const found = findFixtureModel(selection.providerId, selection.modelId);
             const delivered = state.emitConversation?.(target, {
               kind: 'snapshot',
               snapshot: buildConversationSnapshot(target, {
                 title: task?.title ?? '夹具会话',
-                rows: buildBasicRows(),
+                rows: task?.rows ?? buildBasicRows(),
+                provider: selection.providerId,
+                model: selection.modelId,
+                thought: selection.options?.reasoningLevel ?? found?.model.levels.at(-1) ?? 'off',
+                thoughtLevels: found?.model.levels ?? ['off'],
+                phase: task?.phase ?? 'completedSuccess',
+                pendingInteractions: task?.pendingInteractions ?? [],
               }),
             }, { deliveryKind: 'initial' });
             state.frameLog = state.frameLog ?? [];
             state.frameLog.push({ at: Date.now(), target, delivered, listeners: state.frameListenArgs.length });
           }
-          return { ack: { subscriptionId, mode: 'snapshot', logEpoch: 'e1' } };
+          return { ack: { subscriptionId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
         }
         if (/^unsubscribe/.test(command)) {
           state.unsubscribes.push(args?.[0]);
@@ -266,6 +484,10 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
           return { commandId: envelope?.commandId, status: 'accepted', result: { inputId: ackInputId }, revisionAtDecision: 1 };
         }
         if (command === 'queryConversationCommandsV4') return { results: [] };
+        // 聊天页挂载即读的两项（V4 结果 schema，shared/zcode-protocol-v4/transport.ts:598/770）
+        if (command === 'conversationPlansV4') return { revision: 0, plans: [], atSeq: 1, atLogEpoch: FIXTURE_EPOCH };
+        if (command === 'conversationWorkflowRunsV4') return { revision: 0, runs: [] };
+        if (command === 'conversationWorkflowRunEventsV4' || command === 'conversationWorkflowRunArtifactsV4') return { revision: 0, events: [], items: [], artifacts: [] };
         if (command === 'getWorkspaceRuntimeIdentity') {
           const workspacePath = args?.[0]?.workspacePath ?? '/tmp/fixture-workspace';
           return { identity: `runtime-${workspacePath}`, workspaceKey: workspacePath, state: 'available' };
@@ -295,32 +517,79 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
     [ServiceChannels.Commands]: { call: async () => ({ commands: [], userCommands: [], pluginCommands: [], capability: { userScopeAvailable: false, userScopeReason: 'desktop_only' } }), listen: neverEvent },
     [ServiceChannels.ClientConfig]: { call: async () => ({ pluginStoreOrder: null, zsrcUrl: null, uiPluginRecommendations: [], draftModelMigration: null }), listen: neverEvent },
     [ServiceChannels.ClientScenes]: { call: async () => ({ code: 0, msg: '', data: [] }), listen: neverEvent },
-    [ServiceChannels.Project]: {
-      call: async (ctx, command) => {
-        state.received.push(`project.${command}`);
-        if (command === 'readTree') {
-          // 形状对齐 renderer listTasks：projects[].tasks + 顶层 tasks（taskId/title/workspacePath/deleted/hostId）
-          const taskRows = tasks.map(t => ({
-            taskId: t.taskId, title: t.title, workspacePath: t.workspacePath,
-            deleted: false, archived: false, hostId: 'local',
-          }));
-          return {
-            projects: [
-              { id: 'proj-fixture-a', name: '夹具项目A', deleted: false, hostId: 'local', roots: [{ isPrimary: true, rootPath: '/tmp/fixture-workspace' }], tasks: taskRows.filter(t => t.workspacePath === '/tmp/fixture-workspace') },
-              { id: 'proj-fixture-b', name: '夹具项目B', deleted: false, hostId: 'local', roots: [{ isPrimary: true, rootPath: '/tmp/fixture-project-b' }], tasks: taskRows.filter(t => t.workspacePath === '/tmp/fixture-project-b') },
-            ],
-            tasks: taskRows,
-          };
-        }
-        return undefined;
-      },
-      listen: neverEvent,
-    },
+    // ProjectTree / VirtualProject / ProjectTask（project-storage/repository-contract.ts）：
+    // 顶层 tasks = ZCodeTaskMeta & {projectId, hostId, pinned, archived}；项目按 workspacePath 归属。
+    [ServiceChannels.Project]: channelHandler(state, ServiceChannels.Project, () => {
+      const virtualProjects = () => projects.map((project, index) => ({
+        id: project.id, hostId: 'local', name: project.name, nameOverridden: Boolean(project.nameOverridden),
+        roots: project.roots.map((rootPath, position) => ({ rootPath, position, isPrimary: position === 0 })),
+        position: index, pinned: Boolean(project.pinned), deleted: Boolean(project.deleted),
+        createdAt: project.createdAt ?? 1_700_000_000_000 + index, updatedAt: project.updatedAt ?? 1_700_000_000_000 + index,
+        primaryRootStatus: 'available',
+      }));
+      const projectTasks = () => tasks
+        .filter(task => !task.deleted)
+        .map(task => ({ ...taskMetaOf(task), projectId: projectOf(task.workspacePath)?.id ?? null, hostId: 'local', pinned: Boolean(task.pinned), archived: Boolean(task.archived) }));
+      return {
+        readTree: async () => ({ projects: virtualProjects(), tasks: projectTasks() }),
+        readProjects: async () => virtualProjects().filter(project => !project.deleted),
+        // ProjectDirectories（repository-contract.ts）：发送路径按会话归属解析 projectId（SessionPane.tsx:2238）
+        resolveSessionDirectories: async task => ({
+          workspacePath: task?.workspacePath ?? '/tmp/fixture-workspace',
+          additionalDirectories: [],
+          projectId: projectOf(task?.workspacePath)?.id ?? null,
+        }),
+      };
+    }),
   };
-  // 通用空实现兜底 + 覆盖
+  // ---- 桥接后才有、官方无空实现的服务（按官方契约显式给出） ----
+  const official = createHomeOnlyWebRemoteControlServices();
+  const bridgeOnly = {
+    // TaskGroupStructure（task-groups/contract.ts）：UI 直接解引用 .members/.order
+    [ServiceChannels.TaskGroups]: channelHandler(state, ServiceChannels.TaskGroups, () => ({
+      read: async () => ({ groups: [], members: [], order: [] }),
+      admit: async () => undefined,
+    })),
+    [ServiceChannels.WindowController]: attachWindowController(state, { tasks, workspacePathOf }),
+    // 已完成引导的桌面（onboardingRecord.ts 契约）：当前用户有记录 → 不触发新手引导。
+    // 注意 shouldOnboard 返回 undefined 会被页面当成"未判定→引导"（useOnboardingTrigger）。
+    [ServiceChannels.OnboardingRecord]: channelHandler(state, ServiceChannels.OnboardingRecord, () => ({
+      shouldOnboard: async () => false,
+      claimAnonymousRecord: async () => undefined,
+      getLatestEntry: async () => null,
+      syncSettingsFromRecord: async () => null,
+      getRecords: async () => null,
+      appendRecord: async () => undefined,
+      dismissOnboarding: async () => undefined,
+      updateRecordPreferences: async () => undefined,
+      clearRecords: async () => undefined,
+    })),
+    // RemoteProjectDirectory（remote-projects/contract.ts:40）：无远程主机/入口
+    [ServiceChannels.RemoteProjects]: channelHandler(state, ServiceChannels.RemoteProjects, () => ({
+      readDirectory: async () => ({ hosts: [], entries: [] }),
+    })),
+    // 首次运行提示已处理（settingsSyncService.ts:2395：{handled}）
+    [ServiceChannels.SettingsSync]: channelHandler(state, ServiceChannels.SettingsSync, () => ({
+      getFirstRunPromptState: async () => ({ handled: true }),
+      markFirstRunPromptHandled: async () => undefined,
+    })),
+    // 动态工作流灰度快照（dynamic-workflow-feature.ts）：无服务端 → 取"请求失败"默认 onDemand
+    [ServiceChannels.CodingPlanSubscription]: channelHandler(state, ServiceChannels.CodingPlanSubscription, () => ({
+      getDynamicWorkflowClientConfig: async () => ({ mode: 'onDemand', enabled: true, source: 'default', offeredMode: 'onDemand' }),
+    })),
+  };
+
+  // ---- 分层合并：官方空服务 → 桥接服务 → base → 用例覆盖 ----
   const merged = {};
   const allChannels = new Set([...Object.values(ServiceChannels), ...(overrides.extraChannels ?? [])]);
-  for (const name of allChannels) merged[name] = emptyChannelHandler({ state, name });
-  Object.assign(merged, base, overrides.channels ?? {});
+  for (const name of allChannels) {
+    const property = CHANNEL_TO_PROPERTY[name];
+    merged[name] = official[property]
+      ? channelHandler(state, name, () => official[property])
+      : channelHandler(state, name, () => ({})); // 无官方空实现且未显式给出：成员走 genericMember（留痕）
+  }
+  // gen-ui（字面量通道名，gen-ui/contract.ts:27）：无插件 UI 状态
+  merged['gen-ui'] = channelHandler(state, 'gen-ui', () => ({ listState: async () => [] }));
+  Object.assign(merged, bridgeOnly, base, overrides.channels ?? {});
   return merged;
 }

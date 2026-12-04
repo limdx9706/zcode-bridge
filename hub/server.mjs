@@ -458,6 +458,10 @@ ws2Service = attachWs2Service({
         desktopAppVersion: up.state.desktopAppVersion,
         workspacePath: lease.workspacePath,
         getClient: () => (lease.valid ? lease.client : null),
+        // 平台方法代理（DEV-11）：lease 失效即拒绝，不跨代转发
+        appRequest: (payload, responseType) => (lease.valid
+          ? up.appRequest(payload, responseType)
+          : Promise.reject(Object.assign(new Error('upstream-disconnected'), { code: 'upstream-disconnected' }))),
       };
     } catch {
       return null;

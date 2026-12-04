@@ -14,10 +14,29 @@ import { attachWs2 } from '../../hub/ws2.mjs';
 const makeTicket = () =>
   crypto.randomBytes(16).toString('base64url').slice(0, 21).replace(/[^A-Za-z0-9_-]/g, 'a') + 'A';
 
+const path = await import('node:path');
+
+/** 夹具桌面 platformHandlers（官方 webRemoteControlManager dependencies.platformHandlers 的替身）。 */
+const defaultPlatformHandlers = {
+  isDockerAvailable: async () => false,
+  listWSLDistros: async () => [],
+  listDockerContainers: async () => [],
+  listSSHConfigAliases: async () => [],
+  createTempTextAttachment: async ({ text, filename }) => ({
+    filename: filename || 'attachment.txt', localPath: path.join('/tmp/fixture-attachments', filename || 'attachment.txt'),
+    mimeType: 'text/plain', sizeBytes: Buffer.byteLength(text ?? ''),
+  }),
+  loadMcpFromUserDirectory: async () => ({ servers: [] }), // LoadCliMcpFromUserDirectoryResult（shared/src/mcp.ts:100）
+  saveMcpToUserDirectory: async () => ({ success: true }),
+  migrateLegacyCommonMcp: async () => ({ servers: {}, totalCount: 0, importedCount: 0, skippedCount: 0 }),
+};
+
 export function createFakeDesktopRelay({
   sid = 'fixture-sid-1', mid = 'fixture-mid-1', name = '夹具桌面',
   workspacePath = '/tmp/fixture-workspace',
   online = true,
+  /** 平台方法处理器（可覆盖/删除以模拟桌面不支持）；缺省给"无相关能力"的空结果 */
+  platformHandlers = {},
   /** 返回 { channelName → {call, listen} } 的服务面（真实 ChannelServer 语义） */
   channelsFactory = () => ({}),
   bootstrapExtras = {},
@@ -127,6 +146,21 @@ export function createFakeDesktopRelay({
             log(`fixture bridge disposed: ${reason}`);
           },
         };
+        return;
+      }
+      if (type === 'platform-request') {
+        // 官方桌面行为（webRemoteControlManager.ts respondToPlatformRequest）：执行→success+result / 失败→success:false+error
+        const { requestId, method, args } = payload;
+        state.platformRequests = state.platformRequests ?? [];
+        state.platformRequests.push({ method, args });
+        const handler = platformHandlers[method] ?? defaultPlatformHandlers[method];
+        Promise.resolve().then(() => {
+          if (!handler) throw new Error(`platform method not available in fixture: ${String(method)}`);
+          return handler(args);
+        }).then(
+          result => session.push({ zcode_type: 'platform-response', requestId, method, success: true, result }),
+          error => session.push({ zcode_type: 'platform-response', requestId, method, success: false, error: String(error?.message || error) }),
+        );
         return;
       }
       if (type === 'rpc-frame' || type === 'rpc-frame-ack') {

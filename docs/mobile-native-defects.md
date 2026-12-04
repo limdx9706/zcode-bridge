@@ -224,3 +224,31 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   server.mjs/upstream.mjs/web-dist，为 a82c84d 时期形态，未部署 90cae03 之后的任何改动）；
   DEV-18 部署的构建必须含本修复。
 - closedAt: 2026-12-04
+
+### DEF-012 · P1 · hub 不代理 platform 方法：页面依赖桌面平台能力（MCP 配置读取等）的入口静默失效
+
+- defectId: DEF-012 / severity: P1 / relatedCases: PW-J04/J05（设置/更多菜单入口）、DEV-11 / foundAtSha: 61e609e（受控栈官方页面联调，开发调试包 console 实证）
+- observed: 页面挂载即调用平台方法，hub 的 ws2-service 对一切 `platform-request` 回
+  `hub does not proxy platform methods yet`；console：`[mcpStore] loadMcpFromUserDirectory failed`。
+  附件创建（createTempTextAttachment）、远程目标列举（Docker/WSL/SSH）、MCP 配置读写/迁移同样不可用。
+- rootCause: DEV-03 切片范围只接了 bootstrap/workspace-list/bridge-open/rpc-frame，平台方法留了
+  占位拒绝；hub 侧没有桌面 main 进程，未把请求转发给真实桌面执行。
+- 修复: platform-request 按官方 8 方法封闭白名单
+  （packages/shared/src/web-remote-control.ts WebRemoteControlPlatformMethodArgsMap）原样转发桌面：
+  protocol.mjs 暴露 appRequest（与 bootstrap 共用请求台账与超时）→ upstream.appRequest →
+  ws2-service 转发并回传；页面 requestId 不出 hub、桌面失败/超时/响应方法不符/断线均如实回
+  success:false。hub 不自行实现任何平台方法；白名单外一律 `platform method not allowed`。
+- 回归: test/ws2-platform.test.mjs（5 条：白名单=官方 8 键、白名单外拒绝且不触达上游、原样转发与
+  requestId 隔离、四类失败回传、受控栈端到端）；npm test 70/70。
+- closedAt: 2026-12-04（受控+单测；真实桌面执行结果随 PW-J04/J05 复验）
+
+### DEF-013 · P2 · 白名单外通道以 "Unknown channel" 拒绝：原因不可断言且每次页面挂载刷 stderr
+
+- defectId: DEF-013 / severity: P2 / relatedCases: DEV-11（一致的能力声明）/ foundAtSha: 61e609e
+- observed: 官方首页挂载会请求 `marketing-touch`（官方 web-remote-replayable 策略不暴露该通道）；
+  网关未注册该通道 → ChannelServer 回 "Unknown channel" 并打 stderr，每次挂载一条。
+- rootCause: 网关只注册白名单通道，未对"已知但不暴露"的通道给出显式拒绝。
+- 修复: bridge-gateway 为白名单外的已知通道注册处理器，统一抛
+  `feature_disabled: <channel>.<method> is not exposed to mobile`（与既有方法级收口同语义），无日志噪音。
+- 回归: test/bridge-gateway.test.mjs RVT-07 断言更新为必须以明确 feature_disabled（kind/name/文案）拒绝。
+- closedAt: 2026-12-04

@@ -62,7 +62,7 @@
 | DEV-08 | DONE(受控+集成) | 统一队列贯通：server 注入 schedule/enqueue——手机网关通道调用与命令提交与 Codex 同一优先级队列（REV-05 补完）；模型长等待在队列外轮询（FIX-09）；任务=短临界区。**2026-12-04 更正**：S2 时仅以替身 enqueue 验证，真实 `callFor` 外层 + broker 内层 enqueue 会重入自锁（DEF-011，Codex/手机 HTTP send 全挂死）——已修（执行槽上下文重入内联/超时拒绝）并以 test/upstream-reentrancy.test.mjs + test/controlled-send.test.mjs 集成回归覆盖 | test/s2-scheduling.test.mjs + 上述两文件 |
 | DEV-09 | DONE(受控) | PRIORITY 三级（codex0/phone10/background20）+队列上限128（queue-full 可重试）+手机读合并（callRead 同 key 共享在途）；手机历史/列表走后台合并级；身份由 bearer 决定（既有） | 同上 DEV-09/#3 |
 | DEV-10 | DONE(受控) | 交互回答（resolveInteraction/respond_*）在同会话存在 Codex 来源 pending 命令时继承 Codex 优先级（提交时登记 pending——回执不明对账依据）；原始 actor 不变不提权；send/queue/guide 由原生命令自带 delivery 透传。继承判定经替身 enqueue 验证；手机网关命令面为非重入路径（单次入队），重入路径见 DEV-08/DEF-011。端到端行为（PW-G10）待 PW 执行 | 同上 DEV-10/#4 |
-| DEV-11 | TODO | 服务适配契约 | - |
+| DEV-11 | RUNNING | **平台方法代理接通（2026-12-04）**：`platform-request` 按官方 8 方法白名单原样转发桌面执行并回传（DEF-012，test/ws2-platform.test.mjs）；白名单外通道显式 feature_disabled（DEF-013）。受控桌面夹具按官方契约补齐服务面：默认层=官方 home-only 空服务（tools/gen-official-empty-services.mjs 从官方源码生成，56 个服务属性映射）+ 桥接服务（window-controller 任务索引实时通道、project tree、task-groups、onboarding 等）+ provider/模型目录（两个视图同源）。**官方手机页面纵向切片在受控栈打通**：登录门→设备→官方首页任务列表→tap 打开会话→输入→发送→用户消息一次→模型回复→输入框复位（截图已实际查看）。待办：DEV-11 其余成员核对、PW 正式用例化 | test/ws2-platform.test.mjs + test/pw/probe.mjs |
 | DEV-12 | TODO | 实时会话同步 | - |
 | DEV-13 | TODO | 原生页面装配 | - |
 | DEV-14 | TODO | 输入与交互 | - |
