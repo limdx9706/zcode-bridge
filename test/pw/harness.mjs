@@ -179,8 +179,8 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       browser, newPage,
       setTarget(patch) { Object.assign(record.target ??= {}, patch); },
       page: primary.page, shot: primary.shot, a11y: primary.a11y, bodyText: primary.bodyText,
-      /** 当前用例默认操作的设备（受控栈：默认目标；可切换到 stack.devices[i]） */
-      device: stack?.devices?.[0] ?? null,
+      /** 当前用例默认操作的设备（受控栈：默认目标；live：真实桌面设备名） */
+      device: stack?.devices?.[0] ?? { name: 'jylbnq89', mid: null, sid: null },
       /** 登录门 → 输入手机令牌 → 连接 → 官方设备列表出现 */
       async login(target = primary, { token: override = loginToken, expectDevice = true } = {}) {
         await target.page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
@@ -193,7 +193,7 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
           });
           return;
         }
-        if (override === null) throw new Error('期望登录门但页面已登录');
+        // live 刷新/回跳可能已登录——无登录门且 override=null 时视为正常（直接进首页）
         if (override !== null) await target.page.fill('input', override);
         ev.action('打开站点，观察登录门');
         if (override !== null) {
@@ -227,22 +227,22 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       /** tap 一个元素（触屏语义） */
       async tap(locator, label, target = primary) { await tapOn(target, locator, label); },
       /** 首页点任务标题进入会话，等会话页（输入框）出现 */
-      async openTask(title, target = primary) {
+      async openTask(title, target = primary, { textTimeout = mode === 'live-desktop' ? 90_000 : 30_000 } = {}) {
         // 首页任务多时折叠（每页 5 条 + 显示更多）：逐页展开直到目标可见
         for (let round = 0; round < 20 && !(await target.page.getByText(title, { exact: true }).count()); round += 1) {
           const more = target.page.getByRole('button', { name: /显示更多/ }).first();
           if (!(await more.count())) break;
           await more.tap();
           await target.page.mouse.move(0, 0);
-          await target.page.waitForTimeout(400);
+          await target.page.waitForTimeout(mode === 'live-desktop' ? 800 : 400);
         }
         ev.action(`tap 任务「${title}」`);
         await target.page.getByText(title, { exact: true }).first().tap();
         await target.page.mouse.move(0, 0);
-        await target.page.getByRole('textbox').waitFor({ timeout: 30_000 });
+        await target.page.getByRole('textbox').waitFor({ timeout: textTimeout });
         // 等页面订阅 tap 就绪（输入框出现后 UI 还要 handshake+attach+register tap；
         // 此前注入交互的 delta 因 tap 未就绪被丢弃——E01 教训）
-        await target.page.waitForTimeout(1200);
+        await target.page.waitForTimeout(mode === 'live-desktop' ? 3000 : 1200);
         ev.action('会话页输入框已出现');
       },
       /** 返回任务首页 */

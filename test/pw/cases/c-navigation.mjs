@@ -189,7 +189,24 @@ export default [
       await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 20_000 });
       t.ev.observe('nav.noLoop', true);
     },
-    async live(t) { await this.fn(t); },
+    async live(t) {
+      // live：真实桌面打开可见第一条任务并首次发送（6.2 表：C04+D01 合并子场景）
+      const { page } = t;
+      const marker = `QA_C04_live 首发消息 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await page.getByRole('region', { name: '项目' }).waitFor({ timeout: 40_000 });
+      await page.waitForTimeout(2000);
+      // 用可见新建入口创建任务并发送
+      await page.getByRole('region', { name: '项目' }).getByRole('button', { name: '新建任务', exact: true }).first().tap();
+      await page.mouse.move(0, 0);
+      await page.getByRole('textbox').waitFor({ timeout: 60_000 });
+      await t.type(marker);
+      await t.send();
+      await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 60_000 });
+      t.ev.observe('c04live.created', true);
+      await t.shot('live-new-task-sent');
+    },
   },
   {
     id: 'PW-C03', env: '受控；聊天页滚到历史中部', modes: ['controlled'], devId: 'DEV-16',
