@@ -163,3 +163,27 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - rerun: npm test 57/57 + 受控夹具 history OK（消息经 renderer→readSession 全链）；
   send 链路在夹具会话快照 live 后复验（断点见台账 S3 行）。
 - closedAt: （send 受控复验后关闭）
+### DEF-009 · P2 · 页面断开不释放 broker 订阅引用（refs 只增不减）
+
+- defectId: DEF-009 / severity: P2 / relatedCases: PW-B 组（断线恢复）、RVT-02 / foundAtSha: 本轮真实窗口联调（2026-12-04）
+- observed: 候选 hub /v1/admin/observe 中 conversation 订阅 refs 累积 6 个已死页面
+  （page-01596081…page-f90bd702，均为 socket-close 后的 term 会话）；上游订阅永不退订。
+- rootCause: bridge-gateway.dispose 不通知 broker 摘除该页面的 ownerId 引用；
+  unsubscribeImpl 只在页面主动退订时走。共享上游订阅的引用计数泄漏 → 上游
+  订阅/帧源常驻。
+- 修复: subscription-broker.mjs 增 dropClient(ownerId)（releaseOwnerFromSub 共享
+  归零释放逻辑），bridge-gateway.dispose 调用之。
+- rerun: npm test 58/58。
+
+### DEF-010 · P1 · 上游队列 drain 无单任务超时（一次挂死=全队列停摆）
+
+- defectId: DEF-010 / severity: P1 / relatedCases: PW-J06（CLI send）、PW-A 组 / foundAtSha: 本轮真实窗口联调（2026-12-04）
+- observed: 真实窗口 CLI send 复验中，上游某早期任务永不返回 → #drain 在
+  `await job.task()` 上无限阻塞（draining=true），后续 send/history 全部排队
+  6 分钟以上无进展；CLI 超时 error 23，history 探针同样挂起。
+- rootCause: drain 循环 `job.resolve(await job.task(environment))` 无超时——队列
+  约定只进短任务，但上游 RPC（ChannelClient.call）本身无超时，桌面不回即永久挂起。
+- 修复: upstream.mjs #drain 每任务 Promise.race 90s 上限（taskTimeoutMs），超时
+  以 upstream-task-timeout（retryable）拒绝该任务并继续排空；等待模型回复的
+  轮询本就在队列外，不受影响。
+- rerun: npm test 58/58。

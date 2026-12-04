@@ -309,6 +309,19 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     }
   };
 
+  /** 引用归零的共享释放：删订阅、放帧源、向上游退订。 */
+  const releaseOwnerFromSub = async (family, target, ownerId) => {
+    target.refs.delete(ownerId);
+    if (target.refs.size > 0) return;
+    subs.delete(keyOf(family, target.topic));
+    releaseFrameSource(family);
+    try {
+      await agentChannel().call(FAMILIES[family].unsubscribe, [{
+        topic: target.topic, subscriptionId: target.upstreamSubscriptionId,
+      }]);
+    } catch (error) { log(`上游退订失败（换代时随连接清理）: ${error?.message}`); }
+  };
+
   /** 退订：只减该 owner 的引用；归零才向上游退订并释放帧源。 */
   const unsubscribeImpl = async (family, params, ownerId) => {
     // 页面可能带 subscriptionId（共享 id）；也可由 owner+family 反查（页面退订参数不含 topic）。
@@ -321,15 +334,16 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       for (const sub of subs.values()) if (sub.family === family && sub.refs.has(ownerId)) { target = sub; break; }
     }
     if (!target) return; // 幂等：未知/已退订（官方 scope 同语义）
-    target.refs.delete(ownerId);
-    if (target.refs.size > 0) return;
-    subs.delete(keyOf(family, target.topic));
-    releaseFrameSource(family);
-    try {
-      await agentChannel().call(FAMILIES[family].unsubscribe, [{
-        topic: target.topic, subscriptionId: target.upstreamSubscriptionId,
-      }]);
-    } catch (error) { log(`上游退订失败（换代时随连接清理）: ${error?.message}`); }
+    await releaseOwnerFromSub(family, target, ownerId);
+  };
+
+  /** 页面断开清理：摘除该 owner 的全部订阅引用；归零的订阅向上游退订并释放帧源。 */
+  const dropClient = async ownerId => {
+    const touched = [];
+    for (const sub of subs.values()) {
+      if (sub.refs.has(ownerId)) touched.push(sub);
+    }
+    for (const sub of touched) await releaseOwnerFromSub(sub.family, sub, ownerId);
   };
 
   /** 重同步：页面带自己的 subscriptionId（== 共享上游 id），base 不透传——

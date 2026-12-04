@@ -20,6 +20,7 @@ export class Upstream {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
+    this.taskTimeoutMs = 90_000; // 队列单任务上限：等待模型回复的轮询在队列外，不适用
     this.reconnectBudgetMs = reconnectBudgetMs;
     this.onGenerationChanged = onGenerationChanged;
     // channelWrapper(name, rawChannel)：环境服务经它包装（broker 拦截订阅/命令面，FIX-06/07）。
@@ -231,7 +232,15 @@ export class Upstream {
         const job = this.queue.shift();
         try {
           const environment = await this.connect();
-          job.resolve(await job.task(environment));
+          // 单任务超时（DEF-010）：队列里只该有短任务（submitSend/history/list），
+          // 上游 RPC 无响应时不得堵死整个 drain（一次挂死=全队列停摆）。
+          job.resolve(await Promise.race([
+            job.task(environment),
+            new Promise((_, rejectTask) => setTimeout(
+              () => rejectTask(Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout', retryable: true })),
+              this.taskTimeoutMs,
+            )),
+          ]).finally(() => {}));
         } catch (error) {
           job.reject(error);
           // 连接失败：把断掉的这一代清掉，下一次调用会重建

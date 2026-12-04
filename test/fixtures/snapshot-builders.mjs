@@ -1,0 +1,88 @@
+// 会话快照构建器（PW E/F 组基座）：形状对齐真实桌面捕获
+// （.local/mobile-native/<run>/real-frame-capture/first-frame.json 与 real-frame-envelope.json）。
+// 帧信封 = 逻辑帧包装（vendor il schema，strict）：wireVersion=3/kind='complete'/
+// deliveryKind('initial'|'online'|'recovery')/logicalFrameId/logicalFrameOrdinal + frame 内层帧；
+// 内层帧 sentAt 为 epoch 毫秒数字；行基座 bt.actions 是对象（canFork/canEdit…）非数组。
+import { randomUUID } from 'node:crypto';
+
+const D = () => Date.now();
+
+/** 构建最小合法会话快照（形状对齐真实桌面捕获：.local/mobile-native/<run>/real-frame-capture/first-frame.json）。 */
+export function buildConversationSnapshot(sessionId, {
+  title = '夹具会话',
+  phase = 'completedSuccess',
+  pendingInteractions = [],
+  rows = [],
+  provider = 'provider-glm',
+  model = 'glm-5.4',
+  thought = 'enabled',
+  thoughtLevels = ['disabled', 'enabled'],
+  logEpoch = 'fixture-epoch-1',
+} = {}) {
+  const running = phase === 'running';
+  const allowed = { allowed: true };
+  return {
+    runtimeInitialization: { status: 'ready', attemptId: randomUUID() }, // 真实捕获必有
+    protocolVersion: 1,
+    sessionId,
+    logEpoch,
+    seq: 1,
+    revision: 1,
+    control: {
+      phase,
+      sessionEnded: !running,
+      canStop: running,
+      stopState: running ? 'stoppable' : 'idle',
+      stopTargetKind: 'unknown',
+      activeWorks: [],
+      lastError: null,
+      apiRetry: null,
+    },
+    availability: { // dn 判别联合：不允许时带 reasonCode（真实捕获实证）
+      fork: allowed, compact: allowed, switchModelConfig: allowed, setFollowupMode: allowed,
+      queueEdit: allowed,
+      sendQueuedNow: running ? allowed : { allowed: false, reasonCode: 'sendQueuedNowRequiresRunning' },
+      pauseGoal: running ? allowed : { allowed: false, reasonCode: 'noGoal' },
+      resumeGoal: running ? allowed : { allowed: false, reasonCode: 'noGoal' },
+    },
+    inputRouting: { mode: 'startNow' },
+    meta: { title, titleSource: 'generated' },
+    config: {
+      modelSelection: { providerId: provider, modelId: model, options: { reasoningLevel: thought } },
+      provider, model, thought, thoughtLevels,
+      followupMode: 'queue', mode: 'build', planEnabled: false,
+    },
+    modelTransition: null,
+    usage: {
+      contextWindow: { usedTokens: 1200, maxTokens: 128000, autoCompactThresholdTokens: null },
+      cumulative: { inputTokens: 800, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0, totalRequests: 2 },
+    },
+    queue: { items: [], autoDrain: true },
+    pendingInteractions,
+    pendingCommands: [],
+    backgroundWorks: [],
+    subagents: { revision: 0, childSessionIds: [], running: [], endedTotal: 0 }, // 真实捕获必有
+    goal: null,
+    plan: null,
+    workspaceHookAdmission: null,
+    workspaceMcpAdmission: null,
+    rows: { window: rows, totalCount: rows.length, firstRowId: rows[0]?.rowId ?? 1 }, // rows 是对象不是数组
+  };
+}
+
+/** 最小对话行（形状对齐真实捕获）：turnHeader + userInput + assistantText。 */
+export function buildBasicRows({ userText = '夹具用户消息一', assistantText = '夹具助手回复一。' } = {}) {
+  const turnId = 'msg_fixture_0001-turn-1';
+  const now = D();
+  const base = rowId => ({
+    rowId, turnId, entityId: turnId, productTurnId: turnId,
+    visibility: 'visible', createdAt: now, createdAtSeq: rowId,
+  });
+  const commandId = randomUUID();
+  return [
+    { ...base(1), kind: 'turnHeader', origin: 'userInput', executionKind: 'agent', sourceCommandId: commandId, historyRoundCount: 1, state: 'completedSuccess', startedAt: now, endedAt: now + 1000, activeMs: 1000, outputTokens: 0 },
+    { ...base(2), kind: 'userInput', inputOrigin: 'mobile', text: userText, origin: 'realUser', sourceCommandId: commandId, rootSourceCommandId: commandId, clientId: 'client-fixture' },
+    // actions 是对象 schema（bt.actions：canFork/canEdit/canRetry…），不是数组；state 枚举无 completedSuccess
+    { ...base(3), kind: 'assistantText', assistantResponseId: 'resp-fixture-1', text: assistantText, state: 'complete', actions: { canFork: true } },
+  ];
+}

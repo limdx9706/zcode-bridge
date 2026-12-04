@@ -68,7 +68,7 @@
 | DEV-14 | TODO | 输入与交互 | - |
 | DEV-15 | TODO | 功能清单收口 | - |
 | DEV-16 | TODO | 路由、持久化和恢复 | - |
-| DEV-17 | RUNNING | **受控桌面边界夹具已建成（2026-12-04）**：test/fixtures/{fake-desktop-relay,fixture-services,controlled-stack}.mjs——官方 relay-v2 桌面侧协议（device/token HTTP + ws2 + 桥 open/ready 时序 + 真实 ChannelServer 可脚本服务面）；hub 子进程经 ZCODE_RELAY_FIXTURE_ORIGIN 注入 {fetcher,createSocket}；上游协议全序列对夹具打通（bootstrap→list→bridge→hello→initialize）；sessions/history 走通（fixture 任务树+readSession）。**断点**：会话快照帧被 transport 缓冲（snapshot null，疑独立构造 transport 缺官方初始化步）——snapshot-fixture.test.mjs 迭代中，live 后作为 E/F 组基座 | test/fixtures/* |
+| DEV-17 | DONE(受控) | 受控桌面边界夹具建成并全链验证（2026-12-04）：test/fixtures/{fake-desktop-relay,fixture-services,controlled-stack,snapshot-builders}.mjs——官方 relay-v2 桌面侧协议；hub 子进程经 ZCODE_RELAY_FIXTURE_ORIGIN 注入；上游协议全序列打通；**会话快照帧夹具 live**（真实 SessionDataLayer+内存对，快照经逻辑帧包装 wireVersion3/deliveryKind/Ordinal 进入 store，projectionReady=true，三行可投影）。帧契约基准来自真实桌面捕获 tools/capture-real-frame.mjs（first-frame.json + real-frame-envelope.json，14 行 QA 会话真实快照）。fixture-services 带会话帧发射器（state.emitConversation，订阅台账登记）作 PW E/F 组基座。联调发现并修复 DEF-009（页面断开不释放订阅引用）/DEF-010（drain 无单任务超时） | test/snapshot-fixture.test.mjs + test/fixtures/* |
 | DEV-18 | TODO | 可部署与回滚 | - |
 | DEV-19 | TODO | 最终复核 | - |
 

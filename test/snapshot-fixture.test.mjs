@@ -1,6 +1,6 @@
-// 会话快照夹具的合法性迭代：真实 SessionDataLayer + 真实 ChannelServer/Client 内存对，
-// fixture 服务面喂快照帧，store 必须 status='live' 且 snapshot 字段可投影。
-// 该夹具是 PW E/F 组（问答/审批/实时消息）的自动化基座。
+// 会话快照夹具的合法性测试：真实 SessionDataLayer + 真实 ChannelServer/Client 内存对，
+// fixture 服务面喂逻辑帧包装的快照帧，store 必须 status='live' 且 snapshot 字段可投影。
+// 该夹具是 PW E/F 组（问答/审批/实时消息）的自动化基座；构建器见 ./fixtures/snapshot-builders.mjs。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -13,73 +13,11 @@ import {
   createAcknowledgedWebRemoteControlRelayProtocol,
   SessionDataLayer,
   createAgentConversationTransport,
-} from '../../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
-import { createFixtureChannels } from './fixture-services.mjs';
+} from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import { createFixtureChannels } from './fixtures/fixture-services.mjs';
+import { buildConversationSnapshot, buildBasicRows } from './fixtures/snapshot-builders.mjs';
 
 const D = () => Date.now();
-
-/** 构建最小合法会话快照（形状对齐 vendor Dw schema；字段依据 zod 反推，逐项注释来源）。 */
-export function buildConversationSnapshot(sessionId, {
-  title = '夹具会话',
-  phase = 'completedSuccess',
-  pendingInteractions = [],
-  rows = [],
-  provider = 'provider-glm',
-  model = 'glm-5.4',
-  thought = 'off',
-} = {}) {
-  const allowed = { allowed: true };
-  return {
-    protocolVersion: 1,
-    sessionId,
-    logEpoch: 'fixture-epoch-1',
-    seq: 1,
-    revision: 1,
-    control: {
-      phase, // Di 枚举
-      sessionEnded: phase !== 'running',
-      canStop: phase === 'running',
-      stopState: phase === 'running' ? 'stoppable' : 'idle', // idle|stoppable|stopping
-      stopTargetKind: 'unknown', // DD 枚举
-      activeWorks: [], // zw[]
-      lastError: null, // jD nullable
-      apiRetry: null, // UD nullable
-    },
-    availability: { // nh：全部 dn（allowed 判别联合）
-      fork: allowed, compact: allowed, switchModelConfig: allowed, setFollowupMode: allowed,
-      queueEdit: allowed, sendQueuedNow: allowed, pauseGoal: allowed, resumeGoal: allowed,
-    },
-    inputRouting: { mode: 'startNow' }, // oh
-    meta: { title, titleSource: 'default' },
-    config: {
-      provider, model, thought, thoughtLevels: ['off', 'low', 'medium', 'high'],
-      followupMode: 'queue', mode: 'build',
-    },
-    modelTransition: null,
-    usage: {
-      contextWindow: { usedTokens: 1200, maxTokens: 128000, autoCompactThresholdTokens: null },
-      cumulative: { inputTokens: 800, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0, totalRequests: 2 },
-    },
-    queue: { items: [], autoDrain: true },
-    pendingInteractions,
-    pendingCommands: [],
-    backgroundWorks: [],
-    goal: null,
-    plan: null,
-    rows,
-  };
-}
-
-/** 最小对话行：turnHeader + userInput + assistantText（覆盖首屏渲染所需的三类）。 */
-export function buildBasicRows({ userText = '夹具用户消息一', assistantText = '夹具助手回复一。' } = {}) {
-  const base = (rowId, turnId) => ({
-    rowId, turnId, createdAt: D(), createdAtSeq: rowId,
-  });
-  return [
-    { ...base(1, 'turn-1'), kind: 'userInput', text: userText, origin: 'realUser' },
-    { ...base(2, 'turn-1'), kind: 'assistantText', text: assistantText, state: 'complete' },
-  ];
-}
 
 test('快照夹具经真实 SessionDataLayer 达到 live', async () => {
   const state = { received: [], subscribes: [], unsubscribes: [], resyncs: [], commands: [], bridgesOpened: 0, bridgeDisposes: [], frameListenArgs: [], kicked: false };
@@ -100,15 +38,26 @@ test('快照夹具经真实 SessionDataLayer 达到 live', async () => {
               state.subscribes.push(args?.[0]);
               lastSubscriptionId = `sub-${state.subscribes.length}`;
               const sessionId = args?.[0]?.sessionId;
-              // 桌面行为：订阅 ack 后推快照帧
+              // 桌面行为：订阅 ack 后推快照帧。事件参数是逻辑帧包装（vendor il schema，
+              // strict：wireVersion=3/kind/deliveryKind/logicalFrameId/Ordinal + frame 内层帧）
               setTimeout(() => {
                 console.error('fire frame; listeners-registered=', state.frameListenArgs.length);
-                frameEmitter.fire({
+                const inner = {
                   topic: `conversation/${sessionId}`,
                   subscriptionId: lastSubscriptionId,
                   fromSeq: 0, toSeq: 1,
-                  sentAt: D(),
+                  sentAt: Date.now(), // epoch 毫秒数字（真实捕获实证）
                   payload: { kind: 'snapshot', snapshot: buildConversationSnapshot(sessionId, { rows: buildBasicRows() }) },
+                };
+                frameEmitter.fire({
+                  wireVersion: 3,
+                  kind: 'complete',
+                  deliveryKind: 'online',
+                  logicalFrameId: `fx-${state.subscribes.length}`,
+                  logicalFrameOrdinal: 1,
+                  topic: inner.topic,
+                  subscriptionId: inner.subscriptionId,
+                  frame: inner,
                 });
               }, 30);
               return { ack: { subscriptionId: lastSubscriptionId, mode: 'snapshot', logEpoch: 'fixture-epoch-1' } };
@@ -179,13 +128,13 @@ test('快照夹具经真实 SessionDataLayer 达到 live', async () => {
     if (lastState.status === 'error') break;
   }
   assert.equal(live, true, `store 未 live：status=${lastState?.status} lastError=${lastState?.lastError ?? '-'}`);
-  console.error('store state keys:', Object.keys(lastState ?? {}));
-  console.error('store state sample:', JSON.stringify(lastState).slice(0, 500));
-  console.error('frameListenArgs:', JSON.stringify(state.frameListenArgs), 'subscribes:', JSON.stringify(state.subscribes));
   const rows = lastState.snapshot?.rows?.window ?? [];
-  assert.equal(rows.length, 2, '快照两行可投影');
-  assert.equal(rows[0]?.kind, 'userInput');
-  assert.equal(rows[1]?.kind, 'assistantText');
+  assert.equal(rows.length, 3, '快照三行可投影');
+  assert.equal(rows[0]?.kind, 'turnHeader');
+  assert.equal(rows[1]?.kind, 'userInput');
+  assert.equal(rows[2]?.kind, 'assistantText');
+  assert.equal(lastState.snapshot?.meta?.title, '夹具会话');
+  assert.equal(lastState.projectionReady, true, 'projectionReady');
   lease.release();
   layer.dispose();
 });

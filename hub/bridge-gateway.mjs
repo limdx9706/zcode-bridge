@@ -320,6 +320,9 @@ export function createBridgeGateway({
       } catch { /* 页面已断开 */ }
       try { adapter.dispose(); } catch { /* 已释放 */ }
       try { server.dispose(); } catch { /* 已释放 */ }
+      // 页面断开清理（DEF-009）：摘除该页面的全部订阅引用，归零才向上游退订——
+      // 否则死页面的 ref 永远挂着，上游订阅不释放（observe 里 refs 只增不减）。
+      try { void broker.dropClient(pageConnectionId); } catch { /* 已清理 */ }
       log(`bridge ${bridgeSessionId.slice(0, 8)} disposed: ${reason}`);
     },
   };

@@ -22,3 +22,4 @@ dist/
 
 # 编译产物
 bin-derived/
+.video_agent/

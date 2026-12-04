@@ -1,7 +1,10 @@
 // 受控服务面（DEV-17）：真实 ChannelServer 语义下的可脚本化服务处理。
 // 未列出成员走通用空实现（call→undefined、listen→永不触发事件）——与官方
 // home-only 空服务同思路，但经 RPC 语义；具体用例在其上覆盖特定方法/帧。
-import { ServiceChannels } from '../../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import {
+  Emitter,
+  ServiceChannels,
+} from '../../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const neverEvent = () => listener => ({ dispose() { /* 永不触发 */ } });
 
@@ -29,8 +32,50 @@ const emptyChannelHandler = ({ state, name }) => ({
   },
 });
 
+/**
+ * 会话帧发射器（PW E/F 组基座）：桌面行为仿真——订阅 ack 后登记订阅 ID，
+ * emit 时按真实 wire 契约包逻辑帧（wireVersion=3/kind='complete'/deliveryKind/
+ * logicalFrameId/Ordinal + frame 内层，vendor il schema strict 校验实证）。
+ * 用法（Playwright spec 内）：`state.emitConversation('sess_fixture-a', { kind:'snapshot', snapshot })`
+ * 或 `state.emitConversation(sid, { kind:'deltas', deltas:[...] })`。
+ */
+function attachConversationFrames(state) {
+  const emitter = new Emitter();
+  const perTopic = new Map(); // topic → { ordinal, fromSeq }
+  state.subscriptionIdBySession = state.subscriptionIdBySession ?? {};
+  state.emitConversation = (sessionId, payload, { deliveryKind = 'online' } = {}) => {
+    const subscriptionId = state.subscriptionIdBySession[sessionId];
+    if (!subscriptionId) return false; // 无人订阅：桌面也不会凭空推帧
+    const topic = `conversation/${sessionId}`;
+    const book = perTopic.get(topic) ?? { ordinal: 0, toSeq: 0 };
+    book.ordinal += 1;
+    book.toSeq += 1;
+    perTopic.set(topic, book);
+    emitter.fire({
+      wireVersion: 3,
+      kind: 'complete',
+      deliveryKind,
+      logicalFrameId: `fx-frame-${topic}-${book.ordinal}`,
+      logicalFrameOrdinal: book.ordinal,
+      topic,
+      subscriptionId,
+      frame: {
+        topic,
+        subscriptionId,
+        fromSeq: book.toSeq - 1,
+        toSeq: book.toSeq,
+        sentAt: Date.now(),
+        payload,
+      },
+    });
+    return true;
+  };
+  return listener => emitter.event(listener);
+}
+
 /** 任务列表夹具（计划 4.4）：两个项目、置顶、未读、长标题等由 overrides 扩展。 */
 export function createFixtureChannels({ state, overrides = {} } = {}) {
+  const conversationFrameListenerFactory = attachConversationFrames(state);
   const tasks = overrides.tasks ?? [
     {
       taskId: 'sess_fixture-a', title: '夹具任务一（置顶）', workspacePath: '/tmp/fixture-workspace',
@@ -127,9 +172,19 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
         if (command === 'initializeConversationV4') { state.commands.push({ kind: 'initialize', clientId: args?.[0]?.clientId }); return undefined; }
         if (/^subscribe/.test(command)) {
           state.subscribes.push({ channel: 'agent', command, args: args?.[0] });
-          return { ack: { subscriptionId: `sub-${state.subscribes.length}`, mode: 'snapshot', logEpoch: 'e1' } };
+          const subscriptionId = `sub-${state.subscribes.length}`;
+          if (command === 'subscribeConversationV4' && args?.[0]?.sessionId) {
+            state.subscriptionIdBySession[args[0].sessionId] = subscriptionId;
+          }
+          return { ack: { subscriptionId, mode: 'snapshot', logEpoch: 'e1' } };
         }
-        if (/^unsubscribe/.test(command)) { state.unsubscribes.push(args?.[0]); return undefined; }
+        if (/^unsubscribe/.test(command)) {
+          state.unsubscribes.push(args?.[0]);
+          for (const [sidKey, subId] of Object.entries(state.subscriptionIdBySession ?? {})) {
+            if (subId === args?.[0]?.subscriptionId) delete state.subscriptionIdBySession[sidKey];
+          }
+          return undefined;
+        }
         if (/^resync/.test(command)) {
           state.resyncs.push(args?.[0]);
           return { ack: { subscriptionId: args?.[0]?.subscriptionId ?? 'sub-x', mode: 'snapshot', logEpoch: 'e2' } };
@@ -160,6 +215,7 @@ export function createFixtureChannels({ state, overrides = {} } = {}) {
       },
       listen: (ctx, event, arg) => {
         if (/^onDynamic/.test(event)) state.frameListenArgs.push({ channel: 'agent', event, arg });
+        if (event === 'onDynamicConversationFrame') return conversationFrameListenerFactory;
         return neverEvent();
       },
     },
