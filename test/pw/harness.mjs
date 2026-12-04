@@ -210,7 +210,11 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       async openDevice(device = t.device, target = primary, { waitHome = true } = {}) {
         if (!device) throw new Error('openDevice 需要设备（stack.devices[i]）');
         ev.action(`点击设备卡片「${device.name}」`);
-        await target.page.getByRole('button', { name: new RegExp(device.name) }).first().tap();
+        // 设备卡在 listitem 内；顶部"切换设备：xxx"按钮同文本，必须范围限定
+        const card = target.page.getByRole('listitem').getByRole('button', { name: new RegExp(device.name) }).first()
+          .or(target.page.getByRole('list').getByRole('button', { name: new RegExp(device.name) }).first());
+        await card.waitFor({ timeout: 20_000 });
+        await card.tap();
         await target.page.mouse.move(0, 0);
         t.setTarget({ mid: device.mid, sid: device.sid, taskId: null });
         if (waitHome) await t.waitHome(target);
@@ -224,10 +228,21 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       async tap(locator, label, target = primary) { await tapOn(target, locator, label); },
       /** 首页点任务标题进入会话，等会话页（输入框）出现 */
       async openTask(title, target = primary) {
+        // 首页任务多时折叠（每页 5 条 + 显示更多）：逐页展开直到目标可见
+        for (let round = 0; round < 20 && !(await target.page.getByText(title, { exact: true }).count()); round += 1) {
+          const more = target.page.getByRole('button', { name: /显示更多/ }).first();
+          if (!(await more.count())) break;
+          await more.tap();
+          await target.page.mouse.move(0, 0);
+          await target.page.waitForTimeout(400);
+        }
         ev.action(`tap 任务「${title}」`);
         await target.page.getByText(title, { exact: true }).first().tap();
         await target.page.mouse.move(0, 0);
         await target.page.getByRole('textbox').waitFor({ timeout: 30_000 });
+        // 等页面订阅 tap 就绪（输入框出现后 UI 还要 handshake+attach+register tap；
+        // 此前注入交互的 delta 因 tap 未就绪被丢弃——E01 教训）
+        await target.page.waitForTimeout(1200);
         ev.action('会话页输入框已出现');
       },
       /** 返回任务首页 */

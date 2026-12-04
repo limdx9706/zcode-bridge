@@ -403,6 +403,27 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     );
     appendTurnRows(sessionId, { userText: text, reply: replyText, inputId });
   };
+  /**
+   * 注入 pending 交互（PW E 组基座）：构造合法 pendingInteraction（shared/zcode-protocol-v4/snapshot.ts:344）
+   * 并以 state.updated 推送。kind: userInput（单选/多选/自由文本）| permission（工具审批）。
+   * resolveInteraction 命令到达时：从台账摘除、推送最新快照、记入 state.resolvedInteractions。
+   */
+  state.addInteraction = (sessionId, interaction) => {
+    const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
+    if (!task) throw new Error(`addInteraction: task ${sessionId} 不存在`);
+    task.pendingInteractions = [...(task.pendingInteractions ?? []), interaction];
+    task.phase = task.phase ?? 'running';
+    state.updateState?.(sessionId, { pendingInteractions: task.pendingInteractions });
+    return interaction.interactionId;
+  };
+  state.removeInteraction = (sessionId, interactionId) => {
+    const task = tasks.find(item => item.taskId === sessionId);
+    if (!task) return false;
+    task.pendingInteractions = (task.pendingInteractions ?? []).filter(item => item.interactionId !== interactionId);
+    state.updateState?.(sessionId, { pendingInteractions: task.pendingInteractions });
+    return true;
+  };
+
   /** 追加一条助手回复行（不新增用户行），用于"已受理输入稍后回复"的时序。 */
   const appendRowsTurnCompletion = (sessionId, reply) => appendTurnRows(sessionId, { userText: null, reply });
   /** 任务台账操作（用例脚本化"桌面事实"）：notify=true 时推送 controller 增量（实时列表）。 */
@@ -605,6 +626,27 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           const envelope = args?.[0]?.envelope;
           state.commands.push(envelope);
           const ackInputId = 'input-' + randomUUID();
+          if (envelope?.type === 'resolveInteraction') {
+            // 官方 payload：{interactionId, answer:{optionId?, freeText?, action?, content?}}
+            // （ui/src/v4/V4InteractionDialogs.tsx:216-220）
+            const interactionId = envelope.payload?.interactionId;
+            const answer = envelope.payload?.answer ?? {};
+            const ok = state.removeInteraction?.(envelope.sessionId, interactionId);
+            (state.resolvedInteractions ??= []).push({
+              interactionId, sessionId: envelope.sessionId,
+              optionId: answer.optionId ?? null,
+              freeText: answer.freeText ?? null,
+              content: answer.content ?? null,
+              fullPayload: envelope.payload ?? null,
+              clientId: envelope.clientId,
+            });
+            return {
+              commandId: envelope.commandId, status: ok ? 'accepted' : 'failed',
+              ...(ok ? {} : { reasonCode: 'interaction-not-found' }),
+              revisionAtDecision: 1,
+              result: { type: 'resolveInteraction', resolvedBy: { clientId: envelope.clientId, ...(envelope.payload?.optionId ? { optionId: envelope.payload.optionId } : {}) } },
+            };
+          }
           if (envelope?.type === 'createSession') {
             // 实测官方流程（a4b44451 UI）：createSession{workspaceId, sessionId} → 紧接着对新会话 sendText。
             // 这里只登记占位任务；标题由首条输入生成（真实桌面为 titleSource=generated）。
