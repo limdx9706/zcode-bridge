@@ -26,8 +26,19 @@ try {
   await page.getByRole('listitem').getByRole('button', { name: /jylbnq89/ }).first().tap();
   await page.mouse.move(0, 0);
   await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 60_000 });
-  // 打开会话
-  const row = page.getByText('继续执行 sess_c93f6c07 会话', { exact: false }).first();
+  // 打开会话——只允许专用 QA 会话（约束：真实模型回合只用精确 ake 模型+专用 QA 会话）。
+  // 2026-12-05 曾误按标题「继续执行 sess_c93f6c07 会话」打开监督会话并发送附件（触发一次非 ake
+  // 真实回合），已根治：目标默认 QA_ 前缀、可经 argv 覆盖，硬性拒绝监督/执行会话标题。
+  const TARGET_QUERY = process.argv[2] ?? 'QA_J01_live';
+  if (/继续执行|监督/.test(TARGET_QUERY)) throw new Error('禁止把监督/执行会话作为测试目标');
+  const row = page.getByText(TARGET_QUERY, { exact: false }).first();
+  for (let round = 0; round < 10 && !(await row.count()); round += 1) {
+    const more = page.getByRole('button', { name: /显示更多/ }).first();
+    if (!(await more.count())) break;
+    await more.tap();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+  }
   await row.waitFor({ timeout: 20_000 });
   await row.tap();
   await page.waitForTimeout(6000);

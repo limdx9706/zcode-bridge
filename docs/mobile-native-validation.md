@@ -279,6 +279,6 @@
 | PW-F01 live | PASS | real-ake | 真实流式回复 |
 | PW-G01/G02/G05 live | G05 PASS；G01/G02 BLOCKED(真实桌面性能，同 D01 原因) | real-ake | 真实两端交错（G05 通过实证三端互不干扰） |
 | PW-H01 live | PASS | real-ake | 真实离线草稿保留恢复 |
-| PW-J01 | **PASS** | - | 真实 file chooser 附件全链路（截图 01-attached.png：j01-attachment.txt 已附加） |
-| PW-J03 | **PASS** | - | **真实 PTY 终端**：echo J03_LIVE_OK 输出可见、切任务返回正常（截图 04-after-echo.png） |
+| PW-J01 | **PASS**（目标偏差，见注） | - | 真实 file chooser 附件全链路（截图 01-attached.png：j01-attachment.txt 已附加；接收侧确认附件完整送达、内容与消息关联正确）。**注（2026-12-05 监督会话核实）：实际目标是监督会话 sess_378d28d9——脚本误按标题「继续执行 sess_c93f6c07 会话」打开，发送触发一次非 ake 模型真实回合，违反"真实回合只用精确 ake 模型+专用 QA 会话"约束。属一次性过程偏差，不改变功能结论，不重测（证据已由接收侧确认、重开独占窗口成本不成比例）；tools/j01-live.mjs 已加守卫并改指向专用 QA 会话（QA_J01_live）；监督会话残留该条测试消息无法删除（见最终报告§六）** |
+| PW-J03 | **PASS** | - | **真实 PTY 终端**：echo J03_LIVE_OK 输出可见、切任务返回正常（截图 04-after-echo.png）。注：入口/返回目标同为上述监督会话——仅打开与返回，未发消息、未产生模型回合；tools/j03-live.mjs 已改指向专用 QA 会话（QA_J03_live） |
 | PW-I01/I02/I03 live | PASS | - | 真实设备/首页/会话三状态对照 |

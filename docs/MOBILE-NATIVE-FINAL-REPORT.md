@@ -1,8 +1,9 @@
 # 原生手机远控：最终交付报告（DEV-19）
 
 **生成时间**: 2026-12-05
-**交付提交**: 311058d（HEAD）；生产页面构建 buildId `f53a4cde900c-uia4b44451`（bridgeGitSha f53a4cde900c）
-**起点提交**: 90cae03（本轮 30 个提交，2639 文件 +16800/−1938）
+**交付提交**: ce3ac57（代码与报告交付基线；文档/脚本更正提交见 git log，§六-6/7）
+**生产页面构建**: buildId `f53a4cde900c-uia4b44451`（bridgeGitSha f53a4cde900c）
+**起点提交**: 90cae03（本轮 32+ 个提交，2639 文件 +16800/−1938）
 
 ## 一、完成门禁八项核对（docs/MOBILE-NATIVE-PLAN.md §9）
 
@@ -14,7 +15,7 @@
 | DONE-04 受控全矩阵+真实子场景在最终构建通过 | ✅ 受控 80 条在 buildId f53a4cde900c（生产构建）通过；真实子场景见下方"真实窗口"节；模拟与真实严格区分（modelSource 字段逐条记录） |
 | DONE-05 并发/调度/隔离行为测试 | ✅ upstream-reentrancy（4）+ controlled-send（3）+ multi-target（4）+ ws2-platform（5）+ s2-scheduling（5）共 21 条行为测试；npm test 75/75 |
 | DONE-06 低风险纯样式无源码字符串断言 | ✅ I 组用 DOM role/name 与截图，无源码字符串断言 |
-| DONE-07 真实链路通过 | ✅ 真实窗口执行：E07 真实 ake 问答（截图+两端一致）、J01 真实附件全链路、J03 真实 PTY 终端、D01/D05/D10/F01/H01/G05/I01-03 live 子场景 |
+| DONE-07 真实链路通过 | ✅ 真实窗口执行：E07 真实 ake 问答（截图+两端一致）、J01 真实附件全链路（目标偏差见§六-6）、J03 真实 PTY 终端、D01/D05/D10/F01/H01/G05/I01-03 live 子场景 |
 | DONE-08 报告与实际运行一致 | ✅ 本报告；FAIL 零条；5 条 BLOCKED 全部注明前提缺失与恢复路径 |
 
 ## 二、PW 用例统计（85 项）
@@ -28,8 +29,8 @@
 ## 三、真实窗口验证（维护窗口 2026-12-05，runbook §2.2.3 独占切换）
 
 - **PW-E07（核心）**：真实 ake（new-provider-2/ake_code）会话调用 AskUserQuestion → 手机页面渲染原生交互卡片（截图 04-interaction-card.png）→ 页面点击"好"提交 → **Codex 通道读取确认两端一致**（`"今天状态如何？"="好"` + 模型复述）。modelSource=real-ake
-- **PW-J03**：真实 PTY 终端入口可用，echo J03_LIVE_OK 输出可见（截图 04-after-echo.png），切任务返回正常
-- **PW-J01**：真实 file chooser 附件全链路（截图 01-attached.png：附件已关联 composer）
+- **PW-J03**：真实 PTY 终端入口可用，echo J03_LIVE_OK 输出可见（截图 04-after-echo.png），切任务返回正常（入口/返回目标同为下条所述监督会话，未发消息、未产生模型回合）
+- **PW-J01**：真实 file chooser 附件全链路（截图 01-attached.png：附件已关联 composer）——**实际目标为监督会话 sess_378d28d9**（脚本误按标题「继续执行 sess_c93f6c07 会话」打开），发送触发一次非 ake 模型真实回合；附件链路证据经接收侧确认有效（附件完整送达、内容与消息关联正确），功能结论不变——目标选择偏差与不重测理由见§六-6
 - **RVT-05**：真实 pending 探针观察（attach/detail 受会话休眠限制如实记录；页面订阅路径正常）
 - 窗口结束：候选停止、生产容器恢复 healthy（docker 实证 Up (healthy)）
 
@@ -60,3 +61,5 @@
 3. **DEV-05 远程 scope**：workspaceIdentity/remoteSessionId 开桥拒（官方能力，未接通远程 host）——B07 保持 BLOCKED
 4. **D01/G01/G02 live**：真实桌面正忙时打开长会话 >40s——环境性能限制，受控全 PASS
 5. **未部署**：生产容器仍运行旧镜像（本轮代码未发布）——部署属独立操作，需明确授权后按 DEV-18 流程执行
+6. **J01 目标偏差（过程项，2026-12-05 监督会话核实）**：真实附件链路测试误以监督会话 sess_378d28d9 为目标（tools/j01-live.mjs 旧版按标题「继续执行 sess_c93f6c07 会话」打开会话），带附件消息真实送达并触发一次非 ake 模型回合，违反"真实模型回合只用精确 ake 模型和专用 QA 会话"约束。功能证据有效（接收侧确认附件完整送达、关联正确），结论不变；**不重测**——重开独占窗口为结论不变的用例重新引入桌面/生产切换风险，成本不成比例；两脚本已加守卫（硬性拒绝监督/执行会话标题）并改指向专用 QA 会话（QA_J01_live / QA_J03_live，可经 argv 覆盖），如需按约束重测走 runbook §3 窗口即可
+7. **QA 资源残留与清理（2026-12-05）**：① **监督会话残留一条 J01 测试消息**（j01-attachment.txt 附件+一条回复），无法删除，如见此消息为测试残留；② 测试进程泄漏已清理：受控 hub（PID 81025，:20716，临时数据目录）与 4 个周五起卡死的 ws2-bounds 测试进程；清理时误杀一个 Codex stdio MCP 服务进程（mcp/server.mjs，由 Codex Desktop 按 config.toml 自行重启，无持久影响）

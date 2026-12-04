@@ -26,9 +26,13 @@ try {
   await page.mouse.move(0, 0);
   await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 60_000 });
   report.steps.push('home');
-  // 打开真实会话（点击明确的任务行文本进入）
+  // 打开真实会话——只允许专用 QA 会话（约束：真实模型回合只用精确 ake 模型+专用 QA 会话）。
+  // 2026-12-05 曾误以监督会话「继续执行 sess_c93f6c07 会话」为入口/返回目标（仅打开与返回，
+  // 未发消息、未产生模型回合），已根治：目标默认 QA_ 前缀、可经 argv 覆盖，硬性拒绝监督/执行标题。
+  const TARGET_QUERY = process.argv[2] ?? 'QA_J03_live';
+  if (/继续执行|监督/.test(TARGET_QUERY)) throw new Error('禁止把监督/执行会话作为测试目标');
   await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().waitFor({ timeout: 30_000 });
-  const targetRow = page.getByText('继续执行 sess_c93f6c07 会话', { exact: false }).first();
+  const targetRow = page.getByText(TARGET_QUERY, { exact: false }).first();
   await targetRow.waitFor({ timeout: 20_000 });
   await targetRow.tap();
   await page.waitForTimeout(8000);
@@ -67,7 +71,7 @@ try {
     await page.getByRole('button', { name: /返回任务首页/ }).first().tap();
     await page.mouse.move(0, 0);
     await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 30_000 });
-    const back = page.getByText('继续执行 sess_c93f6c07 会话', { exact: false }).first();
+    const back = page.getByText(TARGET_QUERY, { exact: false }).first();
     await back.waitFor({ timeout: 20_000 });
     await back.tap();
     await page.waitForTimeout(8000);
