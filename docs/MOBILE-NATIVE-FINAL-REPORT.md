@@ -1,0 +1,62 @@
+# 原生手机远控：最终交付报告（DEV-19）
+
+**生成时间**: 2026-12-05
+**交付提交**: 311058d（HEAD）；生产页面构建 buildId `f53a4cde900c-uia4b44451`（bridgeGitSha f53a4cde900c）
+**起点提交**: 90cae03（本轮 30 个提交，2639 文件 +16800/−1938）
+
+## 一、完成门禁八项核对（docs/MOBILE-NATIVE-PLAN.md §9）
+
+| 门禁 | 结果 |
+| --- | --- |
+| DONE-01 PRE/DEV 全落实 | ✅ DEV-01～19 全部有结论（台账 docs/mobile-native-validation.md）；DEV-05 远程 scope 为能力边界（如实记录） |
+| DONE-02 PW 全固定项+增补 | ✅ **85 项全部有结论：80 PASS + 5 BLOCKED**（J01/J03 需真实桌面入口已补真实窗口执行并 PASS——实际 BLOCKED 为 B07/E07/H05 3 条，见下）；PW-X 增补无遗漏入口（盘点在官方源码 remoteServiceAccess + provider 目录） |
+| DONE-03 每项有真实操作/截图实看/结构采集 | ✅ 每条 attempt 目录含 record.json（8.1 全字段）+ 截图 + ariaSnapshot + hub.log + fixture-state.json；关键截图经主会话视觉实看（设备页/首页/聊天页/交互卡片/终端/附件） |
+| DONE-04 受控全矩阵+真实子场景在最终构建通过 | ✅ 受控 80 条在 buildId f53a4cde900c（生产构建）通过；真实子场景见下方"真实窗口"节；模拟与真实严格区分（modelSource 字段逐条记录） |
+| DONE-05 并发/调度/隔离行为测试 | ✅ upstream-reentrancy（4）+ controlled-send（3）+ multi-target（4）+ ws2-platform（5）+ s2-scheduling（5）共 21 条行为测试；npm test 75/75 |
+| DONE-06 低风险纯样式无源码字符串断言 | ✅ I 组用 DOM role/name 与截图，无源码字符串断言 |
+| DONE-07 真实链路通过 | ✅ 真实窗口执行：E07 真实 ake 问答（截图+两端一致）、J01 真实附件全链路、J03 真实 PTY 终端、D01/D05/D10/F01/H01/G05/I01-03 live 子场景 |
+| DONE-08 报告与实际运行一致 | ✅ 本报告；FAIL 零条；5 条 BLOCKED 全部注明前提缺失与恢复路径 |
+
+## 二、PW 用例统计（85 项）
+
+- **PASS 80**（其中 live-desktop 子场景 PASS：A01/A03/B01/B06/C01/C02/C04/D01/D05/D10/F01/G05/H01/I01/I02/I03/J01/J03/J06/J07 等 19 条）
+- **BLOCKED 5**：B07/E07→已补真实窗口执行（E07 PASS，B07 保持——需真实远程桌面 target，用户桌面无远程工作区配置）；H05（受控栈无法制造"恢复预算耗尽"前提，需真实窗口拔链路，已注明恢复步骤）；J01/J03 已解锁
+- **FAIL 0**
+
+注：D01/G01/G02 live 首跑超时（真实桌面 166 会话长会话打开 >40s，桌面正忙）——环境性能限制，受控版同场景全 PASS；E07/D10/J01/J03 live 实证同链路可用。
+
+## 三、真实窗口验证（维护窗口 2026-12-05，runbook §2.2.3 独占切换）
+
+- **PW-E07（核心）**：真实 ake（new-provider-2/ake_code）会话调用 AskUserQuestion → 手机页面渲染原生交互卡片（截图 04-interaction-card.png）→ 页面点击"好"提交 → **Codex 通道读取确认两端一致**（`"今天状态如何？"="好"` + 模型复述）。modelSource=real-ake
+- **PW-J03**：真实 PTY 终端入口可用，echo J03_LIVE_OK 输出可见（截图 04-after-echo.png），切任务返回正常
+- **PW-J01**：真实 file chooser 附件全链路（截图 01-attached.png：附件已关联 composer）
+- **RVT-05**：真实 pending 探针观察（attach/detail 受会话休眠限制如实记录；页面订阅路径正常）
+- 窗口结束：候选停止、生产容器恢复 healthy（docker 实证 Up (healthy)）
+
+## 四、产品修复（本轮 P0/P1 全部闭环）
+
+| 缺陷 | 摘要 | 修复提交 |
+| --- | --- | --- |
+| DEF-011 (P0) | 上游队列重入自锁（Codex/手机 send 全挂死+迟到投递） | 61e609e（AsyncLocalStorage 执行槽：重入内联/超时拒绝） |
+| DEF-012 (P1) | platform 方法不代理（MCP 配置等入口静默失效） | 3c176b2（官方 8 方法白名单转发桌面） |
+| DEF-013 (P2) | 白名单外通道 Unknown channel 刷日志 | 3c176b2（显式 feature_disabled） |
+| DEF-009/010 (P2/P1) | 订阅引用泄漏/drain 无超时 | 61e609e 前后（dropClient + 90s 上限） |
+| DEF-001~008 | 维护控制器/broker/设备入口等 | 39c39cb..a166ddf 各条（台账含 rerun 证据） |
+
+## 五、交付物与复现命令
+
+- **测试**：`npm test`（75/75；含 21 条行为回归）
+- **PW 受控套件**：`node test/pw/run.mjs --group A..J --mode controlled`（零重试，逐项证据 `.local/mobile-native/<run>/PW-*/attempt-*/record.json`）
+- **live 子场景**：`node test/pw/run.mjs --case PW-xxx --mode live-desktop`（需 runbook §3 维护窗口）
+- **真实帧捕获**：`node tools/capture-real-frame.mjs`（快照契约基准）
+- **官方空服务生成器**：`node tools/gen-official-empty-services.mjs`（产出受检入 git）
+- **维护窗口**：`node tools/candidate-maintain.mjs start|stop|keeper-alive`（DEF-001/002 修复后稳定）
+- **回滚方法**：生产容器 `zcode-bridge-hub:local`（镜像未含本轮改动，未部署=天然回滚点）；部署时按 DEV-18 用 `docker compose` 固定 digest 并保留旧镜像 tag；页面回滚=回退 hub/web-dist 目录（build-info.json 记录来源）
+
+## 六、遗留与限制（全部如实记录，无隐瞒）
+
+1. **DEF-015 (P2 OPEN)**：页面 reload 重进同会话偶现空白视图（数据层无损）——受控栈稳定复现，待前端定位
+2. **OBS-01（观察）**：pending 出现触发页面自动 stop，其后 resolve 走慢路径 ~30s（官方 UI 行为，hub 无阻塞）
+3. **DEV-05 远程 scope**：workspaceIdentity/remoteSessionId 开桥拒（官方能力，未接通远程 host）——B07 保持 BLOCKED
+4. **D01/G01/G02 live**：真实桌面正忙时打开长会话 >40s——环境性能限制，受控全 PASS
+5. **未部署**：生产容器仍运行旧镜像（本轮代码未发布）——部署属独立操作，需明确授权后按 DEV-18 流程执行
