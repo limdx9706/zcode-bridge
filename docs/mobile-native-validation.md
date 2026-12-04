@@ -134,12 +134,12 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-E01 | TODO | 受控 | | |
-| PW-E02 | TODO | 受控 | | |
-| PW-E03 | TODO | 受控 | | |
-| PW-E04 | TODO | 受控 | | |
-| PW-E05 | TODO | 受控 | | |
-| PW-E06 | TODO | 受控 | | |
+| PW-E01 | PASS(受控) | 受控 | 单选按钮卡片点选即提交；resolveInteraction answer.optionId=continue；卡片退出；答案非聊天消息 | …/PW-E01/attempt-* |
+| PW-E02 | PASS(受控) | 受控 | freeText 多问表单：必填/顺序/内容保真（杭州到达桌面）；官方允许空值跳题形态记录 | …/PW-E02/attempt-* |
+| PW-E03 | PASS(受控) | 受控 | permission listbox：allow 与 deny 各独立 interaction，optionId 正确，卡片退出 | …/PW-E03/attempt-* |
+| PW-E04 | PASS(受控) | 受控 | allowAlways（持久允许）与 allow（临时）payload 对照正确 | …/PW-E04/attempt-* |
+| PW-E05 | PASS(受控) | 受控 | 桌面侧解决后卡片移除；旧答案提交不产生重复 resolve；新交互正常显示 | …/PW-E05/attempt-* |
+| PW-E06 | PASS(受控) | 受控 | pending 刷新/重开页/断网恢复三态从 snapshot 还原；回答到达；无自动批准（totalResolves=1） | …/PW-E06/attempt-* |
 | PW-E07 | TODO | 真实 | | |
 
 ### 5.6 实时消息与内容
