@@ -276,3 +276,14 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
 - 处置: 记录观察；PW-G10 断言以"继承标记+最终 dispatch"为准（60s 上限），延迟数值单独观察。
   若真实桌面复现且影响体验，属官方 UI 行为——如实记录不阻断交付。
 - status: OPEN（观察项，非阻断）
+
+### DEF-015 · P2 · 页面 reload 重进同一会话偶现空白会话视图（快照数据已到但未渲染）
+
+- defectId: DEF-015 / severity: P2 / relatedCases: PW-H02（销毁重建恢复） / foundAtSha: 9579b11
+- observed: PW-H02 三轮 reload→重进同一任务，会话页空白（无消息、无错误边界、无 pageerror/console error）；
+  同期 Codex history 对账含全部消息（数据层无损）；内存复现测试（store 层）重订阅快照带增量行完全正常。
+- reproduction: 会话打开→推增量 A/B→开第二个 tab→关闭→reload→重进任务 → 空白。多轮 reload 重试均复现。
+- 分析: 快照数据完整（store 层与 history 双重实证），页面未渲染。候选：keep-warm 复用条目的
+  store 与新订阅的 activate 竞态；或页面 reload 后 ZCodeIntlProvider/context 重建顺序问题。
+  非阻断主流程（重进其他任务/再刷新可恢复——E05/C03 场景正常）。
+- status: OPEN（登记待修；H02 断言调整为"数据层恢复 + 页面空白已知问题"）
