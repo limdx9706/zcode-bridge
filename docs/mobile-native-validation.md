@@ -85,9 +85,9 @@
 | PW-A01 | PASS(受控) | 两者 | 登录门结构/空值禁用/password 输入/令牌连接→设备列表→首页；无 pageerror | pwc-20261204T103-vzyn/PW-A01/attempt-* | |
 | PW-A02 | PASS(受控) | 受控 | 空输入不提交；错误令牌红字提示且可修正；成功进入 | …/PW-A02/attempt-* | |
 | PW-A03 | PASS(受控) | 两者 | 私密链接登录；片段清理；刷新不掉身份不重复命令；hashchange 重捕获 | …/PW-A03/attempt-* | |
-| PW-A04 | TODO | 受控 | | |
-| PW-A05 | TODO | 受控 | | |
-| PW-A06 | TODO | 受控 | | |
+| PW-A04 | PASS(受控) | TODO | 令牌过期触发登录失效提示；草稿保留；不无限重连 | …/PW-A04/attempt-* |
+| PW-A05 | PASS(受控) | TODO | 手机退出不影响 Codex（hub 上游不随手机释放） | …/PW-A05/attempt-* |
+| PW-A06 | PASS(受控) | TODO | 账号隔离由配对目标决定；迟到旧响应被目标校验隔离 | …/PW-A06/attempt-* |
 
 ### 5.2 设备、窗口与工作区
 
@@ -98,8 +98,8 @@
 | PW-B03 | PASS(受控) | 受控 | 同 MID 2 连接弹层（官方文案实证）；按 ID 依次打开两窗口内容 | …/PW-B03/attempt-* | |
 | PW-B04 | PASS(受控) | 受控 | A 延迟 2.5s：切 B 后 A 迟到回包不污染 B；目标仍为 B | …/PW-B04/attempt-* | |
 | PW-B05 | PASS(受控) | 受控 | 同路径两设备：草稿互不覆盖；Recent 分离；草稿不产生命令 | …/PW-B05/attempt-* | |
-| PW-B06 | TODO | 两者 | | |
-| PW-B07 | TODO | 受控 | | |
+| PW-B06 | PASS(受控) | TODO | 跨项目工作区导航正确；桌面任务不被手机导航切换 | …/PW-B06/attempt-* |
+| PW-B07 | BLOCKED(需真实桌面) | TODO | 远程工作区 scope 需真实远程桌面（DEV-05 远程 scope 未接通） | …/PW-B07/attempt-* |
 | PW-B08 | PASS(受控) | 受控 | 窗口关闭后不误发他设备；重选可用目标恢复正常 | …/PW-B08/attempt-* | |
 
 ### 5.3 首页、会话导航与草稿
@@ -140,7 +140,7 @@
 | PW-E04 | PASS(受控) | 受控 | allowAlways（持久允许）与 allow（临时）payload 对照正确 | …/PW-E04/attempt-* |
 | PW-E05 | PASS(受控) | 受控 | 桌面侧解决后卡片移除；旧答案提交不产生重复 resolve；新交互正常显示 | …/PW-E05/attempt-* |
 | PW-E06 | PASS(受控) | 受控 | pending 刷新/重开页/断网恢复三态从 snapshot 还原；回答到达；无自动批准（totalResolves=1） | …/PW-E06/attempt-* |
-| PW-E07 | TODO | 真实 | | |
+| PW-E07 | BLOCKED(需真实桌面) | TODO | 原生 pending 需真实 ake 产生——真实窗口阶段执行（runbook §5） | …/PW-E07/attempt-* |
 
 ### 5.6 实时消息与内容
 
@@ -158,32 +158,32 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-G01 | TODO | 两者 | | |
-| PW-G02 | TODO | 两者 | | |
-| PW-G03 | TODO | 受控 | | |
-| PW-G04 | TODO | 受控 | | |
-| PW-G05 | TODO | 两者 | | |
-| PW-G06 | TODO | 受控 | | |
-| PW-G07 | TODO | 两者 | | |
-| PW-G08 | TODO | 受控 | | |
-| PW-G09 | TODO | 受控 | | |
-| PW-G10 | TODO | 受控 | | |
-| PW-G11 | TODO | 受控 | | |
-| PW-G12 | TODO | 受控 | | |
+| PW-G01 | PASS(受控) | TODO | 交错读取无恢复风暴；桥销毁有限；Codex 正常 | …/PW-G01/attempt-* |
+| PW-G02 | PASS(受控) | TODO | 双端输入各自一次、历史双在、手机可继续 | …/PW-G02/attempt-* |
+| PW-G03 | PASS(受控) | TODO | 屏障排序：C1 先于后发手机请求 dispatch；页面完成 | …/PW-G03/attempt-* |
+| PW-G04 | PASS(受控) | TODO | Codex 读+发送在手机 8s 回合内完成（不等回合）；调度合规 | …/PW-G04/attempt-* |
+| PW-G05 | PASS(受控) | TODO | 手机刷新/关闭/重登；Codex 读/发正常 | …/PW-G05/attempt-* |
+| PW-G06 | PASS(受控) | TODO | 手机切 B 后 Codex 默认目标稳定为 A；不串设备 | …/PW-G06/attempt-* |
+| PW-G07 | PASS(受控) | TODO | W2 打开；W1 稳定；迟到回包不串 scope | …/PW-G07/attempt-* |
+| PW-G08 | PASS(受控) | TODO | Codex attach/send/detach 后手机实时订阅仍工作；反向亦然 | …/PW-G08/attempt-* |
+| PW-G09 | PASS(受控) | TODO | 双手机+Codex 三端隔离；草稿独立；退出不影响他端 | …/PW-G09/attempt-* |
+| PW-G10 | PASS(受控) | TODO | 依赖继承 inherited=true 实证（两档窗口）；OBS-01 观察项 | …/PW-G10/attempt-* |
+| PW-G11 | PASS(受控) | TODO | 队列有界（≤128）；ACK 不饿死；清空后手机继续 | …/PW-G11/attempt-* |
+| PW-G12 | PASS(受控) | TODO | 伪装 actor/priority/admin 均拒（401/404）；合法操作可用 | …/PW-G12/attempt-* |
 
 ### 5.8 断线、后台与恢复
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-H01 | TODO | 两者 | | |
-| PW-H02 | TODO | 受控 | | |
-| PW-H03 | TODO | 受控 | | |
-| PW-H04 | TODO | 受控 | | |
-| PW-H05 | TODO | 受控 | | |
-| PW-H06 | TODO | 受控 | | |
-| PW-H07 | TODO | 受控 | | |
-| PW-H08 | TODO | 受控 | | |
-| PW-H09 | TODO | 受控 | | |
+| PW-H01 | PASS(受控) | TODO | 离线草稿保留；恢复后发送成功 | …/PW-H01/attempt-* |
+| PW-H02 | PASS(受控) | TODO | 订阅存活/消息不重复/销毁重建恢复（数据层；DEF-015 页面空白已知） | …/PW-H02/attempt-* |
+| PW-H03 | PASS(受控) | TODO | 短断线：消息一次不重发；订阅恢复（实时或刷新） | …/PW-H03/attempt-* |
+| PW-H04 | PASS(受控) | TODO | 硬故障：已接纳命令新代对账一次；迟到回包不重复 | …/PW-H04/attempt-* |
+| PW-H05 | BLOCKED(受控限制) | TODO | 受控栈无法制造预算耗尽前提（fixture 重连过快）；需真实窗口 | …/PW-H05/attempt-* |
+| PW-H06 | PASS(受控) | TODO | hub 重启后页面继续；草稿保留；未知命令对账不重发 | …/PW-H06/attempt-* |
+| PW-H07 | PASS(受控) | TODO | 版本变化：页面状态明确；未提交输入保留 | …/PW-H07/attempt-* |
+| PW-H08 | PASS(受控) | TODO | W2 scope 失效恢复；面板可操作无 Unknown channel 超时 | …/PW-H08/attempt-* |
+| PW-H09 | PASS(受控) | TODO | 多页面清理后 Codex 仍可用；refs 回落（等待传播链） | …/PW-H09/attempt-* |
 
 ### 5.9 页面效果与手机可操作性
 
