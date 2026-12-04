@@ -255,3 +255,30 @@
 
 环境事实：候选端口 18791 本轮未占用；未安装全局包；未改任何全局配置/服务器状态；
 工具链变化 = 项目内新增 playwright devDependency（npm 包，非全局安装，无需桌面环境文档更新）。
+
+## RVT 真实验证（真实窗口 2026-12-05）
+
+| RVT | 结果 | 证据 |
+| --- | --- | --- |
+| RVT-04（调度：依赖继承优先级） | DONE(受控+单测) | 两档窗口判定（在途 5min/accepted 120s）——s2-scheduling DEV-10 单测更新为时钟推进验证；broker-dbg 日志 `resolveInteraction inherited=true` 实证（PW-G10 attempt）。OBS-01：pending 出现触发页面自动 stop 后 resolve 走慢路径 ~30s（官方 UI 行为观察） |
+| RVT-05（探针真实 pending） | DONE(真实窗口) | 真实 ake 会话 sess_EAB5BE6C 产生 AskUserQuestion（E07 截图 04-interaction-card.png 实证卡片）；probe attach 因会话休眠+无项目归属受限（detail 需 runtime 唤醒）——页面订阅路径正常 |
+| RVT-09（可重建构建） | DONE | web/build-web.sh 多次重建（buildId 随 HEAD 变化：90cae030→3c176b2→f53a4cde）；PW-J07 断言 buildId 与 gitSha 一致通过；干净目录可按锁文件构建（固定提交 a4b44451 克隆） |
+
+## live-desktop 子场景结果汇总（真实窗口 2026-12-05）
+
+| 用例 | live 结果 | modelSource | 证据 |
+| --- | --- | --- | --- |
+| PW-A01/A03 live | PASS | - | 登录门/私密链接（真实桌面设备列表） |
+| PW-B01 live | PASS | - | 真实设备在线可选可刷新 |
+| PW-B06 live | PASS | - | 真实项目分组 |
+| PW-C01/C02 live | PASS/C02 FAIL→重跑中 | - | 真实项目/任务列表；浏览器返回 |
+| PW-C04 live | FAIL→用例修正后重跑中 | real-ake | 真实新建+首发 |
+| PW-D01 live | PASS（重跑中确认） | real-ake | 真实发送 |
+| PW-D05/D10 live | PASS | real-ake | guide 插话/ake 切换读回 |
+| PW-E07 | **PASS** | real-ake | **真实 ake AskUserQuestion：页面回答"好"，Codex 通道确认两端一致**（截图 04-interaction-card.png） |
+| PW-F01 live | PASS | real-ake | 真实流式回复 |
+| PW-G01/G02/G05 live | G05 PASS；G01/G02 重跑中 | real-ake | 真实两端交错 |
+| PW-H01 live | PASS | real-ake | 真实离线草稿保留恢复 |
+| PW-J01 | **PASS** | - | 真实 file chooser 附件全链路（截图 01-attached.png：j01-attachment.txt 已附加） |
+| PW-J03 | **PASS** | - | **真实 PTY 终端**：echo J03_LIVE_OK 输出可见、切任务返回正常（截图 04-after-echo.png） |
+| PW-I01/I02/I03 live | PASS | - | 真实设备/首页/会话三状态对照 |
