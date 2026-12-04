@@ -218,6 +218,12 @@ export class Upstream {
     });
   }
 
+  /** 该窗口可开桥的本地工作区（bootstrap/workspace-list 上报；DEV-05 多工作区）。 */
+  get workspaces() {
+    return (this.relay?.bootstrap?.workspaces ?? [])
+      .filter(row => row?.kind === 'local' && typeof row.workspacePath === 'string' && row.workspacePath && !row.workspaceIdentity);
+  }
+
   /** 应用层请求透传（DEV-11 平台方法代理）：走上游同一 app 通道与请求台账；连接无效即拒绝。 */
   appRequest(payload, responseType) {
     if (this.closed || !this.relay?.connected || typeof this.relay.appRequest !== 'function') {

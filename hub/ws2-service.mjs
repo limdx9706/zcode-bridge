@@ -63,16 +63,16 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
   /** 页面连接绑定的目标上下文：ticket 带 ref 则取该目标，否则默认目标。 */
   const upstreamFor = session => getUpstream(session?.ticket?.ref ?? null);
 
-  const workspaceTarget = (session = null) => {
-    const up = upstreamFor(session);
-    if (!up?.lease?.valid || !up.workspacePath) return [];
-    return [{
-      workspacePath: up.workspacePath,
-      label: path.basename(up.workspacePath),
-      kind: 'local',
-      connectionState: 'connected',
-    }];
-  };
+  // 可开桥的工作区 = 上游窗口上报的本地工作区（DEV-05）。官方桌面挂接本地工作区时用的是窗口共享 host
+  // （webRemoteControlSharedHostAttachments.ts attachLocalHost，不看 workspacePath），agent 方法带显式
+  // workspacePath 路由——所以同一座上游桥可服务窗口内全部本地工作区，不需要为切换工作区重建上游。
+  const availableWorkspaces = (session = null) => (upstreamFor(session)?.workspaces ?? []);
+  const workspaceTarget = (session = null) => availableWorkspaces(session).map(row => ({
+    workspacePath: row.workspacePath,
+    label: path.basename(row.workspacePath),
+    kind: 'local',
+    connectionState: 'connected',
+  }));
 
   const ws2 = attachWs2({
     server,
@@ -105,19 +105,18 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
       if (type === 'workspace-bridge-open') {
         const up = upstreamFor(session);
         const requested = payload.workspaceKey;
-        // DEV-05：请求作用域按官方三类身份解析；本地路径须与上游桥绑定工作区一致，
-        // 远程 scope 桌面桥能力未开放（官方同等条件，能力边界记录在台账 DEV-05）。
+        // DEV-05：请求作用域按官方三类身份解析。本地路径须在该窗口上报的本地工作区列表内
+        // （官方："目标工作区不在当前桌面窗口中，无法创建 Web 远程控制 bridge"）；
+        // 远程 scope（workspaceIdentity / remoteSessionId）需要桌面挂接远程会话 host，hub 尚未接通，按不可开桥拒绝。
         const scope = resolveWorkspaceScope({
           workspacePath: requested,
           workspaceIdentity: payload.workspaceIdentity,
           remoteSessionId: payload.remoteSessionId,
         });
-        if (!up?.lease?.valid || !up.workspacePath || !scope || scope.kind !== 'local' || scope.key !== `path:${up.workspacePath}`) {
-          const reason = !up?.lease?.valid
-            ? 'workspace-closed'
-            : (scope && scope.kind === 'remote' ? 'workspace-closed' : 'workspace-closed');
-          emit('bridge-open-rejected', { terminalSid: session.terminalSid.slice(0, 12), reason: scope?.kind ?? 'no-scope', upstreamValid: Boolean(up?.lease?.valid) });
-          session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason, error: 'workspace not bridgeable on this hub' });
+        const inWindow = scope?.kind === 'local' && availableWorkspaces(session).some(row => row.workspacePath === scope.workspacePath);
+        if (!up?.lease?.valid || !scope || !inWindow) {
+          emit('bridge-open-rejected', { terminalSid: session.terminalSid.slice(0, 12), reason: scope?.kind ?? 'no-scope', workspace: typeof requested === 'string' ? path.basename(requested) : null, upstreamValid: Boolean(up?.lease?.valid) });
+          session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: 'workspace-closed', error: 'workspace not bridgeable on this hub' });
           return;
         }
         // DEV-06：旧桥按官方语义被新开顶替（在途调用随旧 adapter 终结，页面走恢复）
@@ -130,19 +129,20 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           broker: up.broker, // 每个目标各自的 broker（订阅/命令台账不跨目标）
           ...(typeof up.schedule === 'function' ? { schedule: up.schedule } : {}),
           session,
-          target: { workspacePath: up.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
+          // 桥绑定到页面请求的工作区（窗口内任一本地工作区）；上游仍是该目标唯一的那条连接
+          target: { workspacePath: scope.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
         });
         // DEV-06：桥持有注册表租约（holder=terminalSid），dispose 时释放
         const registryLease = registry
           ? registry.acquireLease(up.ref ?? registry.defaultRef(), `bridge:${session.terminalSid.slice(0, 12)}`, { generation: payload.bridgeGeneration ?? 1 })
           : null;
         bridges.set(session.terminalSid, {
-          gateway, workspacePath: up.workspacePath, targetRef: up.ref ?? null,
+          gateway, workspacePath: scope.workspacePath, targetRef: up.ref ?? null,
           registryLease,
           scope,
           openedAt: Date.now(),
         });
-        emit('bridge-opened', { terminalSid: session.terminalSid.slice(0, 12), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(up.workspacePath) });
+        emit('bridge-opened', { terminalSid: session.terminalSid.slice(0, 12), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(scope.workspacePath) });
         // 时序关键（REV-03/FIX-10）：先交付 ready（页面据此创建 adapter/ChannelClient 与
         // pendingRelayProtocol），再 activate() 发 Initialize——不用固定 sleep。
         session.push({

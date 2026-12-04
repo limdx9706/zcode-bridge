@@ -176,8 +176,30 @@ function attachWindowController(state, { tasks, workspacePathOf }) {
           subs.delete(arg0?.subscriptionId);
           return undefined;
         case 'listTaskList': {
-          const rows = tasks.map(rowOf);
-          return { items: rows, total: rows.length, hasMore: false };
+          // WindowHostControllerTaskListItem = ZCodeTaskListItem & { sourceAvailability, liveStatus, activity? }
+          // （window-controller/windowController.ts:40）——条目是任务元数据形状（title 在顶层），不是 row 形状。
+          const query = arg0 ?? {};
+          let picked = tasks.filter(task => !task.deleted);
+          if (query.workspaceScopes !== 'host') {
+            const scopes = query.workspaceScopes ?? [];
+            picked = picked.filter(task => scopes.some(scope => (scope.workspaceIdentity?.trim() || scope.workspacePath) === (task.workspaceIdentity?.trim() || task.workspacePath)));
+          } else picked = picked.filter(task => !task.workspaceIdentity);
+          if (query.kind === 'pinned') picked = picked.filter(task => task.pinned && !task.archived);
+          else if (query.kind === 'archived') picked = picked.filter(task => task.archived);
+          else if (query.kind === 'timeline') picked = picked.filter(task => !task.pinned && !task.archived);
+          else if (query.kind === 'active') picked = picked.filter(task => !task.archived);
+          if (query.taskIds) picked = picked.filter(task => query.taskIds.includes(task.taskId));
+          if (query.search) picked = picked.filter(task => String(task.title ?? '').toLowerCase().includes(String(query.search).toLowerCase()));
+          picked = [...picked].sort((a, b) => (query.sortBy === 'created' ? (a.createdAt ?? a.updatedAt ?? 0) - (b.createdAt ?? b.updatedAt ?? 0) : (a.updatedAt ?? 0) - (b.updatedAt ?? 0)) * -1);
+          const limit = Number.isInteger(query.limit) && query.limit > 0 ? query.limit : picked.length;
+          const page = picked.slice(0, limit).map(task => ({
+            ...taskMetaOf(task),
+            sourceAvailability: 'online',
+            liveStatus: task.liveStatus ?? (task.unreadAt ? 'completed' : 'idle'),
+            ...(task.activity ? { activity: task.activity } : {}),
+            ...(query.search ? { searchSnippets: [String(task.title ?? '')] } : {}),
+          }));
+          return { items: page, total: picked.length, hasMore: page.length < picked.length };
         }
         case 'getTaskMeta': {
           const task = tasks.find(t => t.taskId === arg0?.address?.taskId && t.workspacePath === arg0?.address?.workspacePath);
@@ -510,13 +532,15 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         return neverEvent();
       },
     },
-    [ServiceChannels.Broadcast]: { call: async () => undefined, listen: neverEvent },
-    [ServiceChannels.FileWatcher]: { call: async () => ({ dispose: () => {} }), listen: neverEvent },
-    [ServiceChannels.Git]: { call: async () => undefined, listen: neverEvent },
-    [ServiceChannels.Skills]: { call: async () => ({ skills: [], capability: { userScopeAvailable: false, userScopeReason: 'desktop_only' }, diagnostics: [] }), listen: neverEvent },
-    [ServiceChannels.Commands]: { call: async () => ({ commands: [], userCommands: [], pluginCommands: [], capability: { userScopeAvailable: false, userScopeReason: 'desktop_only' } }), listen: neverEvent },
-    [ServiceChannels.ClientConfig]: { call: async () => ({ pluginStoreOrder: null, zsrcUrl: null, uiPluginRecommendations: [], draftModelMigration: null }), listen: neverEvent },
-    [ServiceChannels.ClientScenes]: { call: async () => ({ code: 0, msg: '', data: [] }), listen: neverEvent },
+    // Skills/Commands：已连接桌面的"无自定义项"结果（比官方 home-only 的 unsupported 更贴近真实桌面）
+    [ServiceChannels.Skills]: channelHandler(state, ServiceChannels.Skills, () => serviceWithFallback(official.skillsService, {
+      list: async () => ({ skills: [], capability: { userScopeAvailable: true, userScopeReason: 'ok' }, diagnostics: [] }),
+    })),
+    [ServiceChannels.Commands]: channelHandler(state, ServiceChannels.Commands, () => ({
+      list: async () => ({ commands: [], userCommands: [], pluginCommands: [], capability: { userScopeAvailable: true, userScopeReason: 'ok' } }),
+    })),
+    // Broadcast / FileWatcher / Git / ClientConfig / ClientScenes：沿用官方 home-only 空服务语义
+    // （曾在下面手写过"全部返回 undefined"的桩——后出现的同键会覆盖前面的正式实现，已移除）。
     // ProjectTree / VirtualProject / ProjectTask（project-storage/repository-contract.ts）：
     // 顶层 tasks = ZCodeTaskMeta & {projectId, hostId, pinned, archived}；项目按 workspacePath 归属。
     [ServiceChannels.Project]: channelHandler(state, ServiceChannels.Project, () => {

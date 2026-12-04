@@ -34,6 +34,8 @@ const defaultPlatformHandlers = {
 export function createFakeDesktopRelay({
   sid = 'fixture-sid-1', mid = 'fixture-mid-1', name = '夹具桌面',
   workspacePath = '/tmp/fixture-workspace',
+  /** 该窗口可开桥的本地工作区（bootstrap/workspace-list 上报；缺省=桥工作区 + 项目 B 的工作区） */
+  workspaces = null,
   online = true,
   /** 平台方法处理器（可覆盖/删除以模拟桌面不支持）；缺省给"无相关能力"的空结果 */
   platformHandlers = {},
@@ -44,6 +46,12 @@ export function createFakeDesktopRelay({
 } = {}) {
   const tickets = new Set();
   let deviceOnline = online;
+  // 官方 desktop 对本地工作区：attachWorkspaceHost 挂的是窗口共享 host（不看 workspacePath），
+  // 桥的工作区只影响客户端导航绑定——所以夹具的桥不限定工作区，窗口内任何已列出的本地工作区都可开桥。
+  const workspaceList = () => (workspaces ?? [
+    { workspacePath, label: '夹具工作区' },
+    { workspacePath: '/tmp/fixture-project-b', label: 'fixture-project-b' },
+  ]).map(row => ({ ...row, kind: 'local', connectionState: 'connected' }));
   let currentBridge = null;
   const state = {
     bridgesOpened: 0, bridgeDisposes: [],
@@ -86,9 +94,7 @@ export function createFakeDesktopRelay({
           result: {
             windowControlSessionId: 'fixture-window-1',
             ...bootstrapExtras,
-            workspaces: deviceOnline
-              ? [{ workspacePath, label: '夹具工作区', kind: 'local', connectionState: 'connected' }]
-              : [],
+            workspaces: deviceOnline ? workspaceList() : [],
           },
         });
         return;
@@ -96,7 +102,7 @@ export function createFakeDesktopRelay({
       if (type === 'workspace-list-request') {
         session.push({
           zcode_type: 'workspace-list-response', requestId: payload.requestId, success: true,
-          result: { workspaces: deviceOnline ? [{ workspacePath, label: '夹具工作区', kind: 'local', connectionState: 'connected' }] : [] },
+          result: { workspaces: deviceOnline ? workspaceList() : [] },
         });
         return;
       }

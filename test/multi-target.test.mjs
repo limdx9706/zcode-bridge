@@ -21,8 +21,8 @@ const tasksFor = (prefix, workspacePath) => [
 const channelsWithTasks = tasks => ({ state }) => createFixtureChannels({ state, overrides: { tasks } });
 const linkOf = (sid, mid) => `https://zcode.z.ai/remote/v4?sid=${sid}&mid=${mid}`;
 
-const deviceA = { sid: 'dev-a-sid', mid: 'dev-a-mid', name: '夹具桌面 A', workspacePath: '/tmp/proj-a', channelsFactory: channelsWithTasks(tasksFor('A', '/tmp/proj-a')) };
-const deviceB = { sid: 'dev-b-sid', mid: 'dev-b-mid', name: '夹具桌面 B', workspacePath: '/tmp/proj-b', channelsFactory: channelsWithTasks(tasksFor('B', '/tmp/proj-b')) };
+const deviceA = { sid: 'dev-a-sid', mid: 'dev-a-mid', name: '夹具桌面 A', workspacePath: '/tmp/proj-a', workspaces: [{ workspacePath: '/tmp/proj-a', label: 'proj-a' }], channelsFactory: channelsWithTasks(tasksFor('A', '/tmp/proj-a')) };
+const deviceB = { sid: 'dev-b-sid', mid: 'dev-b-mid', name: '夹具桌面 B', workspacePath: '/tmp/proj-b', workspaces: [{ workspacePath: '/tmp/proj-b', label: 'proj-b' }], channelsFactory: channelsWithTasks(tasksFor('B', '/tmp/proj-b')) };
 
 const headers = token => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
 const getJson = (baseUrl, token, pathname) => fetch(baseUrl + pathname, { headers: headers(token) }).then(async r => ({ status: r.status, body: await r.json() }));

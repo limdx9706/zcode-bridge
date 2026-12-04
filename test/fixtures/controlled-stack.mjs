@@ -42,6 +42,7 @@ export async function startControlledStack({
     const state = newState();
     const relay = createFakeDesktopRelay({
       sid: def.sid, mid: def.mid, name: def.name, workspacePath: def.workspacePath,
+      workspaces: def.workspaces ?? null,
       online: def.online ?? true,
       bootstrapExtras: def.bootstrapExtras ?? {},
       platformHandlers: def.platformHandlers ?? {},
@@ -130,6 +131,7 @@ export async function startControlledStack({
   const publicDevice = entry => ({
     sid: entry.def.sid, mid: entry.def.mid, name: entry.def.name, ref: entry.ref,
     workspacePath: entry.def.workspacePath, httpOrigin: entry.httpOrigin,
+    workspaces: entry.def.workspaces ?? null,
     relay: entry.relay, state: entry.state,
   });
 

@@ -532,6 +532,7 @@ ws2Service = attachWs2Service({
         generation: lease.generation,
         desktopAppVersion: up.state.desktopAppVersion,
         workspacePath: lease.workspacePath,
+        workspaces: up.workspaces, // 该窗口可开桥的本地工作区（DEV-05）
         getClient: () => (lease.valid ? lease.client : null),
         broker: ctx.broker,
         schedule: task => up.call(10, task), // PRIORITY.PHONE

@@ -66,9 +66,12 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
   if (typeof upstreamClientId !== 'string' || !upstreamClientId) throw new Error('broker 需要 upstreamClientId');
 
   const subs = new Map();        // family\0topic -> {family, topic, upstreamSubscriptionId, refs:Set<ownerId>, resyncChain}
-  const familyListenArgs = new Map(); // family -> onDynamic* 监听参数（工作区过滤；hub 单上游单工作区）
+  // 上游帧源按"族 + 工作区"注册（DEV-05 多工作区）：桌面的 onDynamic* 按监听参数里的 workspaceKey 路由，
+  // 一个工作区的监听取不到另一个工作区的帧；同一族的不同工作区各一条上游监听，引用计数各自归零才释放。
+  const frameSourceKey = (family, listenArg = {}) => `${family}\0${listenArg.workspaceIdentity?.trim() || listenArg.workspacePath || ''}`;
+  const familyListenArgs = new Map(); // frameSourceKey -> onDynamic* 监听参数
   const sinks = new Map();       // family -> Map<sinkId, {ownerId, sink}>
-  const frameSources = new Map(); // family -> {count, disposable}
+  const frameSources = new Map(); // frameSourceKey -> {count, disposable, listenArg}
   const earlyFrames = new Map(); // family -> [{topic, wire, bytes}]（订阅注册前的早帧，ack 回给页面后放行）
   const EARLY_FRAMES_BYTES_MAX = 8 * 1024 * 1024;
   let earlyFramesBytes = 0;
@@ -148,14 +151,15 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
 
   // ---- 上游帧源（每 family 一条 raw listener，refcount） ----
 
-  const ensureFrameSource = (family, listenArg) => {
-    let source = frameSources.get(family);
+  const ensureFrameSource = (family, listenArg = {}) => {
+    const key = frameSourceKey(family, listenArg);
+    let source = frameSources.get(key);
     if (source) { source.count += 1; return source; }
     const meta = FAMILIES[family];
     // 桌面 host 的 onDynamic* 是"方法带工作区过滤参数，返回 Event"（app.asar host：
     // onDynamicConversationFrame(y){return _a(y).event}，_a/Ie 按 workspaceKey 过滤）。
     // arg 必须带 {workspacePath,...}——传 {} 桌面永远不推帧（DEF-006 真身，之前误判为竞态）。
-    familyListenArgs.set(family, listenArg ?? {});
+    familyListenArgs.set(key, listenArg);
     const handler = wire => {
       try {
         if (process.env.ZCODE_HUB_DEBUG) {
@@ -180,21 +184,23 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
         }
       } catch (error) { log(`帧分发失败: ${error?.message}`); }
     };
-    // workspace 参数：hub 上游只桥一个本地工作区；空 target 由桌面按当前 attachment 解析。
-    const subscribe = agentChannel().listen(meta.frameEvent, familyListenArgs.get(family) ?? {});
+    // workspace 参数：取自该帧源对应的工作区事实（首订的订阅参数）。
+    const subscribe = agentChannel().listen(meta.frameEvent, familyListenArgs.get(key) ?? {});
     const disposable = typeof subscribe === 'function' ? subscribe(handler) : null;
-    source = { count: 0, disposable };
-    frameSources.set(family, source);
+    source = { count: 0, disposable, listenArg };
+    frameSources.set(key, source);
     return source;
   };
 
-  const releaseFrameSource = family => {
-    const source = frameSources.get(family);
+  const releaseFrameSource = (family, listenArg = {}) => {
+    const key = frameSourceKey(family, listenArg);
+    const source = frameSources.get(key);
     if (!source) return;
     source.count -= 1;
     if (source.count <= 0) {
       try { source.disposable?.dispose?.(); } catch { /* 已断开 */ }
-      frameSources.delete(family);
+      frameSources.delete(key);
+      familyListenArgs.delete(key);
     }
   };
 
@@ -204,7 +210,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     const key = keyOf(family, topic);
     let sub = subs.get(key);
     if (!sub) {
-      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), resyncChain: Promise.resolve(), resyncBase: null };
+      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), resyncChain: Promise.resolve(), resyncBase: null, frameSourceArg: null };
       subs.set(key, sub);
     }
     return sub;
@@ -246,11 +252,13 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     const sub = getOrCreateSub(family, topic);
     // 帧源必须先于上游订阅注册（DEF-006a：快照帧可能在 listen RPC 在途时到达），
     // 且监听参数必须带工作区过滤（DEF-006b：桌面按 workspaceKey 路由 onDynamic* 事件）。
-    // hub 单上游桥一个本地工作区（INV-01），过滤值取自本次订阅的工作区事实。
-    ensureFrameSource(family, {
+    // 过滤值取自本次订阅的工作区事实（同一族的多个工作区各一条上游监听）。
+    const frameSourceArg = {
       ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
       ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
-    });
+    };
+    ensureFrameSource(family, frameSourceArg);
+    if (sub.frameSourceArg === null) sub.frameSourceArg = frameSourceArg;
     if (sub.upstreamSubscriptionId != null) {
       // 已有共享订阅：引用 +1；新消费者需要初始状态 → 定向快照（广播）
       sub.refs.add(ownerId);
@@ -314,7 +322,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     target.refs.delete(ownerId);
     if (target.refs.size > 0) return;
     subs.delete(keyOf(family, target.topic));
-    releaseFrameSource(family);
+    releaseFrameSource(family, target.frameSourceArg);
     try {
       await agentChannel().call(FAMILIES[family].unsubscribe, [{
         topic: target.topic, subscriptionId: target.upstreamSubscriptionId,
@@ -498,6 +506,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
         try { source.disposable?.dispose?.(); } catch { /* 已断开 */ }
       }
       frameSources.clear();
+      familyListenArgs.clear();
       earlyFrames.clear();
       earlyFramesBytes = 0;
       ownerFlows.clear();

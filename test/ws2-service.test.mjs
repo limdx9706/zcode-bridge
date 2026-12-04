@@ -25,10 +25,15 @@ function startHub({ upstream, upstreams = null }) {
   });
 }
 
-const connectedUpstream = (workspacePath = '/tmp/proj-a', ref = 'acct::mid::sid') => {
+const connectedUpstream = (workspacePath = '/tmp/proj-a', ref = 'acct::mid::sid', workspaces = null) => {
   const lease = { valid: true, client: { getChannel: () => { throw new Error('no upstream channel in this test'); } } };
   const broker = createSubscriptionBroker({ getClient: () => lease.client, upstreamClientId: 'client-hub-ws2svc-test' });
-  return { ref, lease, broker, schedule: task => task(), desktopAppVersion: '4.1.2', workspacePath, getClient: () => lease.client };
+  // workspaces = 该窗口上报的本地工作区（DEV-05）：缺省 = 桥工作区 + 同窗口的另一个项目
+  return {
+    ref, lease, broker, schedule: task => task(), desktopAppVersion: '4.1.2', workspacePath,
+    workspaces: workspaces ?? [{ workspacePath, label: 'proj-a', kind: 'local' }, { workspacePath: '/tmp/proj-c', label: 'proj-c', kind: 'local' }],
+    getClient: () => lease.client,
+  };
 };
 
 const closeHub = hub => {
@@ -78,10 +83,13 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lea
   const ack = await ws.next(m => m.type === 'auth_ack');
   assert.equal(ack.pair_status, 'matched');
 
-  // bootstrap：单目标
+  // bootstrap：列出该窗口上报的全部本地工作区（DEV-05 多工作区）
   ws.sendJson({ type: 'data', payload: { zcode_type: 'bootstrap-request', requestId: 'b2' } });
   const boot = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'bootstrap-response');
-  assert.deepEqual(boot.payload.result.workspaces, [{ workspacePath: '/tmp/proj-a', label: 'proj-a', kind: 'local', connectionState: 'connected' }]);
+  assert.deepEqual(boot.payload.result.workspaces, [
+    { workspacePath: '/tmp/proj-a', label: 'proj-a', kind: 'local', connectionState: 'connected' },
+    { workspacePath: '/tmp/proj-c', label: 'proj-c', kind: 'local', connectionState: 'connected' },
+  ]);
 
   // 错误目标 → workspace-bridge-error（官方 FailureReason 枚举）
   ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r1', bridgeSessionId: 'bs-wrong', workspaceKey: '/tmp/other' } });
@@ -99,6 +107,16 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lea
   // activate 后的 Initialize（RPC 帧经 adapter 编码为 rpc-frame）应已随后下发
   const rpcFrame = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'rpc-frame', 2000);
   assert.ok(rpcFrame, 'activate 后应有 rpc-frame（Initialize）随 ready 之后到达');
+
+  // 同一窗口的另一个本地工作区可直接开桥（官方：本地工作区共用窗口 host，无需重建上游）
+  const bridgeC = crypto.randomUUID();
+  ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r3', bridgeSessionId: bridgeC, workspaceKey: '/tmp/proj-c' } });
+  const readyC = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r3');
+  assert.equal(readyC.payload.bridge.workspacePath, '/tmp/proj-c');
+  assert.equal(hub.service.bridges.get(hub.service.bridges.keys().next().value).workspacePath, '/tmp/proj-c', '桥绑定到请求的工作区');
+  // 远程 scope（workspaceIdentity）与同路径本地不是一回事：hub 未接通远程 host，按不可开桥拒绝
+  ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r4', bridgeSessionId: crypto.randomUUID(), workspaceKey: '/tmp/proj-a', workspaceIdentity: 'ssh:remote-1' } });
+  assert.equal((await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-error' && m.payload.requestId === 'r4')).payload.reason, 'workspace-closed');
 
   // 上游换代 → 桥全部清理 + broker 托管订阅作废（页面的 session 还开着，会收到 bridge-degraded）
   hub.setUpstream(null);
