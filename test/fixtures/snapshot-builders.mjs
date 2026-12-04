@@ -18,6 +18,8 @@ export function buildConversationSnapshot(sessionId, {
   thought = 'enabled',
   thoughtLevels = ['disabled', 'enabled'],
   logEpoch = 'fixture-epoch-1',
+  seq = 1,
+  revision = 1,
 } = {}) {
   const running = phase === 'running';
   const allowed = { allowed: true };
@@ -26,8 +28,8 @@ export function buildConversationSnapshot(sessionId, {
     protocolVersion: 1,
     sessionId,
     logEpoch,
-    seq: 1,
-    revision: 1,
+    seq,
+    revision,
     control: {
       phase,
       sessionEnded: !running,

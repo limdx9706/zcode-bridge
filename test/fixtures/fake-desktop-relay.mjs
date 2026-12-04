@@ -112,6 +112,11 @@ export function createFakeDesktopRelay({
         const bridgeSessionId = payload.bridgeSessionId;
         const bridgeGeneration = payload.bridgeGeneration ?? 1;
         const recoveryId = payload.recoveryId ?? 'rec-fixture-' + crypto.randomUUID().slice(0, 8);
+        // 桥绑定到请求的工作区（官方语义：bridge.workspaceKey === 请求的 workspaceKey）；
+        // 上游连接按 bootstrap 列表第一个本地工作区请求，页面按所选工作区请求——两者都成立。
+        const requestedWorkspace = typeof payload.workspaceKey === 'string' && payload.workspaceKey
+          ? payload.workspaceKey
+          : workspacePath;
         let readyDelivered = false;
         let disposed = false;
         const desktopAdapter = createAcknowledgedWebRemoteControlRelayProtocol({
@@ -133,7 +138,7 @@ export function createFakeDesktopRelay({
           zcode_type: 'workspace-bridge-ready',
           requestId: payload.requestId,
           bridgeSessionId, bridgeGeneration, recoveryId,
-          bridge: { bridgeSessionId, bridgeGeneration, recoveryId, kind: 'local', workspaceKey: workspacePath, workspacePath, terminalOwnerId: 'fixture' },
+          bridge: { bridgeSessionId, bridgeGeneration, recoveryId, kind: 'local', workspaceKey: requestedWorkspace, workspacePath: requestedWorkspace, terminalOwnerId: 'fixture' },
         });
         readyDelivered = true;
         try { desktopAdapter.flushPendingFrames(); } catch { /* 无积压 */ }

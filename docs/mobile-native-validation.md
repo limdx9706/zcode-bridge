@@ -82,9 +82,9 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-A01 | TODO | 两者 | | |
-| PW-A02 | TODO | 受控 | | |
-| PW-A03 | TODO | 两者 | | |
+| PW-A01 | PASS(受控) | 两者 | 登录门结构/空值禁用/password 输入/令牌连接→设备列表→首页；无 pageerror | pwc-20261204T103-vzyn/PW-A01/attempt-* | |
+| PW-A02 | PASS(受控) | 受控 | 空输入不提交；错误令牌红字提示且可修正；成功进入 | …/PW-A02/attempt-* | |
+| PW-A03 | PASS(受控) | 两者 | 私密链接登录；片段清理；刷新不掉身份不重复命令；hashchange 重捕获 | …/PW-A03/attempt-* | |
 | PW-A04 | TODO | 受控 | | |
 | PW-A05 | TODO | 受控 | | |
 | PW-A06 | TODO | 受控 | | |
@@ -93,27 +93,27 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-B01 | TODO | 两者 | | |
-| PW-B02 | TODO | 受控 | | |
-| PW-B03 | TODO | 受控 | | |
-| PW-B04 | TODO | 受控 | | |
-| PW-B05 | TODO | 受控 | | |
+| PW-B01 | PASS(受控) | 两者 | 在线/离线分组与计数；离线入口 disabled 不可连；失败态+重试；空态官方文案；恢复 | …/PW-B01/attempt-* | |
+| PW-B02 | PASS(受控) | 受控 | 设备切换后名称/列表/消息/发送目标全随选择；命令只到所选设备 | …/PW-B02/attempt-* | |
+| PW-B03 | PASS(受控) | 受控 | 同 MID 2 连接弹层（官方文案实证）；按 ID 依次打开两窗口内容 | …/PW-B03/attempt-* | |
+| PW-B04 | PASS(受控) | 受控 | A 延迟 2.5s：切 B 后 A 迟到回包不污染 B；目标仍为 B | …/PW-B04/attempt-* | |
+| PW-B05 | PASS(受控) | 受控 | 同路径两设备：草稿互不覆盖；Recent 分离；草稿不产生命令 | …/PW-B05/attempt-* | |
 | PW-B06 | TODO | 两者 | | |
 | PW-B07 | TODO | 受控 | | |
-| PW-B08 | TODO | 受控 | | |
+| PW-B08 | PASS(受控) | 受控 | 窗口关闭后不误发他设备；重选可用目标恢复正常 | …/PW-B08/attempt-* | |
 
 ### 5.3 首页、会话导航与草稿
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-C01 | TODO | 两者 | | |
-| PW-C02 | TODO | 两者 | | |
-| PW-C03 | TODO | 受控 | | |
-| PW-C04 | TODO | 两者 | | |
-| PW-C05 | TODO | 受控 | | |
-| PW-C06 | TODO | 受控 | | |
-| PW-C07 | TODO | 受控 | | |
-| PW-C08 | TODO | 受控 | | |
+| PW-C01 | PASS(受控) | 两者 | 项目分组/搜索已知与无匹配/归档行内确认+列表消失+归档管理可见 | …/PW-C01/attempt-* | |
+| PW-C02 | PASS(受控) | 两者 | 打开/页头返回/浏览器后退前进落点与标题一致；无死循环不退出登录 | …/PW-C02/attempt-* | |
+| PW-C03 | PASS(受控) | 受控 | 30 回合历史滚中部；重进/刷新恢复滚动与选中；不跳会话 | …/PW-C03/attempt-* | |
+| PW-C04 | PASS(受控) | 两者 | 项目行新建→createSession 恰好 1 次→首条消息 1 次→回复→复位；首页标题=首条消息恰好 1 次；meta.title 投影 | …/PW-C04/attempt-* | |
+| PW-C05 | PASS(受控) | 受控 | 多行草稿跨切任务/刷新保留；模型选择保留；0 sendText；createSession sessionId 唯一（草稿语义） | …/PW-C05/attempt-* | |
+| PW-C06 | PASS(受控) | 受控 | renameTask/取消置顶/置顶/归档（mutateTask archive）/恢复（mutateTask archived:false）——桌面事实逐一核对+列表一致 | …/PW-C06/attempt-* | |
+| PW-C07 | PASS(受控) | 受控 | 空项目空态+入口；长列表 showMore 逐页展开（官方分页语义）到末项；末项打开成功 | …/PW-C07/attempt-* | |
+| PW-C08 | PASS(受控) | 受控 | 已删任务从陈旧入口打开：明确不可用提示、不泄漏旧内容、不路由到替代任务；可用任务正常 | …/PW-C08/attempt-* | |
 
 ### 5.4 输入、发送与运行中操作
 

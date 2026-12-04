@@ -299,6 +299,13 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
     if (stack) await stack.stop();
     fs.writeFileSync(path.join(dir, 'record.json'), JSON.stringify(record, null, 2));
     fs.writeFileSync(path.join(dir, 'hub.log'), stack ? stack.logs() : '');
+    fs.writeFileSync(path.join(dir, 'fixture-state.json'), JSON.stringify({
+      mutations: stack?.state?.mutations ?? [], taskMutations: stack?.state?.taskMutations ?? [],
+      commands: stack?.state?.commands?.filter(Boolean).map(c => c.type) ?? [],
+      unhandled: stack?.state?.unhandled ?? [], unsupported: stack?.state?.unsupported ?? [],
+      controllerCalls: stack?.state?.controllerCalls ?? [],
+      commandDetails: stack?.state?.commands?.filter(Boolean).map(c => ({ type: c.type, sessionId: c.sessionId, payloadSessionId: c.payload?.sessionId, hasText: Boolean(c.payload?.text) })) ?? [],
+    }, null, 2));
     modeEntry.attempts.push({ attempt, status: record.status, time: record.time, dir: path.relative(ROOT, dir), error: record.error?.message ?? null });
     modeEntry.latest = { status: record.status, attempt, dir: path.relative(ROOT, dir) };
     entry.modes[mode] = modeEntry;

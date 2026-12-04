@@ -252,3 +252,15 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   `feature_disabled: <channel>.<method> is not exposed to mobile`（与既有方法级收口同语义），无日志噪音。
 - 回归: test/bridge-gateway.test.mjs RVT-07 断言更新为必须以明确 feature_disabled（kind/name/文案）拒绝。
 - closedAt: 2026-12-04
+
+### DEF-014 · P2(测试环境) · 【已更正：非产品缺陷】C07 长列表行点击无反应 = 项目工作区不在可开桥列表
+
+- defectId: DEF-014 / severity: P2(测试夹具配置) / relatedCases: PW-C07 / foundAtSha: 8a34a5c
+- observed: PW-C07 的"长列表项目"工作区为 /tmp/proj-long，未包含在夹具桌面的可开桥本地工作区
+  列表（默认 /tmp/fixture-workspace + /tmp/fixture-project-b）→ 点击任务行开桥被 hub 拒绝
+  （workspace-closed），页面按官方语义保持首页且无报错。曾误判为"展开后行点击失效/壳层锁死"。
+- 取证（test/pw/debug/probe-c06-c07.mjs）：命中链无 inert/遮罩；第 1 轮展开即失效（与展开轮数无关）；
+  逐轮点各末行全部无效——指向环境而非交互层。
+- rootCause: 测试夹具配置缺陷（overrides.projects 的 roots 与桌面 workspaces 不一致）。
+- 修复: C07 stackOptions 显式声明 workspaces（proj-empty/proj-long）。
+- 状态: CLOSED（2026-12-04；夹具修正后 C07 重跑通过）

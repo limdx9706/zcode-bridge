@@ -92,6 +92,16 @@ const serviceWithFallback = (official, overrides) => new Proxy(overrides ?? {}, 
   },
 });
 
+/** 控制器任务行（windowHostControllerTaskRowSchema，strict）：address + ZCodeTaskMeta + membership + liveStatus。 */
+const controllerRowOf = task => ({
+  address: { workspacePath: task.workspacePath, taskId: task.taskId },
+  meta: taskMetaOf(task),
+  membership: { pinned: Boolean(task.pinned), archived: Boolean(task.archived), active: Boolean(task.active) },
+  sourceAvailability: 'online',
+  liveStatus: task.liveStatus ?? (task.unreadAt ? 'completed' : 'idle'),
+  ...(task.activity ? { activity: task.activity } : {}),
+});
+
 /**
  * window-controller（桥接后才有，官方无空实现）：任务索引/工作区的 V4 实时通道 + 任务变更。
  * 契约：packages/services/src/window-controller/windowController.ts 与
@@ -109,14 +119,7 @@ function attachWindowController(state, { tasks, workspacePathOf }) {
     if (!topics.has(topic)) topics.set(topic, { ordinal: 0, toSeq: 0, epoch: `ctrl-epoch-${topic.split('/')[1]}` });
     return topics.get(topic);
   };
-  const rowOf = task => ({
-    address: { workspacePath: task.workspacePath, taskId: task.taskId },
-    meta: taskMetaOf(task),
-    membership: { pinned: Boolean(task.pinned), archived: Boolean(task.archived), active: Boolean(task.active) },
-    sourceAvailability: 'online',
-    liveStatus: task.liveStatus ?? (task.unreadAt ? 'completed' : 'idle'),
-    ...(task.activity ? { activity: task.activity } : {}),
-  });
+  const rowOf = controllerRowOf;
   const snapshotOf = topic => {
     const epoch = bookOf(topic).epoch;
     if (topic === 'controller/workspaces') {
@@ -253,6 +256,9 @@ function attachConversationFrames(state) {
     book.ordinal += 1;
     book.toSeq += 1;
     perTopic.set(topic, book);
+    // payload 可为函数：收到本帧 toSeq（快照的 snapshot.seq 必须等于承载它的帧的 toSeq）
+    const resolved = typeof payload === 'function' ? payload(book.toSeq) : payload;
+    const fromSeq = resolved?.kind === 'snapshot' ? 0 : book.toSeq - 1; // 快照帧从 0 起（官方约束）
     emitter.fire({
       wireVersion: 3,
       kind: 'complete',
@@ -264,10 +270,10 @@ function attachConversationFrames(state) {
       frame: {
         topic,
         subscriptionId,
-        fromSeq: book.toSeq - 1,
+        fromSeq,
         toSeq: book.toSeq,
         sentAt: Date.now(),
-        payload,
+        payload: resolved,
       },
     });
     return true;
@@ -292,36 +298,126 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     }
     return state.sessionMessages[sessionId];
   };
-  // sendText 回合仿真：追加消息并广播 deltas（与快照行序衔接，rowId 从 4 起）
-  // 消息形状对齐 4.1.2 实测（lib/terminal.mjs waitForReply 注）：用户消息
-  // metadata.inputIntent.sourceCommandId === ack.result.inputId；助手消息带 time.completed。
-  // 可脚本化：overrides.replyText / state.replyDelayMs 控制回复内容与时延（PW-D06 延迟回复等）。
+  // ---- 会话行/消息台账（快照行序衔接：初始三行占 rowId 1~3；新回合从 4 起连续分配） ----
+  const bookOf = sessionId => {
+    if (!state.rowSeq[sessionId]) state.rowSeq[sessionId] = { next: 4 };
+    return state.rowSeq[sessionId];
+  };
+  const rowBase = (sessionId, rowId, extra) => {
+    const book = bookOf(sessionId);
+    const turnId = extra.turnId ?? `msg_fixture_turn_${rowId}`;
+    return { rowId, turnId, entityId: extra.entityId ?? turnId, productTurnId: turnId, visibility: 'visible', createdAt: Date.now(), createdAtSeq: rowId, ...extra };
+  };
+  /** 追加若干对话行并广播 deltas（PW D/E/F 组用例可直接调用）。 */
+  /** 会话行台账（权威）：首次访问取任务自带的 rows；之后追加的行都落在这里，晚到的订阅者从快照拿到全量。 */
+  const rowsOf = sessionId => {
+    if (!state.sessionRows) state.sessionRows = {};
+    if (!state.sessionRows[sessionId]) {
+      const task = tasks.find(item => item.taskId === sessionId);
+      // 无自带行时用默认对话（与其他入口的兜底一致），保证任何会话打开都有内容
+      state.sessionRows[sessionId] = [...(task?.rows ?? buildBasicRows())];
+      bookOf(sessionId).next = Math.max(4, state.sessionRows[sessionId].reduce((max, row) => Math.max(max, Number(row.rowId) || 0), 0) + 1);
+    }
+    return state.sessionRows[sessionId];
+  };
+  state.appendRows = (sessionId, rows) => {
+    const book = bookOf(sessionId);
+    const materialized = rows.map((row, index) => rowBase(sessionId, book.next + index, row));
+    book.next += rows.length;
+    rowsOf(sessionId).push(...materialized);
+    state.emitConversation?.(sessionId, { kind: 'deltas', deltas: materialized.map(row => ({ op: 'row.appended', row })) });
+    return materialized.map(row => ({ op: 'row.appended', row }));
+  };
+  /** 整体替换快照某顶层字段（官方语义：state.updated = 字段级整体替换，绝不深合并）。 */
+  state.updateState = (sessionId, patch) => {
+    state.emitConversation?.(sessionId, { kind: 'deltas', deltas: [{ op: 'state.updated', patch }] });
+  };
+  const controlOf = (phase, extra = {}) => ({
+    phase, sessionEnded: phase !== 'running', canStop: phase === 'running',
+    stopState: phase === 'running' ? 'stoppable' : 'idle', stopTargetKind: 'unknown',
+    // activeWorks 项（vendor zw）：{kind: primaryTurn|…, foregroundExecutionId?, sourceCommandId?, startedAt}
+    activeWorks: phase === 'running' ? [{ kind: 'primaryTurn', startedAt: Date.now() }] : [],
+    lastError: null, apiRetry: null, ...extra,
+  });
+  const inputRoutingFor = phase => ({ mode: phase === 'running' ? 'guide' : 'startNow' });
+  /** 权威全量快照：行取行台账；snapshot.seq 与承载帧 toSeq 对齐（订阅 initial / 恢复 recovery 共用）。 */
+  state.emitSnapshot = (sessionId, { deliveryKind = 'initial' } = {}) => {
+    const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
+    const selection = task?.modelSelection ?? DEFAULT_MODEL_SELECTION;
+    const found = findFixtureModel(selection.providerId, selection.modelId);
+    return state.emitConversation?.(sessionId, seq => ({
+      kind: 'snapshot',
+      snapshot: buildConversationSnapshot(sessionId, {
+        title: task?.title ?? '夹具会话',
+        rows: task ? [...rowsOf(sessionId)] : buildBasicRows(),
+        provider: selection.providerId,
+        model: selection.modelId,
+        thought: selection.options?.reasoningLevel ?? found?.model.levels.at(-1) ?? 'off',
+        thoughtLevels: found?.model.levels ?? ['off'],
+        phase: task?.phase ?? 'completedSuccess',
+        pendingInteractions: task?.pendingInteractions ?? [],
+        seq,
+        revision: seq,
+      }),
+    }), { deliveryKind });
+  };
+  /** 切换会话阶段（running / completedSuccess / completedInterrupted / error）。 */
+  state.setPhase = (sessionId, phase, extra = {}) => {
+    const task = tasks.find(item => item.taskId === sessionId);
+    if (task) { task.phase = phase; task.liveStatus = phase === 'running' ? 'running' : 'idle'; state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) }); }
+    state.updateState(sessionId, { control: controlOf(phase, extra), inputRouting: inputRoutingFor(phase) });
+  };
+  /** 追加一条用户输入行（已受理的 sendText）与助手回复行。 */
+  const appendTurnRows = (sessionId, { userText = null, reply, inputId = null, streaming = false }) => {
+    const rows = [];
+    const now = Date.now();
+    const turnId = `msg_fixture_turn_${bookOf(sessionId).next}_${Math.random().toString(36).slice(2, 8)}`;
+    rows.push({ turnId, kind: 'turnHeader', origin: 'userInput', executionKind: 'agent', historyRoundCount: 1, state: 'running', startedAt: now, activeMs: 0, outputTokens: 0 });
+    if (userText !== null) {
+      rows.push({ turnId, kind: 'userInput', inputOrigin: 'mobile', text: userText, origin: 'realUser', ...(inputId ? { sourceCommandId: inputId, rootSourceCommandId: inputId } : {}), clientId: 'client-fixture' });
+    }
+    if (reply !== null && reply !== undefined) {
+      const responseId = `resp_fixture_${Math.random().toString(36).slice(2, 8)}`;
+      rows.push({ turnId, entityId: responseId, kind: 'assistantText', assistantResponseId: responseId, text: reply, state: streaming ? 'streaming' : 'complete', actions: { canFork: true } });
+    }
+    const deltas = state.appendRows(sessionId, rows);
+    // 回合头收尾（助手行已 complete 时）
+    if (reply !== null && reply !== undefined && !streaming) {
+      const headerRow = deltas[0].row;
+      setTimeout(() => state.emitConversation?.(sessionId, { kind: 'deltas', deltas: [{ op: 'row.upserted', row: { ...headerRow, state: 'completedSuccess', endedAt: Date.now(), activeMs: 1000 } }] }), 5);
+    }
+    return { deltas, turnId };
+  };
+  // sendText 命令受理 → 模型回复（异步，模拟模型延迟；用例可置 state.replyDelayMs / state.nextReply）
   state.replyDelayMs = state.replyDelayMs ?? 120;
-  state.simulateSendText = (sessionId, text, { reply = '夹具回复：已收到并处理。', inputId = null, turnId = null } = {}) => {
+  state.simulateSendText = (sessionId, text, { reply = null, inputId = null } = {}) => {
     const messages = messagesOf(sessionId);
     const now = Date.now();
     const userId = `m-u-${messages.length + 1}`;
     messages.push(
       { info: { messageId: userId, role: 'user', time: { created: now }, ...(inputId ? { metadata: { inputIntent: { sourceCommandId: inputId } } } : {}) }, parts: [{ type: 'text', text }] },
-      { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: reply }] },
     );
-    const book = state.rowSeq[sessionId] ?? { next: 4 };
-    const n = book.next; // rowId 连续分配：n/n+1/n+2（快照初始三行占 1~3）
-    const thisTurn = turnId ?? `msg_fixture_turn_${n}`;
-    const row = (kind, extra, rowId = book.next) => ({
-      rowId, turnId: thisTurn, entityId: thisTurn, productTurnId: thisTurn,
-      visibility: 'visible', createdAt: now, createdAtSeq: rowId, ...extra,
-    });
-    const deltas = [
-      { op: 'row.appended', row: row('turnHeader', { kind: 'turnHeader', origin: 'userInput', executionKind: 'agent', historyRoundCount: 1, state: 'completedSuccess', startedAt: now, endedAt: now + 10, activeMs: 10, outputTokens: 0 }, n) },
-      { op: 'row.appended', row: row('userInput', { kind: 'userInput', inputOrigin: 'mobile', text, origin: 'realUser', sourceCommandId: inputId ?? undefined }, n + 1) },
-      { op: 'row.appended', row: row('assistantText', { kind: 'assistantText', assistantResponseId: `resp-${n}`, text: reply, state: 'complete', actions: { canFork: true } }, n + 2) },
-    ];
-    book.next += 3;
-    state.rowSeq[sessionId] = book;
-    state.emitConversation?.(sessionId, { kind: 'deltas', deltas });
-    return { deltas: deltas.length };
+    const replyText = reply ?? state.nextReply ?? '夹具回复：已收到并处理。';
+    messages.push(
+      { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: replyText }] },
+    );
+    appendTurnRows(sessionId, { userText: text, reply: replyText, inputId });
   };
+  /** 追加一条助手回复行（不新增用户行），用于"已受理输入稍后回复"的时序。 */
+  const appendRowsTurnCompletion = (sessionId, reply) => appendTurnRows(sessionId, { userText: null, reply });
+  /** 任务台账操作（用例脚本化"桌面事实"）：notify=true 时推送 controller 增量（实时列表）。 */
+  state.addTask = (task, { notify = true } = {}) => {
+    tasks.push(task);
+    if (notify) state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) });
+  };
+  state.removeTask = (taskId, { notify = true } = {}) => {
+    const task = tasks.find(item => item.taskId === taskId);
+    if (!task) return false;
+    task.deleted = true;
+    if (notify) state.controller?.emitTasksDelta({ op: 'task.removed', address: { workspacePath: task.workspacePath, taskId } });
+    return true;
+  };
+
   const tasks = overrides.tasks ?? [
     {
       taskId: 'sess_fixture-a', title: '夹具任务一（置顶）', workspacePath: '/tmp/fixture-workspace',
@@ -343,6 +439,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   ];
   const projectOf = workspacePath => projects.find(project => project.roots.includes(workspacePath)) ?? null;
   state.projects = projects;
+  state.allTasks = tasks; // 调试/断言入口：任务台账引用
   const base = {
     [ServiceChannels.ZCodeTask]: {
       call: async (ctx, command, args) => {
@@ -359,6 +456,26 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           case 'getTaskSnapshotWithEtag': return { snapshot: null };
           case 'getTaskTokenUsage': return { sessionId: args?.[0]?.taskId, totalTokens: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, modelRequestCount: 0, modelErrorCount: 0, inputBaselineBySource: {} };
           // session/zcodeTaskService.ts:628：workspace+provider 的主配置文件路径
+          // 任务变更（session/zcodeTaskService.ts:728-766）：renameTask/setTaskPinned/setTaskUnread/archiveTask/unarchiveTask
+          // → 改任务台账 + 推 controller 增量（列表实时）+ 记入 state.taskMutations（用例断言桌面事实）+ 返回 ZCodeTaskMeta
+          case 'renameTask': case 'setTaskPinned': case 'setTaskUnread': case 'archiveTask': case 'unarchiveTask': {
+            const params = args?.[0] ?? {};
+            const target = tasks.find(t => t.taskId === params.taskId && !t.deleted);
+            if (!target) throw Object.assign(new Error('task not found'), { code: 'task-not-found' });
+            if (command === 'renameTask') { target.title = String(params.title ?? ''); target.titleOverridden = true; }
+            if (command === 'setTaskPinned') target.pinned = Boolean(params.pinned);
+            if (command === 'setTaskUnread') target.unreadAt = params.unread ? (params.expectedUnreadAt ?? Date.now()) : undefined;
+            if (command === 'archiveTask') target.archived = true;
+            if (command === 'unarchiveTask') target.archived = false;
+            target.updatedAt = Date.now();
+            target.liveStatus = target.liveStatus === 'running' ? 'running' : (target.unreadAt ? 'completed' : 'idle');
+            (state.taskMutations ??= []).push({ method: command, taskId: target.taskId, title: target.title, pinned: Boolean(target.pinned), archived: Boolean(target.archived), unread: Boolean(target.unreadAt) });
+          console.error(`[fixture] zcodeTask.${command} taskId=${params.taskId} pinned=${target.pinned} archived=${target.archived}`);
+            state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(target) });
+            // 会话标题同步到该会话的快照 meta（页面会话页头读会话 meta.title）
+            state.updateState?.(target.taskId, { meta: { title: target.title, titleSource: target.titleOverridden ? 'custom' : 'generated' } });
+            return taskMetaOf(target);
+          }
           // session/zcodeTaskService.ts:667：任务快照路径；:640 原生日志路径（夹具无原生日志）
           case 'getTaskSessionFilePath': return { path: `${args?.[0]?.workspacePath ?? '/tmp/fixture-workspace'}/.zcode/sessions/${args?.[0]?.taskId}.json`, exists: true };
           case 'getTaskNativeSessionLogFile': return { provider: null, path: null, exists: false };
@@ -453,29 +570,13 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           const subscriptionId = `sub-${state.subscribes.length}`;
           const target = args?.[0]?.sessionId;
           if (command === 'subscribeConversationV4' && target) {
+            if (!tasks.find(t => t.taskId === target && !t.deleted)) {
+              // 官方语义：不存在的会话不可订阅（页面显示不可用，不拿到任何旧内容）
+              throw Object.assign(new Error('fault.subscription.sessionNotFound'), { code: 'fault.subscription.sessionNotFound' });
+            }
             state.subscriptionIdBySession[target] = subscriptionId;
-            // 桌面行为：快照在 ack 时已在途（帧先于 ack 序列化）→ 客户端 f.begin 窗口
-            // 内 staged，activate 时与 live 原子应用——renderer 不存在"live 无快照"窗口。
-            // 若推帧晚于 ack 被消费，attach 的 live 检查会先观察到 status=live 而
-            // snapshot=null，抛"原 App 会话或连接已变化"。
-            const task = tasks.find(t => t.taskId === target);
-            const selection = task?.modelSelection ?? DEFAULT_MODEL_SELECTION;
-            const found = findFixtureModel(selection.providerId, selection.modelId);
-            const delivered = state.emitConversation?.(target, {
-              kind: 'snapshot',
-              snapshot: buildConversationSnapshot(target, {
-                title: task?.title ?? '夹具会话',
-                rows: task?.rows ?? buildBasicRows(),
-                provider: selection.providerId,
-                model: selection.modelId,
-                thought: selection.options?.reasoningLevel ?? found?.model.levels.at(-1) ?? 'off',
-                thoughtLevels: found?.model.levels ?? ['off'],
-                phase: task?.phase ?? 'completedSuccess',
-                pendingInteractions: task?.pendingInteractions ?? [],
-              }),
-            }, { deliveryKind: 'initial' });
-            state.frameLog = state.frameLog ?? [];
-            state.frameLog.push({ at: Date.now(), target, delivered, listeners: state.frameListenArgs.length });
+            // 桌面行为：快照在 ack 时已在途（帧先于 ack 序列化）→ 客户端 staged，activate 时与 live 原子应用
+            state.emitSnapshot?.(target, { deliveryKind: 'initial' });
           }
           return { ack: { subscriptionId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
         }
@@ -488,22 +589,58 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         }
         if (/^resync/.test(command)) {
           state.resyncs.push(args?.[0]);
-          return { ack: { subscriptionId: args?.[0]?.subscriptionId ?? 'sub-x', mode: 'snapshot', logEpoch: 'e2' } };
+          const subId = args?.[0]?.subscriptionId;
+          const target = Object.keys(state.subscriptionIdBySession ?? {}).find(sid => state.subscriptionIdBySession[sid] === subId);
+          if (!target) throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+          // 恢复：重发权威全量快照（deliveryKind=recovery）
+          state.emitSnapshot?.(target, { deliveryKind: 'recovery' });
+          return { ack: { subscriptionId: subId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
+        }
+        if (command === 'conversationRowsRangeV4') {
+          // V4ConversationRowsRangeResult：历史回补（夹具无更早的行）
+          const target = args?.[0]?.sessionId;
+          return { rows: [], atSeq: 1, atRevision: 1, atLogEpoch: FIXTURE_EPOCH, hasMore: false, ...(target ? {} : {}) };
         }
         if (command === 'sendConversationCommandV4') {
           const envelope = args?.[0]?.envelope;
           state.commands.push(envelope);
           const ackInputId = 'input-' + randomUUID();
+          if (envelope?.type === 'createSession') {
+            // 实测官方流程（a4b44451 UI）：createSession{workspaceId, sessionId} → 紧接着对新会话 sendText。
+            // 这里只登记占位任务；标题由首条输入生成（真实桌面为 titleSource=generated）。
+            const payload = envelope.payload ?? {};
+            state.addTask({
+              taskId: payload.sessionId, title: '新任务', workspacePath: payload.workspaceId ?? '/tmp/fixture-workspace',
+              pinned: false, createdAt: Date.now(), updatedAt: Date.now(), titlePlaceholder: true, rows: [],
+              modelSelection: payload.config ? { providerId: payload.config.provider, modelId: payload.config.model, options: { reasoningLevel: payload.config.thought } } : DEFAULT_MODEL_SELECTION,
+            });
+          }
           if (envelope?.type === 'sendText' && envelope?.sessionId) {
             state.lastSendCommandId = envelope.commandId;
             // 桌面行为：命令受理后模型回复（异步，模拟模型延迟；用例可置 state.replyDelayMs）
             const inputId = ackInputId;
             setTimeout(() => {
-              try { state.simulateSendText?.(envelope.sessionId, envelope.payload?.text ?? '', { inputId }); } catch { /* 台账异常不阻断 ack */ }
+              try {
+                // 首条输入生成标题（占位"新任务"→ 首行文本），并同步会话 meta 与任务列表
+                const task = tasks.find(item => item.taskId === envelope.sessionId);
+                if (task?.titlePlaceholder) {
+                  delete task.titlePlaceholder;
+                  task.title = String(envelope.payload?.text ?? '').trim().split(/\n/)[0].slice(0, 40) || '新任务';
+                  task.updatedAt = Date.now();
+                  state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) });
+                  state.updateState?.(envelope.sessionId, { meta: { title: task.title, titleSource: 'generated' } });
+                }
+                state.simulateSendText?.(envelope.sessionId, envelope.payload?.text ?? '', { inputId });
+              } catch { /* 台账异常不阻断 ack */ }
             }, state.replyDelayMs);
           }
-          // ack 形状对齐 4.1.2：status + result.inputId（history 对账键）
-          return { commandId: envelope?.commandId, status: 'accepted', result: { inputId: ackInputId }, revisionAtDecision: 1 };
+          // ack 形状：status + revisionAtDecision + result（hub 对账读 result.inputId——4.1.2 实测；
+          // v4.0.0 源码的 commandResultSchema 为 result.input.inputId，两种写法都给出）
+          if (envelope?.type === 'createSession') {
+            return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1, memoryEnabled: true,
+              result: { type: 'createSession', sessionId: envelope.payload?.sessionId, input: { delivery: 'startNow', inputId: ackInputId }, inputId: ackInputId } };
+          }
+          return { commandId: envelope?.commandId, status: 'accepted', result: { type: envelope.type, input: { delivery: envelope.payload?.requestedDelivery ?? 'startNow', inputId: ackInputId }, inputId: ackInputId }, revisionAtDecision: 1 };
         }
         if (command === 'queryConversationCommandsV4') return { results: [] };
         // 聊天页挂载即读的两项（V4 结果 schema，shared/zcode-protocol-v4/transport.ts:598/770）
