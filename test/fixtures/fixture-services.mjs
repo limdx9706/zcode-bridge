@@ -616,6 +616,12 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
             });
           }
           if (envelope?.type === 'sendText' && envelope?.sessionId) {
+            // 用例可置 state.rejectNextSendText=文本：桌面拒绝该命令（admission 拒绝场景）
+            if (state.rejectNextSendText !== null && state.rejectNextSendText !== undefined) {
+              const rejected = state.rejectNextSendText;
+              state.rejectNextSendText = null;
+              return { commandId: envelope.commandId, status: 'rejected', reasonCode: 'fixture_admission_rejected', message: `fixture: 拒绝 ${rejected}`, revisionAtDecision: 1 };
+            }
             state.lastSendCommandId = envelope.commandId;
             // 桌面行为：命令受理后模型回复（异步，模拟模型延迟；用例可置 state.replyDelayMs）
             const inputId = ackInputId;

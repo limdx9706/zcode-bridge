@@ -184,7 +184,16 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       /** 登录门 → 输入手机令牌 → 连接 → 官方设备列表出现 */
       async login(target = primary, { token: override = loginToken, expectDevice = true } = {}) {
         await target.page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
-        await target.page.waitForSelector('input', { timeout: 20_000 });
+        // 已登录（刷新/回跳场景）没有登录门：等登录门、设备入口或首页任务列表其一
+        await target.page.waitForSelector('input', { timeout: 8_000 }).catch(() => {});
+        if (!(await target.page.locator('input').count())) {
+          ev.action('页面已登录（无登录门）');
+          await target.page.getByText('任务列表', { exact: true }).first().waitFor({ timeout: 40_000 }).catch(async () => {
+            if (expectDevice) await target.page.getByRole('heading', { name: '选择电脑' }).waitFor({ timeout: 30_000 });
+          });
+          return;
+        }
+        if (override === null) throw new Error('期望登录门但页面已登录');
         if (override !== null) await target.page.fill('input', override);
         ev.action('打开站点，观察登录门');
         if (override !== null) {

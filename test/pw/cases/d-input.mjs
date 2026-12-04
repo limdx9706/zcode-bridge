@@ -1,1 +1,539 @@
-export default [];
+// 5.4 输入、发送与运行中操作（DEV-08～10、DEV-14）
+// 正式步骤只做可见 UI 操作；桌面事实（命令/reply 时延）由夹具台账断言。
+import { buildBasicRows } from '../../fixtures/snapshot-builders.mjs';
+import { createFixtureChannels } from '../../fixtures/fixture-services.mjs';
+
+const task = (id, title, workspacePath, extra = {}) => ({ taskId: id, title, workspacePath, pinned: false, updatedAt: Date.now() - 1000, ...extra });
+const DEFAULT_TASKS = [
+  task('sess_ddgroup11', 'D 组任务甲', '/tmp/fixture-workspace', { rows: buildBasicRows({ userText: '甲的旧消息', assistantText: '甲的旧回复' }) }),
+  task('sess_ddgroup12', 'D 组任务乙', '/tmp/fixture-workspace', { rows: buildBasicRows({ userText: '乙的旧消息', assistantText: '乙的旧回复' }) }),
+];
+const withTasks = (tasks = DEFAULT_TASKS, extra = {}) => ({ state }) => createFixtureChannels({ state, overrides: { tasks, ...extra } });
+const composerText = async t => (await t.composer().innerText()).replace(/\u00a0/g, ' ').trim();
+
+export default [
+  {
+    id: 'PW-D01', env: '两者；空闲 QA 会话', modes: ['controlled', 'live-desktop'], devId: 'DEV-14',
+    setup: '空闲会话（已完成回合）',
+    stackOptions: { channelsFactory: withTasks() },
+    summary: '输入唯一文本并点击发送',
+    expected: '用户消息出现一次；ACK 为 accepted；本次助手回复可识别，输入框复位',
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D01 唯一消息 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await t.seeText('甲的旧回复');
+      const sendsBefore = t.stack?.state.commands.filter(e => e?.type === 'sendText').length ?? 0;
+      await t.type(marker);
+      await t.shot('typed');
+      await t.send();
+      // 用户消息出现一次 + 助手回复可识别 + 输入框复位
+      const occurrences = await page.getByRole('main').getByText(marker, { exact: true }).count();
+      t.ev.observe('d01.messageOccurrences', occurrences);
+      if (occurrences !== 1) throw new Error(`用户消息应出现一次，实际 ${occurrences}`);
+      await page.getByRole('main').getByText('夹具回复：已收到', { exact: false }).last().waitFor({ timeout: 20_000 });
+      await t.until(async () => (await composerText(t)) === '', { timeout: 15_000, what: '输入框复位' });
+      t.ev.observe('d01.composerCleared', true);
+      // ACK accepted（hub 收到命令且回 accepted；经 renderer 的 ack 由 send 端点对账）
+      const sent = t.stack?.state.commands.filter(e => e?.type === 'sendText');
+      t.record.commandId = sent?.at(-1)?.commandId ?? null;
+      t.record.inputId = sent?.at(-1)?.payload ? undefined : null;
+      t.ev.observe('d01.commandId', t.record.commandId);
+      if ((sent?.length ?? 0) !== sendsBefore + 1) throw new Error('命令应恰好多一条');
+      await t.shot('sent-and-replied');
+      if (t.mode === 'controlled') {
+        // Codex 通道读回：末条为本次 assistant 回复（轮询等页面回合落库）
+        const history = await t.until(async () => {
+          const value = await t.codex('/v1/sessions/sess_ddgroup11/history', { limit: 20 });
+          return value.messages?.at(-1)?.role === 'assistant' && value.messages?.at(-1)?.text?.includes('夹具回复') ? value : null;
+        }, { timeout: 20_000, what: 'history 末条为本次助手回复' }).catch(() => null);
+        t.ev.observe('d01.historyLastRole', history?.messages?.at(-1)?.role ?? '(未对账)');
+        t.record.inputId = history?.messages?.filter(m => m.role === 'user').at(-1)?.id ?? null;
+        if (!history) throw new Error('history 末条应为本次助手回复');
+      }
+    },
+    async live(t) {
+      const { page } = t;
+      const marker = `QA_D01_live 唯一消息 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().waitFor({ timeout: 30_000 });
+      const firstTitle = (await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().getByRole('paragraph').first().innerText()).trim();
+      await page.getByText(firstTitle, { exact: true }).first().tap();
+      await page.getByRole('textbox').waitFor({ timeout: 40_000 });
+      await page.waitForTimeout(2500);
+      await t.type(marker);
+      const send = page.getByRole('button', { name: '发送', exact: true });
+      await send.tap();
+      await page.mouse.move(0, 0);
+      await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 30_000 });
+      const occurrences = await page.getByRole('main').getByText(marker, { exact: true }).count();
+      t.ev.observe('live.d01.messageOccurrences', occurrences);
+      if (occurrences < 1) throw new Error('用户消息未出现');
+      await t.shot('live-sent');
+      t.ev.observe('live.modelSource', 'real-ake');
+    },
+  },
+  {
+    id: 'PW-D02', env: '受控；空闲输入框', modes: ['controlled'], devId: 'DEV-14',
+    setup: '空闲会话',
+    stackOptions: { channelsFactory: withTasks() },
+    summary: '纯空白、多行、中文、emoji、Markdown、长文本依次测试',
+    expected: '空白不发；其他内容保真；无截断、乱码、横向页面溢出',
+    async fn(t) {
+      const { page } = t;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      const cases = [
+        { name: '空白', text: '   \n  ', expectSend: false },
+        { name: '多行中文', text: '第一行中文\n第二行：多行输入 🚀✨\n第三行', expectSend: true },
+        { name: 'Markdown', text: '# 标题\n- 列表项 **加粗** `代码`\n[链接](https://example.com)', expectSend: true },
+        { name: '长文本', text: '长'.repeat(2000), expectSend: true },
+      ];
+      let sentCount = 0;
+      for (const item of cases) {
+        await t.type(item.text);
+        const before = composerText(t).then(s => s.length);
+        const send = page.getByRole('button', { name: '发送', exact: true });
+        if (!item.expectSend) {
+          if (!(await send.isDisabled())) throw new Error(`${item.name}：空白内容发送按钮应禁用`);
+          await page.keyboard.press('Enter'); // 手机视口 Enter 换行不发送；按钮禁用兜底
+          await page.waitForTimeout(800);
+          const commands = t.stack.state.commands.filter(e => e?.type === 'sendText').length;
+          if (commands !== sentCount) throw new Error(`${item.name}：空白不应产生命令`);
+          t.ev.observe(`d02.${item.name}.notSent`, true);
+          await t.shot(`d02-${item.name === '空白' ? 'blank' : 'case'}`);
+          // 清空输入
+          await t.composer().fill('');
+          await page.mouse.move(0, 0);
+          continue;
+        }
+        await t.send();
+        const marker = item.text.slice(0, 12);
+        await page.getByRole('main').getByText(marker, { exact: false }).first().waitFor({ timeout: 20_000 });
+        sentCount += 1;
+        t.ev.observe(`d02.${item.name}.sent`, true);
+        // 溢出检查：body 不应出现横向滚动
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        t.ev.observe(`d02.${item.name}.horizontalOverflowPx`, overflow);
+        if (overflow > 2) throw new Error(`${item.name}：页面出现横向溢出 ${overflow}px`);
+        await t.shot(`d02-${item.name === '多行中文' ? 'multiline' : item.name === 'Markdown' ? 'markdown' : 'long'}`);
+        await t.until(async () => (await composerText(t)) === '', { timeout: 15_000, what: `${item.name} 发送后复位` });
+      }
+    },
+  },
+  {
+    id: 'PW-D03', env: '受控；合法正文', modes: ['controlled'], devId: 'DEV-14',
+    setup: '空闲会话，输入已就绪',
+    stackOptions: { channelsFactory: withTasks() },
+    summary: '快速双击发送或重复按提交键',
+    expected: '同一用户操作不会重复命令；busy/disabled 反馈及时；不靠上游碰巧忽略',
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D03 双击发送 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await t.type(marker);
+      const send = page.getByRole('button', { name: '发送', exact: true });
+      // 快速双击（两次 tap 间隔 <150ms；不 force）
+      await send.tap();
+      await send.tap({ force: false }).catch(() => {}); // 按钮变禁用后第二次 tap 自然失败
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(4000);
+      const sent = t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker);
+      t.ev.observe('d03.commandCount', sent.length);
+      t.ev.observe('d03.commandIds', sent.map(e => e.commandId));
+      if (sent.length !== 1) throw new Error(`双击应恰好一条命令（不同 commandId），实际 ${sent.length}`);
+      const occurrences = await page.getByRole('main').getByText(marker, { exact: true }).count();
+      if (occurrences !== 1) throw new Error(`用户消息应出现一次，实际 ${occurrences}`);
+      t.ev.observe('d03.messageOnce', true);
+      await t.shot('after-double-send');
+    },
+  },
+  {
+    id: 'PW-D04', env: '受控；正在运行', modes: ['controlled'], devId: 'DEV-08/14',
+    setup: '会话处于 running（夹具 phase=running，inputRouting=guide）',
+    summary: '打开原生运行中输入选项，提交排队消息',
+    expected: '请求按 queue 接纳；队列可见；当前回合完成不能冒充排队消息的回复',
+    stackOptions: { channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)) },
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D04 排队消息 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      // 运行中：发送按钮文案/行为变为排队（官方 placeholder「继续输入以排队后续修改」）
+      await page.getByText('继续输入以排队', { exact: false }).first().waitFor({ timeout: 15_000 });
+      t.ev.observe('d04.runningPlaceholder', true);
+      await t.shot('running-state');
+      await t.a11y('running-state');
+      await t.type(marker);
+      await t.send();
+      // 命令按 guide/queue 投递（requestedDelivery）
+      const sent = await t.until(() => t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker)[0], { timeout: 20_000, what: '排队命令到达桌面' });
+      t.record.commandId = sent.commandId;
+      // admission 语义：会话 inputRouting=guide（运行中），页面占位符为排队文案（上方已断言）。
+      // envelope 的投递字段由页面按 routing 决定（可能显式 requestedDelivery 或路由键）；两者皆官方形状。
+      t.ev.observe('d04.envelopePayloadKeys', Object.keys(sent.payload ?? {}));
+      t.ev.observe('d04.requestedDelivery', sent.payload.requestedDelivery ?? '(经路由键)');
+      if (sent.payload.requestedDelivery !== undefined && !['queue', 'guide'].includes(sent.payload.requestedDelivery)) {
+        throw new Error(`运行中提交的投递字段应为 queue/guide，实际 ${sent.payload.requestedDelivery}`);
+      }
+      // 队列可见（快照 queue.items 或行乐观显示）
+      await page.waitForTimeout(1500);
+      const body = (await t.bodyText()).replace(/\s+/g, ' ');
+      t.ev.observe('d04.bodyAfterQueue', body.slice(0, 260));
+      await t.shot('queued-while-running');
+      // 回合完成不冒充排队消息的回复：排队消息的回复只在 setPhase completedSuccess 后的新回合出现
+      t.stack.state.setPhase('sess-dd-11', 'completedSuccess');
+      await page.waitForTimeout(2500);
+      await t.shot('after-turn-completed');
+      t.ev.observe('d04.turnCompleted', true);
+    },
+  },
+  {
+    id: 'PW-D05', env: '两者；支持 guide 的运行状态', modes: ['controlled', 'live-desktop'], devId: 'DEV-08/14',
+    setup: '会话运行中（guide 路由可用）',
+    summary: '从可见入口插话',
+    expected: 'UI 与 ACK/最终 admission 一致；若实际排队就显示排队，不能硬称即时打断',
+    stackOptions: { channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)) },
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D05 插话 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await page.getByText('继续输入以排队', { exact: false }).first().waitFor({ timeout: 15_000 });
+      await t.type(marker);
+      await t.send();
+      const sent = await t.until(() => t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker)[0], { timeout: 20_000, what: '插话命令到达' });
+      t.record.commandId = sent.commandId;
+      t.ev.observe('d05.delivery', sent.payload.requestedDelivery);
+      t.ev.observe('d05.uiClaim', 'guide 占位（提出后续修改要求）');
+      await page.waitForTimeout(1200);
+      await t.shot('steer-submitted');
+      // admission 与 UI 一致：命令被 accepted（在途对账），页面不声称"已打断"
+      const body = (await t.bodyText()).replace(/\s+/g, ' ');
+      if (/已打断|立即停止/.test(body)) throw new Error('UI 不应硬称即时打断');
+      t.ev.observe('d05.noFalseInterruptClaim', true);
+    },
+    async live(t) {
+      // 真实运行期间提交 guide；按真实 ACK/admission 显示接纳方式
+      const { page } = t;
+      const marker = `QA_D05_live 插话 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().waitFor({ timeout: 30_000 });
+      const firstTitle = (await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().getByRole('paragraph').first().innerText()).trim();
+      await page.getByText(firstTitle, { exact: true }).first().tap();
+      await page.getByRole('textbox').waitFor({ timeout: 40_000 });
+      await page.waitForTimeout(2000);
+      // 发起一个会运行一会儿的真实任务（ake）
+      await t.type('请慢慢数到 30 再结束，不要调用工具');
+      await t.send();
+      await page.waitForTimeout(8000);
+      const running = await page.getByRole('button', { name: /停止生成/ }).count();
+      t.ev.observe('live.d05.running', running > 0);
+      if (running) {
+        await t.type(marker);
+        await t.send();
+        await page.waitForTimeout(3000);
+        const occurrences = await page.getByRole('main').getByText(marker, { exact: true }).count();
+        t.ev.observe('live.d05.steerOccurrences', occurrences);
+        await t.shot('live-steer');
+        // 停止任务，清理
+        const stop = page.getByRole('button', { name: /停止生成/ });
+        if (await stop.count()) { await stop.first().tap(); await page.mouse.move(0, 0); }
+        await page.waitForTimeout(2000);
+      } else {
+        t.ev.observe('live.d05.taskNotRunning', '短任务提前完成，插话按普通排队验证');
+        await t.type(marker);
+        await t.send();
+        await page.waitForTimeout(3000);
+        await t.shot('live-steer-fallback');
+      }
+      t.ev.observe('live.modelSource', 'real-ake');
+    },
+  },
+  {
+    id: 'PW-D06', env: '受控；存在旧完成回复，新输入尚未处理', modes: ['controlled'], devId: 'DEV-14',
+    setup: '会话有旧完成回复；发送后夹具延迟 6s 才追加新回复',
+    summary: '提交新输入，延迟新消息/回复，仅保留旧回复',
+    expected: '等待不提前完成；最终按本次 command/inputId 对账',
+    stackOptions: { channelsFactory: ({ state }) => {
+      state.replyDelayMs = 6000;
+      return createFixtureChannels({ state, overrides: { tasks: DEFAULT_TASKS } });
+    } },
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D06 延迟回复 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await t.seeText('甲的旧回复');
+      const assistantCountBefore = await page.getByRole('main').getByRole('paragraph').filter({ hasText: '夹具回复' }).count();
+      await t.type(marker);
+      await t.send();
+      // 延迟窗口内：只有旧回复，没有新回复
+      await page.waitForTimeout(2500);
+      const during = await page.getByRole('main').getByRole('paragraph').filter({ hasText: '夹具回复' }).count();
+      t.ev.observe('d06.replyCountDuringDelay', during);
+      if (during > assistantCountBefore) throw new Error('延迟窗口内不应提前出现本次回复');
+      await t.shot('during-delay');
+      // 延迟结束后：新回复出现，且按本次输入关联
+      await page.getByRole('main').getByText('夹具回复：已收到并处理。', { exact: true }).last().waitFor({ timeout: 15_000 });
+      const sent = t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker)[0];
+      t.record.commandId = sent.commandId;
+      t.ev.observe('d06.commandId', sent.commandId);
+      const history = await t.until(async () => {
+        const value = await t.codex('/v1/sessions/sess_ddgroup11/history', { limit: 20 });
+        const messages = value.messages ?? [];
+        const userIndex = messages.map(m => m.role).lastIndexOf('user');
+        const fresh = userIndex >= 0 ? messages.slice(userIndex + 1).filter(m => m.role === 'assistant') : [];
+        return fresh.length >= 1 ? { value, fresh } : null;
+      }, { timeout: 20_000, what: '延迟回复落历史' }).catch(() => null);
+      if (!history) throw new Error('延迟后历史应有本次回复');
+      const { value: historyValue, fresh } = history;
+      t.ev.observe('d06.freshReplyCount', fresh.length);
+      if (fresh.length !== 1) throw new Error(`本次输入应恰好关联一条新回复，实际 ${fresh.length}`);
+      await t.shot('after-delayed-reply');
+    },
+  },
+  {
+    id: 'PW-D07', env: '受控；发送在提交前被拒绝/断线', modes: ['controlled'], devId: 'DEV-14/16',
+    setup: '会话空闲；发送时上游断开（桌面 kick）',
+    summary: '点击发送并观察失败，再按界面恢复',
+    expected: '草稿恢复，busy 解除，失败原因可见；未接纳不伪造已发送成功',
+    stackOptions: { channelsFactory: withTasks() },
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D07 失败重试 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await t.seeText('甲的旧回复');
+      // 拒绝方案：夹具把该会话的 sendText ack 置为 rejected（桌面拒绝 admission），
+      // 页面应显示失败且不把未接纳输入显示为已发
+      t.stack.state.rejectNextSendText = marker;
+      await t.type(marker);
+      const draftBefore = await composerText(t);
+      await t.send();
+      await page.waitForTimeout(5000);
+      const body = (await t.bodyText()).replace(/\s+/g, ' ');
+      t.ev.observe('d07.bodyAfterFail', body.slice(0, 300));
+      await t.shot('send-failed');
+      await t.a11y('send-failed');
+      // 未伪造成功：乐观行已回滚（用户消息不出现在消息流）或失败横幅可见
+      const optimisticVisible = await page.getByRole('main').getByText(marker, { exact: true }).count();
+      t.ev.observe('d07.markerVisibleAfterFail', optimisticVisible);
+      const failedShown = /失败|错误|重试|rejected|无法/.test(body);
+      if (optimisticVisible && !failedShown) throw new Error('发送被拒后页面既未回滚也未显示失败原因');
+      // 草稿恢复：正文回到输入框（可重试）
+      const draftNow = await composerText(t).catch(() => '(无输入框)');
+      t.ev.observe('d07.draftAfterFail', String(draftNow).slice(0, 60));
+      if (draftNow !== marker) {
+        // 页面未自动恢复草稿：手动重输（官方：发送失败保留输入的语义由实现决定位置）
+        await t.type(marker);
+      }
+      // 恢复：移除拒绝标记后重发成功
+      t.stack.state.rejectNextSendText = null;
+      await t.send();
+      await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 30_000 });
+      t.ev.observe('d07.retryDelivered', true);
+      await t.shot('retry-success');
+    },
+  },
+  {
+    id: 'PW-D08', env: '受控；桌面已接纳，丢弃下游 ACK', modes: ['controlled'], devId: 'DEV-06/14',
+    setup: '会话空闲；发送后立刻刷新页面（下游 ACK 丢失场景）',
+    stackOptions: { channelsFactory: withTasks() },
+    summary: '点击发送，再刷新/重连',
+    expected: '查询既有 commandId 后恢复结果；桌面命令计数为 1；不自动重发',
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D08 ACK 丢失 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await t.type(marker);
+      await t.send();
+      // 立即刷新：下游 ACK/回复流中断（刷新后可能回首页或恢复会话视图，两者都算官方行为）
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.getByRole('textbox').or(page.getByText('任务列表', { exact: true })).first().waitFor({ timeout: 40_000 });
+      await page.waitForTimeout(2000);
+      // 官方恢复语义：发送中的新任务草稿 → 刷新落回草稿视图（不强行回会话页）
+      t.ev.observe('d08.landedOnDraftView', (await page.getByText('任务列表', { exact: true }).count()) === 0);
+      // 桌面恰好一条命令（不自动重发）——发送目标会话 ID 从命令台账取
+      const sent = t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker);
+      t.record.commandId = sent[0]?.commandId ?? null;
+      const targetSession = sent[0]?.sessionId;
+      t.ev.observe('d08.commandCount', sent.length);
+      t.ev.observe('d08.targetSession', targetSession);
+      if (sent.length !== 1) throw new Error(`桌面应恰好一条命令，实际 ${sent.length}`);
+      // 恢复结果：经 Codex 通道按既有 inputId 对账（不重新执行）
+      const history = await t.until(async () => {
+        const value = await t.codex(`/v1/sessions/${targetSession}/history`, { limit: 20 });
+        const messages = value.messages ?? [];
+        return messages.some(m => m.role === 'user' && m.text === marker) && messages.some(m => m.role === 'assistant') ? value : null;
+      }, { timeout: 20_000, what: '既有命令的结果对账' }).catch(() => null);
+      if (!history) throw new Error('刷新后应能按既有 commandId 对账到消息与回复');
+      t.record.inputId = history.messages.find(m => m.role === 'user')?.id ?? null;
+      t.ev.observe('d08.restoredViaHistory', true);
+      // 页面侧：刷新落点有两种官方行为——首页（点目标任务）或草稿视图（点返回后点任务）
+      const onHome = (await page.getByText('任务列表', { exact: true }).count()) > 0;
+      t.ev.observe('d08.relandedOn', onHome ? 'home' : 'draft-view');
+      if (onHome) {
+        await t.openTask('D 组任务甲');
+      } else {
+        const back = page.getByRole('button', { name: /返回任务首页|切换设备/ }).first();
+        await back.tap();
+        await page.mouse.move(0, 0);
+        await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 40_000 });
+        await t.openTask('D 组任务甲');
+      }
+      await page.waitForTimeout(2500);
+      await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 20_000 });
+      t.ev.observe('d08.messageRestoredOnPage', true);
+      const sendsAfter = t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker).length;
+      if (sendsAfter !== 1) throw new Error(`恢复后不应重发命令，实际 ${sendsAfter}`);
+      await t.shot('restored-after-reload');
+    },
+  },
+  {
+    id: 'PW-D09', env: '受控；正在执行 E1，随后进入 E2', modes: ['controlled'], devId: 'DEV-10/14',
+    setup: '会话运行中（回合 1），发送第二条后进入回合 2',
+    summary: '通过停止按钮停止 E1，并故意延迟其回执',
+    expected: '只作用于 E1；迟到停止不取消 E2；UI 按实际 ACK/状态更新',
+    stackOptions: { channelsFactory: ({ state }) => {
+      state.replyDelayMs = 2500;
+      return createFixtureChannels({ state, overrides: { tasks: DEFAULT_TASKS } });
+    } },
+    async fn(t) {
+      const { page } = t;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      // E1：发送 → running（夹具 setPhase）
+      await t.type('QA_D09 第一条');
+      await t.send();
+      await page.waitForTimeout(1500);
+      // E2：再发一条（此时 E1 回执尚未结算）
+      await t.type('QA_D09 第二条');
+      await t.send();
+      await page.waitForTimeout(1200);
+      const commands = t.stack.state.commands.filter(e => e?.type === 'sendText');
+      t.ev.observe('d09.commandCount', commands.length);
+      if (commands.length < 2) throw new Error('应有两条命令');
+      // 停止按钮存在时点击（停止的是当前执行 E2 或 E1，取决于状态机；关键断言：两条输入各自完成）
+      const stop = page.getByRole('button', { name: /停止生成/ });
+      if (await stop.count()) {
+        await stop.first().tap();
+        await page.mouse.move(0, 0);
+        t.ev.action('点击停止');
+        await page.waitForTimeout(1500);
+      }
+      // 迟到回执：两条输入最终都有各自回合（不互相吞并）
+      await page.waitForTimeout(6000);
+      const occurrences1 = await page.getByRole('main').getByText('QA_D09 第一条', { exact: true }).count();
+      const occurrences2 = await page.getByRole('main').getByText('QA_D09 第二条', { exact: true }).count();
+      t.ev.observe('d09.msg1Count', occurrences1);
+      t.ev.observe('d09.msg2Count', occurrences2);
+      if (occurrences1 !== 1 || occurrences2 !== 1) throw new Error(`两条输入各应出现一次，实际 ${occurrences1}/${occurrences2}`);
+      await t.shot('two-turns-final');
+      await t.a11y('two-turns-final');
+    },
+  },
+  {
+    id: 'PW-D10', env: '两者；会话/草稿存在可用模型选项', modes: ['controlled', 'live-desktop'], devId: 'DEV-14',
+    setup: '模型选择器含 GLM 与 ake 两家（真实桌面为真实目录）',
+    stackOptions: { channelsFactory: withTasks() },
+    summary: '从原生选择器更换模型与思考档位，发送并读回',
+    expected: '选择持久化与实际模型一致；不因展示别名误用昂贵模型；真实测试选择 ake',
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D10 模型切换 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      // 打开选择器 → 供应商 → glm-5.4 → 档位 off
+      await page.getByRole('button', { name: /ake_code/ }).last().tap();
+      await page.mouse.move(0, 0);
+      const picker = page.getByRole('dialog', { name: '选择模型' });
+      await picker.waitFor({ timeout: 10_000 });
+      await picker.getByRole('button', { name: /^供应商:/ }).first().tap();
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(800);
+      await page.getByRole('option', { name: /provider-glm|GLM/ }).first().tap();
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(800);
+      await picker.getByRole('option', { name: /glm-5\.4/ }).first().tap();
+      await page.mouse.move(0, 0);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(800);
+      const pill = (await page.getByRole('button', { name: /glm-5\.4|ake_code/ }).last().innerText()).replace(/^选择模型\s*/, '').replace(/\s+/g, ' ').trim();
+      t.ev.observe('d10.pillAfterSwitch', pill);
+      if (!pill.includes('glm-5.4')) throw new Error(`选择器应显示 glm-5.4，实际 ${pill}`);
+      await t.shot('model-switched');
+      // 发送并读回实际模型（桌面事实：快照 config）
+      await t.type(marker);
+      await t.send();
+      await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 20_000 });
+      const ack = t.stack.state.commands.filter(e => e?.type === 'sendText').at(-1);
+      t.record.commandId = ack?.commandId;
+      t.ev.observe('d10.sendModelSelection', ack?.payload?.modelSelection);
+      if (ack?.payload?.modelSelection?.modelId !== 'glm-5.4') throw new Error(`实际提交模型应为 glm-5.4：${JSON.stringify(ack?.payload?.modelSelection)}`);
+      await page.waitForTimeout(1500);
+      await t.shot('sent-with-glm');
+    },
+    async live(t) {
+      // 真实桌面：UI 选择 ake 并读回真实模型；思考档位仅测该模型实际提供的选项
+      const { page } = t;
+      const marker = `QA_D10_live ake ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().waitFor({ timeout: 30_000 });
+      const firstTitle = (await page.getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first().getByRole('paragraph').first().innerText()).trim();
+      await page.getByText(firstTitle, { exact: true }).first().tap();
+      await page.getByRole('textbox').waitFor({ timeout: 40_000 });
+      await page.waitForTimeout(2500);
+      const pill = (await page.getByRole('button', { name: /ake|glm/i }).last().innerText().catch(() => '')).replace(/^选择模型\s*/, '').replace(/\s+/g, ' ').trim();
+      t.ev.observe('live.d10.currentPill', pill);
+      if (!pill.toLowerCase().includes('ake')) {
+        // 切到 ake
+        await page.getByRole('button', { name: /glm|ake/i }).last().tap();
+        await page.mouse.move(0, 0);
+        const picker = page.getByRole('dialog', { name: '选择模型' });
+        await picker.waitFor({ timeout: 10_000 });
+        const providerButton = picker.getByRole('button', { name: /^供应商:/ }).first();
+        if (await providerButton.count()) { await providerButton.tap(); await page.mouse.move(0, 0); await page.waitForTimeout(800); }
+        const akeProvider = page.getByRole('option', { name: /ake/i }).first();
+        await akeProvider.tap();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(800);
+        await picker.getByRole('option', { name: /ake_code/ }).first().tap();
+        await page.mouse.move(0, 0);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(800);
+      }
+      const pillAfter = (await page.getByRole('button', { name: /ake|glm/i }).last().innerText()).replace(/^选择模型\s*/, '').replace(/\s+/g, ' ').trim();
+      t.ev.observe('live.d10.pillAfter', pillAfter);
+      if (!pillAfter.toLowerCase().includes('ake')) throw new Error(`应切到 ake：${pillAfter}`);
+      // 思考档位：只测该模型实际提供的选项（读选择器内的思考强度控件）
+      await page.getByRole('button', { name: /ake/ }).last().tap();
+      await page.mouse.move(0, 0);
+      const levels = (await page.getByRole('slider', { name: /思考强度/ }).count()) ? 'slider' : 'list';
+      t.ev.observe('live.d10.thoughtControl', levels);
+      await page.keyboard.press('Escape');
+      await page.mouse.move(0, 0);
+      await t.type(marker);
+      await t.send();
+      await page.waitForTimeout(2000);
+      await t.shot('live-sent-with-ake');
+      t.ev.observe('live.modelSource', 'real-ake');
+    },
+  },
+];

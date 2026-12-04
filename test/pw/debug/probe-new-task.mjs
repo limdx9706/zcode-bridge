@@ -16,27 +16,22 @@ try {
   await page.getByRole('heading', { name: '选择电脑' }).waitFor({ timeout: 30_000 });
   await page.getByRole('button', { name: /夹具桌面/ }).first().tap();
   await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 40_000 });
-  await page.getByRole('region', { name: '项目' }).getByRole('button', { name: '新建任务', exact: true }).first().tap();
+  await page.waitForTimeout(1500);
+  console.log('home body:', (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 300));
+  await page.getByText('D 组任务甲', { exact: true }).first().tap();
   await page.getByRole('textbox').waitFor({ timeout: 30_000 });
-  await page.keyboard.type('QA 新建任务调试消息');
+  await page.waitForTimeout(1000);
+  console.log('after open subscribes:', JSON.stringify(stack.state.subscriptionIdBySession));
+  await page.keyboard.type('QA_D01 probe message');
   await page.getByRole('button', { name: '发送', exact: true }).tap();
   await page.mouse.move(0, 0);
-  await page.waitForTimeout(6000);
-  console.log('commands:', JSON.stringify(stack.state.commands.filter(Boolean).map(c => ({ type: c.type, sessionId: c.sessionId }))));
-  const allTasks = stack.state.allTasks ?? [];
-  const created = allTasks.find(t => t.taskId?.startsWith('sess_') && t.taskId !== 'sess_fixture-a' && t.taskId !== 'sess_fixture-b' && t.taskId !== 'sess_fixture-c');
-  console.log('created task:', created ? JSON.stringify({ id: created.taskId, title: created.title, titlePlaceholder: created.titlePlaceholder }) : '(无)');
-  console.log('heading:', await page.getByRole('heading', { level: 1 }).allInnerTexts());
-  console.log('data-title:', await page.getByTestId('v4-session-title').getAttribute('data-title').catch(() => '(无)'));
-  // 回首页 → 重进
-  await page.getByRole('button', { name: /返回任务首页/ }).first().tap();
-  await page.mouse.move(0, 0);
-  await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 20_000 });
-  await page.getByText('QA 新建任务调试消息', { exact: true }).first().tap();
-  await page.waitForTimeout(4000);
-  console.log('re-enter heading:', await page.getByRole('heading', { level: 1 }).allInnerTexts());
-  console.log('re-enter data-title:', await page.getByTestId('v4-session-title').getAttribute('data-title').catch(() => '(无)'));
-  console.log('re-enter body:', (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 200));
+  for (const ms of [2000, 5000, 10000]) {
+    await page.waitForTimeout(ms === 2000 ? 2000 : ms - (ms === 5000 ? 2000 : 5000));
+    console.log(`t+${ms}:`, 'subIdBySession=', JSON.stringify(stack.state.subscriptionIdBySession),
+      '| msgs=', (stack.state.sessionMessages?.['sess_d-1'] ?? []).length,
+      '| pageRunning=', await page.getByRole('button', { name: /停止生成/ }).count() > 0,
+      '| body=', (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(-120));
+  }
 } finally {
   await browser.close();
   await stack.stop();
