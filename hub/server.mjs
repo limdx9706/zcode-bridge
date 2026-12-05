@@ -365,6 +365,8 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.webmanifest': 'application/manifest+json',
   '.map': 'application/json',
+  '.wasm': 'application/wasm',
+  '.mjs': 'text/javascript; charset=utf-8',
 };
 const serveStatic = (res, pathname) => {
   const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');

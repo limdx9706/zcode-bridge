@@ -52,6 +52,7 @@
 - **真实帧捕获**：`node tools/capture-real-frame.mjs`（快照契约基准）
 - **官方空服务生成器**：`node tools/gen-official-empty-services.mjs`（产出受检入 git）
 - **维护窗口**：`node tools/candidate-maintain.mjs start|stop|keeper-alive`（DEF-001/002 修复后稳定）
+- **生产链接真实浏览器体检**：`node tools/prod-browser-check.mjs <phone-token>`（手机仿真只读流程：登录→设备→首页→打开会话；输出逐步耗时+资源瀑布+压缩统计）
 - **回滚方法**：镜像回滚=服务器 `docker tag zcode-bridge-hub:rollback-20261205 zcode-bridge-hub:local && docker compose -f hub/compose.yml up -d`；页面回滚=回退 hub/web-dist 目录（build-info.json 记录来源）
 
 ## 六、遗留与限制（全部如实记录，无隐瞒）
@@ -60,6 +61,10 @@
 2. **OBS-01（观察）**：pending 出现触发页面自动 stop，其后 resolve 走慢路径 ~30s（官方 UI 行为，hub 无阻塞）
 3. **DEV-05 远程 scope**：workspaceIdentity/remoteSessionId 开桥拒（官方能力，未接通远程 host）——B07 保持 BLOCKED
 4. **D01/G01/G02 live**：真实桌面正忙时打开长会话 >40s——环境性能限制，受控全 PASS
-5. **已部署（2026-12-05 17:44，用户授权）**：生产容器运行本轮新镜像——buildId `f53a4cde900c-uia4b44451`（外网 build-info.json 实证）、镜像 sha ab5877c823ca、compose 固定 `zcode-bridge-hub:local`；回滚点 `zcode-bridge-hub:rollback-20261205`（= 部署前旧镜像 9ceb3082，`docker tag` + `compose up -d` 即回）；验收：healthz 200、真实调用 2.2s 返回 167 会话（上游重连）、手机令牌 `/v1/devices` 设备 jylbnq89 在线、release-cleanup 已跑（磁盘余 1.9G）。旧 rollback-20261203 tag 由 release-cleanup 按保留策略管理
+5. **已部署（2026-12-05 17:44，用户授权；上线后即时优化见下）**：生产容器运行本轮新镜像——buildId `f53a4cde900c-uia4b44451`（外网 build-info.json 实证）、compose 固定 `zcode-bridge-hub:local`；回滚点 `zcode-bridge-hub:rollback-20261205`（= 部署前旧镜像 9ceb3082）。验收：healthz 200、真实调用 2.2s 返回 167 会话（上游重连）、手机令牌 `/v1/devices` 设备 jylbnq89 在线、release-cleanup 已跑
+   **上线后真实浏览器实测（tools/prod-browser-check.mjs，手机仿真只读流程）与优化**：
+   - 首测暴露两个生产入口缺陷并已修复：① **nginx 未透传 WS 升级头**（`Connection ""` 清空、无 Upgrade）——页面 `wss://…/ws2` 握手必败、卡在设备→首页（live 测试走本地直连不经 nginx，故此前未暴露）；修复=站点级 `/ws2/` location + `map $http_upgrade` 透传（deploy/deploy.sh 同步更新）。② **nginx 未压缩代理响应**（全局 gzip 只压 text/html 且 gzip_proxied 默认 off）——7.3MB 入口 JS 裸传 ~20s、浏览器首开超时；修复=站点级 gzip_proxied any + gzip_types（7.31MB→2.17MB，3.4×）。③ hub MIME 缺 `.wasm/.mjs`（4.3MB 预览 wasm 裸传+无法流式编译）——已补（gzip 后 4.35MB→1.70MB），npm test 75/75 复验
+   - 修复后全流程实测 PASS：打开链接→设备列表 10.6s（首访含 JS 下载；二次访问命中 immutable 缓存免下载）→ 选设备→任务列表 3.6s → 打开会话→输入框 2.2s；令牌 URL 清除 ✓；73 请求传输 3.7MB（解压 13.2MB）、无 >10KB 未压缩响应、无 pageerror
+   - 已知观察：首页「已置顶」区的定时任务行点击无导航（与 PW-C07 同型，开桥不可达的工作区行页面无反应）；长会话在桌面忙时打开慢（D01 已记录的环境限制）
 6. **J01 目标偏差（过程项，2026-12-05 监督会话核实）**：真实附件链路测试误以监督会话 sess_378d28d9 为目标（tools/j01-live.mjs 旧版按标题「继续执行 sess_c93f6c07 会话」打开会话），带附件消息真实送达并触发一次非 ake 模型回合，违反"真实模型回合只用精确 ake 模型和专用 QA 会话"约束。功能证据有效（接收侧确认附件完整送达、关联正确），结论不变；**不重测**——重开独占窗口为结论不变的用例重新引入桌面/生产切换风险，成本不成比例；两脚本已加守卫（硬性拒绝监督/执行会话标题）并改指向专用 QA 会话（QA_J01_live / QA_J03_live，可经 argv 覆盖），如需按约束重测走 runbook §3 窗口即可
 7. **QA 资源残留与清理（2026-12-05）**：① **监督会话残留一条 J01 测试消息**（j01-attachment.txt 附件+一条回复），无法删除，如见此消息为测试残留；② 测试进程泄漏已清理：受控 hub（PID 81025，:20716，临时数据目录）与 4 个周五起卡死的 ws2-bounds 测试进程；清理时误杀一个 Codex stdio MCP 服务进程（mcp/server.mjs，由 Codex Desktop 按 config.toml 自行重启，无持久影响）

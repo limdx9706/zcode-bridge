@@ -57,7 +57,13 @@ echo "    hub 已在 127.0.0.1:${PORT} 就绪"
 
 write_nginx() {
   # $1 = full | http-only
+  # WS 升级映射：页面经 wss://…/ws2/terminal 连 hub，nginx 必须透传 Upgrade 头
+  #（2026-12-05 实测：缺 Upgrade 透传时 ws2 握手必败，页面卡在设备→首页）。
   sudo tee "${NGINX_SITE}" >/dev/null <<EOF
+map \$http_upgrade \$connection_upgrade {
+    default upgrade;
+    ''      '';
+}
 server {
     listen 80;
     server_name ${DOMAIN};
@@ -74,7 +80,25 @@ server {
     ssl_certificate_key ${LIVE_DIR}/privkey.pem;
     include /etc/letsencrypt/options-ssl-nginx.conf;
     client_max_body_size 256k;
+    # 入口 JS 7.3MB：不压缩首屏要 ~20s。全局 gzip 只压 text/html 且 gzip_proxied 默认 off，
+    # 代理响应必须在站点级显式开启（2026-12-05 实测 7.3MB→~1.8MB）。
+    gzip on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types text/javascript application/javascript application/json text/css image/svg+xml application/wasm;
     add_header Strict-Transport-Security "max-age=31536000" always;
+    # WebSocket（页面 ws2 通道）：必须 Upgrade/Connection 升级透传 + 长读超时
+    location ^~ /ws2/ {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$connection_upgrade;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
     location / {
         proxy_pass http://127.0.0.1:${PORT};
         proxy_http_version 1.1;
