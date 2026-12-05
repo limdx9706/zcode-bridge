@@ -273,7 +273,7 @@
 | PW-B06 live | PASS | - | 真实项目分组 |
 | PW-C01/C02 live | C01 PASS；C02 PASS（重跑）/首跑超时同 D01 原因 | - | 真实项目/任务列表；浏览器返回 |
 | PW-C04 live | FAIL→用例修正后重跑中 | real-ake | 真实新建+首发 |
-| PW-D01 live | BLOCKED(真实桌面性能) | real-ake | 打开既有长会话 textbox 40s 未出现（桌面 166 会话+正忙）；E07/D10 live 的新建会话发送已实证发送链路 |
+| PW-D01 live | BLOCKED→**降级为瞬态（2026-12-05 生产复测）** | real-ake | 维护窗口首跑时桌面正忙活跃流式致 textbox 40s 未现；**生产复测（tools/prod-browser-check.mjs）：同一超长会话 3.1s 打开就绪**——40s 为桌面忙时瞬态，非长会话固有瓶颈 |
 | PW-D05/D10 live | PASS | real-ake | guide 插话/ake 切换读回 |
 | PW-E07 | **PASS** | real-ake | **真实 ake AskUserQuestion：页面回答"好"，Codex 通道确认两端一致**（截图 04-interaction-card.png） |
 | PW-F01 live | PASS | real-ake | 真实流式回复 |

@@ -38,21 +38,32 @@ try {
   mark('选设备→首页任务列表', t0); t0 = Date.now();
   await shot('02-home');
 
-  // 打开会话（只读：只进入渲染，不发送）。优先小型 QA 会话（QA确认收到测试，列表深处需展开）；
-  // 「已置顶」区的定时任务行点击无导航（与 PW-C07 同型），禁止 tap 置顶区。
-  const qaRow = page.getByText(/QA.*确认收到测试/, { exact: false }).first();
-  for (let r = 0; r < 40 && !(await qaRow.count()); r += 1) {
-    const more = page.getByRole('button', { name: /显示更多/ }).first();
-    if (!(await more.count())) break;
-    await more.tap(); await page.mouse.move(0, 0); await page.waitForTimeout(250);
+  // 打开会话（只读：只进入渲染，不发送）。argv[3]=标题正则：直接开匹配行（诊断用）；
+  // 否则优先小型 QA 会话，「已置顶」区的定时任务行点击无导航（与 PW-C07 同型），禁止 tap 置顶区。
+  const TITLE_RX = process.argv[3] ? new RegExp(process.argv[3]) : null;
+  let row;
+  if (TITLE_RX) {
+    row = page.getByText(TITLE_RX, { exact: false }).first();
+    for (let r = 0; r < 40 && !(await row.count()); r += 1) {
+      const more = page.getByRole('button', { name: /显示更多/ }).first();
+      if (!(await more.count())) break;
+      await more.tap(); await page.mouse.move(0, 0); await page.waitForTimeout(250);
+    }
+    report.openedTarget = `标题匹配 ${process.argv[3]}`;
+  } else {
+    const qaRow = page.getByText(/QA.*确认收到测试/, { exact: false }).first();
+    for (let r = 0; r < 40 && !(await qaRow.count()); r += 1) {
+      const more = page.getByRole('button', { name: /显示更多/ }).first();
+      if (!(await more.count())) break;
+      await more.tap(); await page.mouse.move(0, 0); await page.waitForTimeout(250);
+    }
+    row = qaRow;
+    if (!(await row.count())) {
+      row = page.getByRole('region', { name: '项目' }).getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first();
+      report.openedTarget = '项目区首行';
+    } else { report.openedTarget = 'QA小会话'; }
   }
-  let row = qaRow;
-  let budget = 90_000;
-  if (!(await row.count())) {
-    row = page.getByRole('region', { name: '项目' }).getByRole('listitem').filter({ has: page.getByRole('paragraph') }).first();
-    budget = 150_000; // 兜底=项目区首行（常为超长会话，D01 已知慢）
-    report.openedTarget = '项目区首行';
-  } else { report.openedTarget = 'QA小会话'; }
+  let budget = 120_000;
   let tRow = Date.now();
   try { await row.waitFor({ timeout: 60_000 }); } catch (e) {
     report.homeA11y = String(await page.locator('body').ariaSnapshot().catch(() => '')).slice(0, 1500);
@@ -62,6 +73,9 @@ try {
   steps.push({ name: '目标行出现', ms: Date.now() - tRow }); t0 = Date.now();
   await row.tap();
   await page.mouse.move(0, 0);
+  await page.waitForTimeout(1500);
+  report.postTapA11y = String(await page.locator('body').ariaSnapshot().catch(() => '')).slice(0, 1200);
+  await shot('03a-after-tap-1.5s');
   try {
     await page.getByRole('textbox').first().waitFor({ timeout: budget });
   } catch (e) {
