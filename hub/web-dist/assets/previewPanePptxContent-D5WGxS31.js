@@ -1,0 +1,1 @@
+import{n as e}from"./index-XTRm61ne.js";export{e as PptxPreviewContent};

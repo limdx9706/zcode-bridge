@@ -93,9 +93,9 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-B01 | PASS(受控) | 两者 | 在线/离线分组与计数；离线入口 disabled 不可连；失败态+重试；空态官方文案；恢复 | …/PW-B01/attempt-* | |
+| PW-B01 | PASS(受控) | 两者 | 在线/离线分组与计数；离线入口 disabled 不可连；失败态+重试；空态官方文案；恢复。刷新完成以"在线组消失"为信号；中继报离线后列表取探测答案（DEF-019，0.4.3） | …/PW-B01/attempt-* | |
 | PW-B02 | PASS(受控) | 受控 | 设备切换后名称/列表/消息/发送目标全随选择；命令只到所选设备 | …/PW-B02/attempt-* | |
-| PW-B03 | PASS(受控) | 受控 | 同 MID 2 连接弹层（官方文案实证）；按 ID 依次打开两窗口内容 | …/PW-B03/attempt-* | |
+| PW-B03 | PASS(受控) | 受控 | 同 MID 2 连接：列表"在线 2 个连接"、官方弹层列出两窗口、按 ID 依次打开各自内容（页面端口展开逐连接记录，DEF-020，0.4.3） | …/PW-B03/attempt-* | |
 | PW-B04 | PASS(受控) | 受控 | A 延迟 2.5s：切 B 后 A 迟到回包不污染 B；目标仍为 B | …/PW-B04/attempt-* | |
 | PW-B05 | PASS(受控) | 受控 | 同路径两设备：草稿互不覆盖；Recent 分离；草稿不产生命令 | …/PW-B05/attempt-* | |
 | PW-B06 | PASS(受控) | TODO | 跨项目工作区导航正确；桌面任务不被手机导航切换 | …/PW-B06/attempt-* |
@@ -119,16 +119,16 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-D01 | PASS(受控)+live 待窗口 | 两者 | 唯一消息一次/ACK accepted/回复可识别/复位；Codex history 对账末条 assistant | …/PW-D01/attempt-* |
+| PW-D01 | PASS(受控)+live 待窗口 | 两者 | 唯一消息一次/ACK accepted/回复可识别/复位；Codex history 对账末条 assistant。用户消息次数在输入框复位后统计 | …/PW-D01/attempt-* |
 | PW-D02 | PASS(受控) | 受控 | 空白不发（禁用）；多行/中文/emoji/Markdown/2000 字保真；无横向溢出 | …/PW-D02/attempt-* |
 | PW-D03 | PASS(受控) | 受控 | 双击发送恰好 1 条命令（不同 commandId 计数）；消息出现一次 | …/PW-D03/attempt-* |
 | PW-D04 | PASS(受控) | 受控 | 运行中（placeholder=排队）提交；envelope 到达+accepted；投递语义经路由键 | …/PW-D04/attempt-* |
 | PW-D05 | PASS(受控)+live 待窗口 | 两者 | guide 插话提交；UI 不硬称即时打断；live 用 ake 真实运行中插话 | …/PW-D05/attempt-* |
 | PW-D06 | PASS(受控) | 受控 | 延迟 6s：窗口内无提前回复；按本次 inputId 对账恰好 1 条新回复 | …/PW-D06/attempt-* |
 | PW-D07 | PASS(受控) | 受控 | 桌面 rejected：失败可见不伪造已发；草稿可重试；解除后重发成功 | …/PW-D07/attempt-* |
-| PW-D08 | PASS(受控) | 受控 | 发送后刷新：桌面恰好 1 条；Codex history 对账；页面恢复不重发；落点两形态兼容 | …/PW-D08/attempt-* |
+| PW-D08 | PASS(受控) | 受控 | 桌面接纳命令后立刻刷新（下游 ACK 丢失）：桌面恰好 1 条；Codex history 对账；页面恢复不重发；落点两形态兼容 | …/PW-D08/attempt-* |
 | PW-D09 | PASS(受控) | 受控 | 两条输入各自回合完成（1/1）；停止按钮按实际状态更新 | …/PW-D09/attempt-* |
-| PW-D10 | PASS(受控)+live 待窗口 | 两者 | 供应商二级菜单切 glm-5.4；envelope.modelSelection 断言；live 切 ake 读回真实档位 | …/PW-D10/attempt-* |
+| PW-D10 | PASS(受控)+live 待窗口 | 两者 | 供应商二级菜单切 glm-5.4；以桌面台账为准等 sendText 到达后断言 envelope.modelSelection；live 切 ake 读回真实档位 | …/PW-D10/attempt-* |
 
 ### 5.5 回答问题与审批
 
@@ -159,14 +159,14 @@
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
 | PW-G01 | PASS(受控) | TODO | 交错读取无恢复风暴；桥销毁有限；Codex 正常 | …/PW-G01/attempt-* |
-| PW-G02 | PASS(受控) | TODO | 双端输入各自一次、历史双在、手机可继续 | …/PW-G02/attempt-* |
+| PW-G02 | PASS(受控) | TODO | 双端输入各自一次、历史双在、手机可继续（夹具定向快照 / resync 身份对齐桌面后，复现循环 10/10） | …/PW-G02/attempt-* |
 | PW-G03 | PASS(受控) | TODO | 屏障排序：C1 先于后发手机请求 dispatch；页面完成 | …/PW-G03/attempt-* |
 | PW-G04 | PASS(受控) | TODO | Codex 读+发送在手机 8s 回合内完成（不等回合）；调度合规 | …/PW-G04/attempt-* |
 | PW-G05 | PASS(受控) | TODO | 手机刷新/关闭/重登；Codex 读/发正常 | …/PW-G05/attempt-* |
 | PW-G06 | PASS(受控) | TODO | 手机切 B 后 Codex 默认目标稳定为 A；不串设备 | …/PW-G06/attempt-* |
 | PW-G07 | PASS(受控) | TODO | W2 打开；W1 稳定；迟到回包不串 scope | …/PW-G07/attempt-* |
 | PW-G08 | PASS(受控) | TODO | Codex attach/send/detach 后手机实时订阅仍工作；反向亦然 | …/PW-G08/attempt-* |
-| PW-G09 | PASS(受控) | TODO | 双手机+Codex 三端隔离；草稿独立；退出不影响他端 | …/PW-G09/attempt-* |
+| PW-G09 | PASS(受控) | TODO | 双手机+Codex 三端隔离；草稿独立；退出不影响他端；订阅引用只属于仍在线的页面桥（staleRefs=[]，强断言） | …/PW-G09/attempt-* |
 | PW-G10 | PASS(受控) | TODO | 依赖继承 inherited=true 实证（两档窗口）；OBS-01 观察项 | …/PW-G10/attempt-* |
 | PW-G11 | PASS(受控) | TODO | 队列有界（≤128）；ACK 不饿死；清空后手机继续 | …/PW-G11/attempt-* |
 | PW-G12 | PASS(受控) | TODO | 伪装 actor/priority/admin 均拒（401/404）；合法操作可用 | …/PW-G12/attempt-* |
@@ -176,14 +176,14 @@
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
 | PW-H01 | PASS(受控) | TODO | 离线草稿保留；恢复后发送成功 | …/PW-H01/attempt-* |
-| PW-H02 | PASS(受控) | TODO | 订阅存活/消息不重复/销毁重建恢复（数据层；DEF-015 页面空白已知） | …/PW-H02/attempt-* |
+| PW-H02 | PASS(受控) | TODO | 订阅存活/消息不重复/销毁重建恢复：重进同一会话后历史消息与增量 A 完整、增量 C 实时渲染（强断言；DEF-015 闭环） | …/PW-H02/attempt-* |
 | PW-H03 | PASS(受控) | TODO | 短断线：消息一次不重发；订阅恢复（实时或刷新） | …/PW-H03/attempt-* |
 | PW-H04 | PASS(受控) | TODO | 硬故障：已接纳命令新代对账一次；迟到回包不重复 | …/PW-H04/attempt-* |
 | PW-H05 | BLOCKED(受控限制) | TODO | 受控栈无法制造预算耗尽前提（fixture 重连过快）；需真实窗口 | …/PW-H05/attempt-* |
 | PW-H06 | PASS(受控) | TODO | hub 重启后页面继续；草稿保留；未知命令对账不重发 | …/PW-H06/attempt-* |
 | PW-H07 | PASS(受控) | TODO | 版本变化：页面状态明确；未提交输入保留 | …/PW-H07/attempt-* |
 | PW-H08 | PASS(受控) | TODO | W2 scope 失效恢复；面板可操作无 Unknown channel 超时 | …/PW-H08/attempt-* |
-| PW-H09 | PASS(受控) | TODO | 多页面清理后 Codex 仍可用；refs 回落（等待传播链） | …/PW-H09/attempt-* |
+| PW-H09 | PASS(受控) | TODO | 多页面清理后 Codex 仍可用；关闭全部手机页面后订阅引用 6→0、上游收到退订（强断言；DEF-009 闭环） | …/PW-H09/attempt-* |
 
 ### 5.9 页面效果与手机可操作性
 
@@ -322,3 +322,26 @@
 | 版本 | DONE | 0.4.2（package.json / package-lock / hub / CLI / stdio serverInfo） | test/version-consistency.test.mjs |
 
 真实桌面补验（0.4.2 部署后）：wool/glm-5.3-flash 新建 QA 会话（yolo）→ 多选题 `options` 代答，模型复述“A, C”；单题表单 `text` 自定义回答，模型复述“Go”；让模型调 Bash 跑 `date`，全程无 permission 弹窗、工具直接执行。设备按 mid 路由：`list/status --device <第二台>` 取到第二台的 108 条会话与设备上下文。`npm test` 102/102。
+
+## DEF-015 修复与回归（0.4.3 / 0.4.4，2026-12-08）
+
+| 编号 | 状态 | 行为 | 证据 |
+| --- | --- | --- | --- |
+| DEF-015 / DEF-009 页面断开释放订阅 | DONE(受控+生产) | 页面断开即摘除其订阅引用，归零的条目向上游退订；重连同会话按新订建立（自带首帧快照）；订阅 owner 取完整 bridgeSessionId | test/bridge-gateway.test.mjs 新增 6 条；tools/def015-trace.mjs；生产 tools/def015-prod-check.mjs RENDERED |
+| 共享订阅快照失败分类处置 | DONE(受控) | 订阅级故障如实拒绝：上游判 notOwned → 条目作废、后来者按新订重建；原消费者的 resync 得到 notOwned 走官方"重新订阅"自愈；其他订阅级错误撤销本次加入并抛给调用方。连接级失败（上游断连 / 换代窗口）只记日志、按已排上处理（0.4.4）。同 topic 并发首订串行化 | 同上单测「notOwned 作废重建」「错误如实透出」「并发首订串行化」「在途断开」「连接级失败不抛给页面」 |
+| DEF-019 设备在线状态 | DONE(受控+生产) | 组内有明确探测答案（行里 online 为 true/false）就以它为准，全部无结论才回退到上游连接快照 | test/multi-target.test.mjs 新增 1 条（还原旧写法即失败）；生产 /v1/devices 4 组 |
+| DEF-020 多窗口选择层 | DONE(受控) | 页面设备端口把 hub 的合并行按 connections 展开成官方逐连接记录，同一台电脑多窗口时弹连接选择层；/v1/devices 接口形状不变 | PW-B03 PASS ×2；PW-B 组 7/7 |
+| 全量受控 PW | DONE | 78 条执行：76 PASS / 2 FAIL（PW-C08、PW-H04），两条均已定性——C08 为用例竞态（任务行出现后首轮加载的后续刷新落在删除之后，加"等首页落定"前置后单独复跑 3/3 PASS）；H04 为既有的硬故障恢复缺口（DEF-021，修复前提交同样复现，单独复跑约五成通过）。此前两轮全量（13654ff 76/78；夹具修正后 75/78）的其余失败（D08/D10/G02/J07/J08）均已逐条处理并单独复跑 3/3 PASS（PW-H04 为既有恢复缺口的偶发，见缺陷台账 DEF-021） | .local/mobile-native/…/PW-*/attempt-* |
+| 生产部署与验收 | DONE | 0.4.3（13654ff）→ 0.4.4（d20ec30；hub / CLI / stdio / package 一致）、页面 buildId d20ec30a247b-ui6ee88b61；回滚 tag rollback-20261208-v042（=0.4.2） | 外网 /v1/status、/build-info.json、/v1/devices、/v1/admin/observe |
+| 版本 | DONE | 0.4.4（package.json / package-lock / hub / CLI / stdio serverInfo） | test/version-consistency.test.mjs |
+
+真实桌面补验（0.4.3 与 0.4.4 部署后各一遍，结论一致；只读导航、不产生模型回合；专用 QA 会话「QA_MCP_S6B_0255…」验后已重新归档）：
+首次打开 5 条消息 4.6s；reload → 落回首页 → 重进会话，5 条消息渲染 3.7s；第二个 tab 加入共享订阅
+（hub 调试日志：强制快照 resync 成功、快照送达）渲染 4.1s，首个 tab 消息保持；全部页面关闭后
+`/v1/admin/observe` bridges=0、subscriptions=[]。新旧 hub 页面启动 A/B 五次同档（任务列表 4.4–5.0s、
+目标行 8.7–9.8s、打开会话 2.0–2.6s）。
+
+验收期间临时经 compose 覆盖打开 hub 调试日志（ZCODE_HUB_DEBUG=1，只记调用名 / 主题 / 字节数），结束后已移除并确认容器内为空。
+0.4.4 复验：首次打开 5 条消息 4.2s；reload → 重进渲染 2.9s；第二个 tab 渲染 5.5s、首个 tab 保持；关闭后订阅归零。
+观察项 OBS-03（桌面繁忙时动作通道回执缓慢）、OBS-04（Codex 数据层直接订阅，待专项验证）与待修缺陷 DEF-021
+（上游桥被动丢失后 hub 不主动重连）见缺陷台账。`npm test` 110/110。

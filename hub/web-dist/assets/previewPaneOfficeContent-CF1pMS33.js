@@ -1,0 +1,1 @@
+import{t as e}from"./index-XTRm61ne.js";export{e as PreviewPaneOfficeContent};

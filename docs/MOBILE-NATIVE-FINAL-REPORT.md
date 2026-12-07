@@ -45,6 +45,9 @@
 | DEF-001~008 | 维护控制器/broker/设备入口等 | 39c39cb..a166ddf 各条（台账含 rerun 证据） |
 | DEF-016 (P1) | 多设备账号设备列表只显示一台（登记制 vs 官方账号级） | a50786d（账号级合并+ticket 按需自动登记；生产实证 4 组设备可见、第二台 Windows 桌面 D:\AI 上游连通；npm test 76/76） |
 | DEF-017 (P1) | 置顶定时任务行点击无反应（导航 intent 被 inWindow 列表过度限制） | 5065b21（按官方 prepareProjectWorkspace 语义放行 intent 开桥；CDP 抓包实证 open→ready、会话历史全渲染） |
+| DEF-015 / DEF-009 (P2) | 页面 reload 重进同会话空白：页面断开不释放订阅引用、共享订阅强制快照失败被吞成成功 ack、订阅 owner 身份截短碰撞 | 13654ff（0.4.3；broker 导出 dropClient、快照失败如实拒绝并作废重建、并发首订串行化、owner 取完整 bridgeSessionId）；d20ec30（0.4.4；连接级失败按已排上处理） |
+| DEF-019 (P2) | 设备列表在线状态被仍连着的上游连接覆盖（中继已报离线仍显示在线） | 13654ff（listDevices：有明确探测答案以它为准，全部无结论才回退连接快照） |
+| DEF-020 (P2) | 同一台电脑多窗口时手机页不弹窗口选择层、直连首个窗口（窗口二进不去） | 13654ff（页面设备端口把合并行展开成官方逐连接记录；/v1/devices 接口不变） |
 | DEF-018 (P2) | 页面归档/置顶/建工作区请求被 hub 静默丢弃（unrouted） | f9e6422（官方 action 通道透传 + /v1/admin/task-archive 批量端点；10 条远控 QA 测试会话归档 10/10、零误伤） |
 
 ## 五、交付物与复现命令
@@ -60,7 +63,8 @@
 
 ## 六、遗留与限制（全部如实记录，无隐瞒）
 
-1. **DEF-015 (P2 OPEN)**：页面 reload 重进同会话偶现空白视图（数据层无损）——受控栈稳定复现，待前端定位
+1. **DEF-015 (P2) 已闭环（0.4.3，2026-12-08）**：页面 reload 重进同会话空白——根因在 hub 订阅生命周期（页面断开清理未执行、共享订阅强制快照失败时回成功 ack、订阅 owner 身份截短碰撞、夹具 resync 归属校验恒 notOwned），修复与验收见 §七
+   **DEF-021 (P2 OPEN)**：上游桥被动丢失后 hub 不主动重连（未接 relay 的 onState），页面停在"upstream disconnected"错误态、硬故障恢复偶发不自动重连——修复前即存在（PW-H04 修复前 4/5、现约五成），与 0.4.3 的订阅修复无关；修复方向见缺陷台账
 2. **OBS-01（观察）**：pending 出现触发页面自动 stop，其后 resolve 走慢路径 ~30s（官方 UI 行为，hub 无阻塞）
 3. **DEV-05 远程 scope**：workspaceIdentity/remoteSessionId 开桥拒（官方能力，未接通远程 host）——B07 保持 BLOCKED
 4. **D01/G01/G02 live 首跑超时已定性为瞬态（2026-12-05 生产复测）**：维护窗口首跑时桌面正忙活跃流式回合致打开慢；生产复测同一超长会话 **3.1s** 打开就绪、另一超长会话（监督会话）2.2s——非长会话固有瓶颈，桌面闲/轻载下正常
@@ -91,3 +95,4 @@
 - **评审修复（0.4.1，2026-12-07；已部署）**：作答前对照权威 pending 校验（多选数组、多题一次答多题、选项外 `invalid-option`、读不到 pending 即 `state-unavailable`）；按 `device_mid` 选设备取在线窗口；客户端用到 `device`/`include_state` 先核对 hub `capabilities`（旧 hub → `hub-upgrade-required`）；`mcp --device` 生效；status/devices 回执标注所选设备；stop `noop` ack → `not-running`。`npm test` 101/101、PW-J06/J09 PASS；外网 0.4.1 验收全过，回滚点 `rollback-20261207-v040`=0.4.0。
 - **MCP 路径全程完全访问（0.4.2，2026-12-07）**：MCP 新建会话直接以 yolo 建立，操作既有会话时若不在 yolo 且空闲则自动切 yolo（进行中不切，下一空闲轮生效）——工具调用不审批、不弹窗；permission 类 pending 不进 `include_state`/`awaiting-input`、`resolve_interaction` 对其回 `interaction-kind-unsupported` 不发命令，MCP 调用方只看到 userInput（AskUserQuestion）类。`npm test` 102/102；真实桌面补验：wool 多选/自由文本代答成功、调 Bash 跑 `date` 全程无 permission 弹窗。版本 0.4.2（hub/CLI/stdio/package 一致）。
 - **手机页模式切换 UI 移除（2026-12-07）**：手机页构建源从 `zai-org/ZCode` 固定提交切到自有 fork `limdx9706/ZCode@bridge-mobile`（main 每小时自动快进同步上游、补丁打在 bridge-mobile 分支）。fork 补丁移除 `ConversationComposer` 中 `V4ComposerModeSwitch` 渲染——composer 工具栏不再显示模式选择下拉菜单（build/guarded/yolo/plan），会话始终以 yolo（完全访问）运行（hub 0.4.2 服务端强制）。构建验证：`V4ComposerModeSwitch` 与 `ChatModeSwitchControl` 均被 tree-shake 出 bundle（0 引用）；buildId `0fa6eb6bedd5-ui6ee88b61`、`uiSource: limdx9706/ZCode@bridge-mobile`；浏览器体检 3 步全过（设备→首页→会话 2.3s），a11y 快照无模式选择元素。回滚 tag `rollback-pre-modeswitch`。
+- **页面断开释放订阅与重进恢复（0.4.3，2026-12-08；提交 13654ff，已部署）**：broker 对外导出 dropClient，引用 / 条目 / 帧源记账同步完成，归零的条目向上游退订；共享订阅的强制快照失败如实拒绝——上游判 notOwned 时作废条目、后来者按新订重建（新订阅自带首帧快照），原消费者的 resync 得到 notOwned 走官方"重新订阅"自愈；同 topic 并发首订串行化；订阅 owner 取完整 bridgeSessionId。同批修复 DEF-019（设备在线状态取中继探测答案）与 DEF-020（多窗口连接选择层，页面端口展开逐连接记录）。`npm test` 109/109；全量受控 PW 78 条执行 76 PASS / 2 FAIL（PW-C08、PW-H04），两条均已定性——C08 为用例竞态（任务行出现后首轮加载的后续刷新落在删除之后，加"等首页落定"前置后单独复跑 3/3 PASS）；H04 为既有的硬故障恢复缺口（DEF-021，修复前提交同样复现，单独复跑约五成通过）。此前两轮全量（13654ff 76/78；夹具修正后 75/78）的其余失败（D08/D10/G02/J07/J08）均已逐条处理并单独复跑 3/3 PASS；PW-H02 / H09 / G09 改为强断言。生产验收（tools/def015-prod-check.mjs，专用 QA 会话）：首次打开 4.6s、reload 后重进渲染 3.7s、第二个 tab 经共享订阅渲染 4.1s、全部关闭后订阅归零；新旧 hub 页面启动 A/B 同档。版本 0.4.3（13654ff）→ 0.4.4（d20ec30：强制快照的连接级失败按已排上处理，只对订阅级故障如实拒绝；夹具对齐桌面——定向快照、resync 身份只校验带回字段）；生产 0.4.4，页面 buildId d20ec30a247b-ui6ee88b61，回滚 tag `rollback-20261208-v042`（=0.4.2）。待修：DEF-021（上游桥被动丢失后 hub 不主动重连，硬故障恢复偶发）。观察项 OBS-03（桌面繁忙时动作通道回执缓慢）、OBS-04（Codex 数据层直接订阅，待专项验证）记入缺陷台账。

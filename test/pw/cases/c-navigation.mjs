@@ -652,6 +652,11 @@ export default [
       await t.login();
       await t.openDevice();
       await page.getByText('将被删除的任务', { exact: true }).waitFor({ timeout: 20_000 });
+      // 等首页首轮加载完全落定，再让桌面删除：首次加载的后续刷新若落在删除之后，会把这条
+      // "陈旧入口"刷掉，点击就无处可点（机器越慢越容易撞上）
+      await page.getByText('加载中...', { exact: true }).waitFor({ state: 'detached', timeout: 20_000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      await page.getByText('将被删除的任务', { exact: true }).waitFor({ timeout: 20_000 });
       // 桌面侧删除（不通知 → 页面保留陈旧入口）
       t.stack.state.removeTask('sess_gone-1', { notify: false });
       await page.getByText('将被删除的任务', { exact: true }).tap();

@@ -168,18 +168,23 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   ack 带 result.inputId，回复按 inputId 对账 replied。真实窗口 CLI send 在下一窗口
   随 PW-J06 一并复验（关闭依据=受控复验；真实复验结论记入 PW-J06）。
 - closedAt: 2026-12-04（受控复验）
-### ### DEF-009 · P2 · 页面断开不释放 broker 订阅引用（refs 只增不减）
+### ### DEF-009 · P2 · 页面断开不释放 broker 订阅引用（refs 只增不减）——已修复闭环
 
-- defectId: DEF-009 / severity: P2 / relatedCases: PW-B 组（断线恢复）、RVT-02 / foundAtSha: 本轮真实窗口联调（2026-12-04）
+- defectId: DEF-009 / severity: P2 / relatedCases: PW-H09、PW-G09、PW-H02 / foundAtSha: 本轮真实窗口联调（2026-12-04）
 - observed: 候选 hub /v1/admin/observe 中 conversation 订阅 refs 累积 6 个已死页面
   （page-01596081…page-f90bd702，均为 socket-close 后的 term 会话）；上游订阅永不退订。
-- rootCause: bridge-gateway.dispose 不通知 broker 摘除该页面的 ownerId 引用；
-  unsubscribeImpl 只在页面主动退订时走。共享上游订阅的引用计数泄漏 → 上游
-  订阅/帧源常驻。
-- 修复: subscription-broker.mjs 增 dropClient(ownerId)（releaseOwnerFromSub 共享
-  归零释放逻辑），bridge-gateway.dispose 调用之。
-- rerun: npm test 58/58。
-- closedAt: 2026-12-04（dropClient 接线后 observe refs 回落；PW-H09 清理验证）
+  生产实证（2026-12-08，修复前）：`bridges=[]`（无在线页面）时仍有 3 条订阅挂在 page-bridge-3 / page-bridge-5。
+- rootCause: bridge-gateway.dispose 用 broker.dropClient 摘除该页面的 ownerId 引用，而 dropClient 只在
+  broker 内部定义、没放进对外返回对象——调用抛 TypeError，被 dispose 的 catch 吞掉，页面断开清理不执行；
+  unsubscribeImpl 只在页面主动退订时走。共享上游订阅的引用计数泄漏 → 上游订阅/帧源常驻。
+- 修复 (13654ff)：
+  1) subscription-broker.mjs 对外导出 dropClient；引用/条目/帧源记账同步完成（releaseOwnerFromSub），
+     归零的条目向上游退订；gateway dispose 的清理失败落日志；
+  2) 帧源随订阅条目挂/放各一次（attach/detachFrameSource）——同族同工作区的上游监听随最后一个条目释放；
+  3) 订阅 owner 身份取完整 bridgeSessionId（取前 8 位时只有 16 种取值，两个页面会撞成同一 owner）。
+- verified: test/bridge-gateway.test.mjs「页面断开即释放其订阅」「订阅 owner 取完整 bridgeSessionId」；
+  PW-H09（3 个页面关闭后 refs 6→0、上游退订 2 次，强断言）；PW-G09（引用只属在线页面桥，staleRefs=[]，强断言）。
+- closedAt: 2026-12-08（随 DEF-015 修复落地）
 
 ### ### DEF-010 · P1 · 上游队列 drain 无单任务超时（一次挂死=全队列停摆）
 
@@ -282,16 +287,40 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   若真实桌面复现且影响体验，属官方 UI 行为——如实记录不阻断交付。
 - status: OPEN（观察项，非阻断）
 
-### ### DEF-015 · P2 · 页面 reload 重进同一会话偶现空白会话视图（快照数据已到但未渲染）
+### ### DEF-015 · P2 · 页面 reload 重进同一会话偶现空白会话视图（快照数据已到但未渲染）——已修复闭环
 
-- defectId: DEF-015 / severity: P2 / relatedCases: PW-H02（销毁重建恢复） / foundAtSha: 9579b11
-- observed: PW-H02 三轮 reload→重进同一任务，会话页空白（无消息、无错误边界、无 pageerror/console error）；
-  同期 Codex history 对账含全部消息（数据层无损）；内存复现测试（store 层）重订阅快照带增量行完全正常。
-- reproduction: 会话打开→推增量 A/B→开第二个 tab→关闭→reload→重进任务 → 空白。多轮 reload 重试均复现。
-- 分析: 快照数据完整（store 层与 history 双重实证），页面未渲染。候选：keep-warm 复用条目的
-  store 与新订阅的 activate 竞态；或页面 reload 后 ZCodeIntlProvider/context 重建顺序问题。
-  非阻断主流程（重进其他任务/再刷新可恢复——E05/C03 场景正常）。
-- status: OPEN（登记待修；H02 断言调整为"数据层恢复 + 页面空白已知问题"）
+- defectId: DEF-015 / severity: P2 / relatedCases: PW-H02（销毁重建恢复）、PW-H09、PW-G09 / foundAtSha: 9579b11
+- observed: PW-H02 reload→重进同一任务，会话页空白：标题栏在、消息区 0 条、模型名缺失；无错误边界、无 pageerror /
+  console error。同期 Codex history 对账含全部消息（数据层无损）。受控栈稳定复现。
+- rootCause（hub/subscription-broker.mjs、hub/bridge-gateway.mjs，2026-12-08 定位，`ZCODE_HUB_DEBUG` 链路日志 +
+  `/v1/admin/observe` 实证）：
+  1) 页面断开清理不执行（DEF-009：dropClient 未导出，dispose 里的调用被 catch 吞掉）——已死页面的引用永久残留；
+  2) 残留引用让后来者订阅同一会话时走"共享订阅"分支：不新建上游订阅，初始状态依赖一次强制快照（上游 resync）；
+  3) 该强制快照失败时 broker 吞掉上游错误、照样回 `mode:'snapshot'` 的成功 ack。官方 store 依赖 resync **抛出**
+     `fault.subscription.notOwned` 触发"重新订阅"自愈（conversationProjectionStore.ts:1202 / sessionsIndexStore.ts:499），
+     成功 ack 让它一直等一帧不会来的快照 → 空白；
+  4) 订阅 owner 身份取 bridgeSessionId 前 8 位（"bridge-"+1 位十六进制，仅 16 种取值），两个页面会撞成同一 owner；
+  5) 受控夹具的 resync 归属校验拿 Set 与字符串比较，恒判 notOwned——受控栈上 3) 必然触发。
+- 修复 (13654ff)：
+  broker：对外导出 dropClient，引用/条目/帧源记账同步完成；强制快照失败如实拒绝——上游判 notOwned 时作废条目、
+  后来者按新订重建（新订阅自带首帧快照），原消费者的 resync 得到 notOwned 走官方自愈；其他错误撤销本次加入并
+  抛给调用方；同一 topic 的并发首订串行化（同连接同 topic 的第二条上游订阅会孤儿化第一条）；首订在途时页面断开
+  → 上游订阅建立后立即退订。
+  gateway：owner 身份取完整 bridgeSessionId；dispose 的清理失败落日志。
+  （0.4.4，d20ec30）强制快照的失败分类处置：订阅级故障如实拒绝；连接级失败（上游断连 / 换代窗口）只记日志、按已排上处理——
+  此时页面的桥即将被 terminal-owner-ended 降级并整体重建，抛给页面只会把官方 store 推进错误态。
+  夹具：resync 归属按台账成员校验、身份只校验请求实际带回的字段，三族订阅都登记归属；新订阅的初始快照与 resync 的
+  恢复快照定向发给该订阅；实时用户行按命令 ID 关联（官方"已接纳输入"看门狗按 row.sourceCommandId === commandId 收口）；
+  `ZCODE_FIXTURE_DEBUG=1` 输出 agent 通道调用与逐帧发射日志。
+- verified:
+  - 单测：test/bridge-gateway.test.mjs 新增 6 条（断开释放+重连新订 / owner 唯一 / notOwned 作废重建 / 错误如实透出 /
+    并发首订串行化 / 在途断开），网关单测连跑 5 轮全绿；`npm test` 109/109。
+  - 受控复现：tools/def015-trace.mjs（H02 同流程）重进后历史消息+增量 A 完整、增量 C 实时渲染（liveC=true）；
+    hub 日志 `dropClient … released=sessions-index,conversation remaining=`（空），上游退订 sub-3/sub-4。
+  - PW（强断言）：PW-H02 PASS（重进后 base/A/C 均渲染）；PW-H09 PASS（3 页面关闭后 refs 6→0、上游退订 2 次）；
+    PW-G09 PASS（staleRefs=[]）。全量受控 PW：76 PASS / 2 FAIL，两条均已定性（PW-C08 用例竞态，加落定等待后单独复跑 3/3；PW-H04 → DEF-021 待修），详见验收台账。
+  - 生产：0.4.3 部署后（2026-12-08，tools/def015-prod-check.mjs，专用 QA 会话「QA_MCP_S6B_0255…」）：首次打开 5 条消息 4.6s；reload → 落回首页 → 重进会话，5 条消息渲染 3.7s（RENDERED）；第二个 tab 加入共享订阅（hub 调试日志：强制快照 resync 成功、快照送达）渲染 4.1s，首个 tab 消息保持；全部页面关闭后 `/v1/admin/observe` bridges=0、subscriptions=[]；新旧 hub 页面启动 A/B 五次同档（任务列表 4.4–5.0s、目标行 8.7–9.8s、打开会话 2.0–2.6s）
+- status: FIXED（0.4.3 修复提交 13654ff；0.4.4 提交 d20ec30 补充连接级失败容错，生产已部署 0.4.4（2026-12-08），回滚 tag `rollback-20261208-v042`（=0.4.2））
 
 ### ### DEF-016 · P1 · 多设备账号设备列表只显示一台（登记制 vs 官方账号级）——已修复闭环
 
@@ -366,3 +395,89 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
     两个远控实施会话、MCP 测试会话全部 archived:false 未动；
   - npm test 77/77。
 - status: FIXED（生产已部署 f9e6422）
+
+### ### DEF-019 · P2 · 设备列表在线状态：仍连着的上游连接把中继已报离线的设备算作在线——已修复闭环
+
+- defectId: DEF-019 / severity: P2 / relatedCases: PW-B01（在线/离线分组） / foundAtSha: 67274a4（2026-12-08，
+  DEF-015 修复的全量受控 PW 回归中发现）
+- observed: PW-B01 两台夹具桌面全部置离线并刷新后，默认设备 A 仍显示"在线"（在线组 20s 内不消失）。
+  桌面刚关远控 / 断网而 hub 到它的上游连接尚未回收时同型：列表给出"在线"，点进去连不上。
+- rootCause: DEF-016 的账号级分组合并把在线状态写成
+  `online = onlineRows.length > 0 || Boolean(snap?.connected)`——上游连接快照无条件生效，
+  覆盖了中继探测给出的明确"离线"答案。分组前的语义是"探测有行就以行为准、探测失败才回退到连接快照"
+  （`row ? row.online === true : Boolean(snap?.connected)`）。
+- 修复 (13654ff，hub/server.mjs listDevices）：组内有明确探测答案（行里 online 为 true/false）就以它为准
+  （任一行为在线即在线）；全部行都无结论（online=null，即探测失败）才回退到上游连接快照。
+- verified: test/multi-target.test.mjs「中继报离线后列表以探测答案为准」（有判别力：还原旧写法即失败——
+  上游 `connected=true` 的前提下设备被报在线）；PW-B01 以"在线组消失"为刷新完成信号后连跑 3 轮 PASS；
+  全量受控 PW：76 PASS / 2 FAIL，两条均已定性（PW-C08 用例竞态，加落定等待后单独复跑 3/3；PW-H04 → DEF-021 待修），详见验收台账。生产：`/v1/devices` 4 组——jylbnq89 在线（默认）、设备 f792332f 在线、两台离线，与中继探测一致。
+- status: FIXED（0.4.3 修复提交 13654ff；0.4.4 提交 d20ec30 补充连接级失败容错，生产已部署 0.4.4（2026-12-08），回滚 tag `rollback-20261208-v042`（=0.4.2））
+
+### ### DEF-020 · P2 · 同一台电脑多窗口：手机页不弹窗口选择层，直连 hub 选中的窗口（窗口二进不去）——已修复闭环
+
+- defectId: DEF-020 / severity: P2 / relatedCases: PW-B03（同 MID 两个 SID） / foundAtSha: 67274a4（2026-12-08，
+  DEF-015 修复的全量受控 PW 回归中发现；干净 HEAD 对照复现 2/2）
+- observed: 同一台电脑的两个窗口（MID 相同、SID 不同）都在线时，设备列表只显示"在线 1"（无"N 个连接"），
+  点击后直接进入 hub 选中的窗口一；官方的"这台电脑上有 2 个 ZCode 在线，选择要连接的一个"选择层不出现，
+  窗口二从手机进不去。
+- rootCause: DEF-016 的账号级合并把 /v1/devices 改成按 MID 合并成一行、窗口列在 connections 里，页面设备端口
+  （web/src/remote/ports.ts）把 hub 行原样透传给官方入口。官方入口对**逐连接记录**按 device_mid 分组
+  （webRemoteControlDeviceGroups.ts："在线 SID 不能去重成一个随意选择的连接目标"）——只拿到 1 条记录，
+  分组后只有 1 个在线连接，于是直连。
+- 修复 (13654ff)：设备端口把 hub 的合并行按 connections 展开成官方逐连接记录（每个在线窗口一条，
+  is_default 只留在 hub 选中的那条）；/v1/devices 的 API 形状不变（CLI/MCP 与既有测试按合并行使用）。
+- verified: PW-B03 PASS ×2（列表"在线 2 个连接"，选择层列出"ID ow-one / ID ow-two"，各自打开到对应任务）；
+  PW-B 组 7/7；全量受控 PW：76 PASS / 2 FAIL，两条均已定性（PW-C08 用例竞态，加落定等待后单独复跑 3/3；PW-H04 → DEF-021 待修），详见验收台账。生产：生产四台设备均为单窗口（每台 1 个连接）；多窗口选择层以受控 PW-B03 为验证依据，单窗口设备的列表与进入不受影响（A/B 体检一致）。
+- status: FIXED（生产 0.4.4，页面 buildId d20ec30a247b-ui6ee88b61，2026-12-08；回滚 tag `rollback-20261208-v042`（=0.4.2））
+
+### ### OBS-03 · 观察项 · 桌面繁忙时动作通道回执缓慢：调用方收到超时，动作在桌面侧延迟生效
+
+- 观察时间: 2026-12-08（0.4.3 上线验收期间，桌面正跑长会话）
+- observed: `archive --unarchive` / `archive` 三次返回 `Web remote control action timed out.`（hub 动作通道 60s 上限），
+  随后列表对账显示状态已变（取消归档→已取消归档；归档→已归档）；同一时段 pin / unpin / archive 实测 4.3–32.7s。
+- 影响: 调用方（CLI / MCP `archive_sessions`、`pin_session`）无法据回执判断动作是否生效，需要读回对账。
+- 处置: 记录观察。动作通道不经订阅 broker，与 0.4.3 的修复无交集；后续方向是回执超时后按读回对账给出确定结论。
+- status: OPEN（观察项，非阻断）
+
+### ### OBS-04 · 待专项验证 · Codex 数据层绕过 broker 直接订阅，与页面的托管订阅在同一上游连接并存
+
+- 观察时间: 2026-12-08（定位 PW-G02 偶发时的统一时间线确认）
+- 事实: hub/upstream.mjs 的 acquireWorkspace 以原版 agent 通道建立数据层（`relay.acquireWorkspace(scope, originalAgent)`）；
+  Codex 侧 attach 类调用（`send` / `read include_state` / `resolve` 等）的会话 store 直接向上游 `subscribeConversationV4`，
+  不经订阅 broker。手机页面正打开同一会话时，同一上游连接上该主题有两条订阅（页面经 broker + Codex 直连）。
+- 风险: 官方桌面连接作用域按 `kind\0workspace\0topic` 替换订阅路由（remember()），第二条订阅会替换第一条；
+  受控夹具对各订阅分别发帧，不模拟该替换。手机页面与 Codex 同时操作同一会话时页面是否断流，未在真实桌面验证。
+  0.4.3 起 broker 对上游 notOwned 如实拒绝并作废条目，页面被替换后可按官方语义重新订阅自愈。
+- 受控表现: 夹具按"新订阅初始快照 / 恢复快照定向发给该订阅、resync 身份只校验请求带回的字段"对齐桌面后，
+  G02 复现循环 10/10。
+- 处置: 记录。专项验证建议——真实桌面上手机页面打开某会话后执行一次 `read --state`，观察页面实时帧是否中断、
+  hub 日志是否出现 `共享订阅快照失败: fault.subscription.notOwned`；若确认互扰，方向是让数据层订阅并入 broker
+  （'codex' owner 路径已预留）。
+- status: OPEN（待专项验证）
+
+### ### DEF-021 · P2 · 上游桥被动丢失后 hub 不主动重连，页面停在错误态、不自动恢复（硬故障恢复偶发）——待修
+
+- defectId: DEF-021 / severity: P2 / relatedCases: PW-H04（旧桥硬故障） / foundAtSha: d20ec30（2026-12-08，
+  DEF-015 修复的全量回归中发现；修复前提交 67274a4 同样复现）
+- observed: 上游桥被终结（夹具 kick；对应桌面关闭远控 / 断网）后，页面数秒内进入"upstream disconnected / 重新连接"
+  错误态；hub 直到有 HTTP 调用或页面重新申请入票才重连上游（受控用例里是第 34 秒的 Codex 对账调用触发的），
+  随后下发的 bridge-degraded 有时能触发页面重建连接并恢复，有时页面不再发起重连、停在错误态直到点"重新连接"。
+- rootCause:
+  1) hub/upstream.mjs 创建上游连接时没有接 vendored relay 的 onState 回调，对连接被动丢失无感：既不主动
+     connect()，也不降级页面桥（onUpstreamGenerationChanged 只在新连接成功后触发）；重连完全依赖外部触发
+     （HTTP 路由、ws-ticket、队列任务）；
+  2) 断连窗口内页面的 RPC 全部得到 upstream disconnected，官方会话 store 进入 error 态；之后 bridge-degraded
+     触发的官方恢复在部分时序下不再重连（页面侧：收到 bridge-degraded 后既不关闭连接也不重新申请入票，待定位）。
+- evidence: PW-H04 通过率——修复前提交 67274a4：4/5；0.4.3 / 0.4.4 代码：8/16（含并发负载时段）；
+  统一时间线探针（页面 ws 帧类型 + hub 日志 + 页面状态快照）：踢桥后 4.5s 页面进入错误态，+36s 收到
+  bridge-degraded 后无任何页面动作。与 0.4.3 的订阅修复无关（连接级容错开关开 / 关的通过率无显著差异）。
+- 处置: 记录待修。修复方向——upstream.mjs 接 onState(connected:false)：立即 connect() 并把现有桥按
+  terminal-owner-ended 降级（页面恢复提前到秒级，不再积累错误）；页面侧对 bridge-degraded 后不重连的时序
+  单独定位（需开发模式页面日志）。
+- status: OPEN（待修）
+
+### ### 过程记录 · 2026-12-08 生产验收脚本打开了执行会话（只读）
+
+- `tools/prod-browser-check.mjs` 不带标题参数时兜底打开「项目」区首行；2026-12-08 首次生产对照时该行是执行会话 sess_c93f6c07，
+  被只读打开一次（未发送消息、未产生模型回合；副作用为该会话被标为已读）。
+- 之后生产页面验收一律显式传 QA 会话标题；`tools/def015-prod-check.mjs` 将标题参数设为必填，手机令牌只经环境变量传入。
