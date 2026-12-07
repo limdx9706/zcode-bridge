@@ -341,3 +341,26 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
     历史 automation run 状态），与官方同一构建行为一致。
   - npm test 76/76。
 - status: FIXED（生产已部署 5065b21）
+
+### ### DEF-018 · P2 · 页面归档/置顶/建工作区请求被 hub 静默丢弃——已修复闭环
+
+- defectId: DEF-018 / severity: P2 / foundAtSha: 8459155（用户要求归档历次测试会话时发现）
+- observed: hub 对 task-archive-request / task-pin-request / workspace-create-request
+  落在 `log('unrouted payload type')` 静默丢弃——手机页面归档按钮无响应；
+  批量归档测试会话也没有可用通道。
+- rootCause: 官方桌面支持这三类 action（desktop webRemoteControlActionRequests.ts
+  respondToActionRequest → Renderer 执行 → `<kind>-response`），页面按官方形状发请求，
+  hub 未实现透传分支。
+- fix (f9e6422):
+  1) ws2-service：三类 action 请求原样转发桌面（页面 requestId 不出 hub，
+     protocol 生成上游 id；回执回填页面 id 与 taskId；桌面 success:false 原样透出）；
+  2) server：POST /v1/admin/task-archive 批量归档端点（逐条回执，上限 200，支持 ?target）；
+  3) fixture 桌面：task-archive/pin 处理 + actionRequests 观测；
+  4) 测试：转发/回填/桌面拒绝/置顶同通道（ws2-service 测试新增 1 条）。
+- verified (生产, 2026-12-07):
+  - 批量归档 10 条远控 QA 测试会话（AskUserQuestion 测试 ×2、QA 确认收到系列 ×7、
+    远控终端通道测试 ×1）：全部 success:true / archived:true，列表对账 10/10；
+  - 误伤检查：主会话 sess_c93f6c07、监督会话 sess_378d28d9、1104肥鱼运营、
+    两个远控实施会话、MCP 测试会话全部 archived:false 未动；
+  - npm test 77/77。
+- status: FIXED（生产已部署 f9e6422）
