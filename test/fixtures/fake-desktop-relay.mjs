@@ -176,6 +176,19 @@ export function createFakeDesktopRelay({
         );
         return;
       }
+      if (type === 'task-archive-request' || type === 'task-pin-request') {
+        // 官方桌面 action 通道（webRemoteControlActionRequests.ts respondToActionRequest）：
+        // Renderer 执行后回 {zcode_type: '<kind>-response', requestId, taskId, success, archived/pinned}。
+        const { requestId, taskId } = payload;
+        const kind = type === 'task-archive-request' ? 'archive' : 'pin';
+        state.actionRequests = state.actionRequests ?? [];
+        state.actionRequests.push({ kind, taskId, workspacePath: payload.workspacePath, value: kind === 'archive' ? (payload.archived ?? true) : payload.pinned });
+        session.push({
+          zcode_type: type.replace('-request', '-response'), requestId, taskId, success: true,
+          ...(kind === 'archive' ? { archived: payload.archived ?? true } : { pinned: payload.pinned }),
+        });
+        return;
+      }
       if (type === 'rpc-frame' || type === 'rpc-frame-ack') {
         currentBridge?.accept?.(payload);
       }

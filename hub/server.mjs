@@ -502,6 +502,35 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
+    if (route === 'POST /v1/admin/task-archive' && role === 'admin') {
+      // 批量任务归档（DEF-018，2026-12-07）：经目标上游的官方 action 通道转发桌面
+      // （task-archive-request → Renderer 执行 → task-archive-response），逐条回执。
+      // 用途：清理历次测试会话；页面归档按钮走同一通道（ws2 action 透传）。
+      const tasks = Array.isArray(body?.tasks) ? body.tasks : null;
+      if (!tasks || tasks.length === 0 || tasks.length > 200) return send(res, 400, { ok: false, error: 'invalid-tasks' });
+      let ctx;
+      try { ctx = resolveContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
+      if (!ctx.up.connected) {
+        try { await ctx.up.connect(); } catch { return send(res, 502, { ok: false, error: 'upstream-connect-failed' }); }
+      }
+      const results = [];
+      for (const item of tasks) {
+        const taskId = typeof item?.taskId === 'string' ? item.taskId : null;
+        const workspacePath = typeof item?.workspacePath === 'string' ? item.workspacePath : null;
+        if (!taskId || !workspacePath) { results.push({ taskId, success: false, error: 'invalid-task' }); continue; }
+        try {
+          const response = await ctx.up.appRequest({
+            zcode_type: 'task-archive-request', taskId, workspacePath,
+            archived: item?.archived === undefined ? true : Boolean(item.archived),
+          }, 'task-archive-response');
+          results.push({ taskId, success: response?.success === true, archived: response?.archived, ...(response?.success === true ? {} : { error: String(response?.error || 'archive failed').slice(0, 200) }) });
+        } catch (error) {
+          results.push({ taskId, success: false, error: String(error?.message || error).slice(0, 200) });
+        }
+      }
+      observer.event('task-archive-batch', { count: tasks.length, ok: results.filter(r => r.success).length });
+      return send(res, 200, { ok: true, results });
+    }
     if (route === 'POST /v1/admin/probe' && role === 'admin') {
       // 原生服务探针（FIX-03）：探针经候选 hub 的同一受管上游执行 nativeRequest，
       // 不建立第二个桌面连接（direct 抢槽问题）。只读观察 + QA 目标清理。

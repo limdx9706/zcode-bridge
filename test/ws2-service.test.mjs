@@ -193,3 +193,50 @@ test('DEV-04：ticket 绑定目标——桥开在该目标的上游；另一目�
     closeHub(hub);
   }
 });
+
+test('DEF-018：task-archive-request 经上游 action 通道转发并回执（页面 requestId 不出 hub）', async () => {
+  const seen = [];
+  let failNext = false;
+  const upstream = connectedUpstream();
+  upstream.appRequest = async (payload, responseType) => {
+    seen.push({ payload, responseType });
+    if (failNext) return { zcode_type: responseType, requestId: payload.requestId, taskId: payload.taskId, success: false, error: 'renderer rejected' };
+    return { zcode_type: responseType, requestId: payload.requestId, taskId: payload.taskId, success: true, archived: payload.archived ?? true };
+  };
+  const hub = await startHub({ upstream });
+  try {
+    const ticket = hub.service.tickets.issue();
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${ticket.token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'task-archive-request', requestId: 'a1', taskId: 'sess_x', workspacePath: '/tmp/proj-a' } });
+    const resp = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'task-archive-response');
+    assert.equal(resp.payload.requestId, 'a1', '回执回填页面 requestId');
+    assert.equal(resp.payload.taskId, 'sess_x');
+    assert.equal(resp.payload.success, true);
+    assert.equal(resp.payload.archived, true);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].payload.zcode_type, 'task-archive-request');
+    assert.equal(seen[0].payload.requestId, undefined, '页面 requestId 不出 hub');
+    assert.equal(seen[0].responseType, 'task-archive-response');
+
+    // 桌面拒绝：success:false 原样回执（页面可提示）
+    failNext = true;
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'task-archive-request', requestId: 'a2', taskId: 'sess_y', workspacePath: '/tmp/proj-a' } });
+    const rejected = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'task-archive-response' && m.payload.requestId === 'a2');
+    assert.equal(rejected.payload.success, false);
+    assert.match(rejected.payload.error, /renderer rejected/);
+
+    // 置顶请求走同一通道
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'task-pin-request', requestId: 'p1', taskId: 'sess_x', workspacePath: '/tmp/proj-a', pinned: true } });
+    const pinned = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'task-pin-response');
+    assert.equal(pinned.payload.requestId, 'p1');
+    assert.equal(seen.at(-1).payload.zcode_type, 'task-pin-request');
+    assert.equal(seen.at(-1).payload.pinned, true);
+    ws.close();
+  } finally {
+    closeHub(hub);
+  }
+});
