@@ -259,6 +259,30 @@ test('交互回答：三种答案形状与已解决映射；异常仍释放附�
   assert.equal(calls.at(-1).action, 'detach', '每次回答后都 detach');
 });
 
+test('交互回答（表单类）：option_id 命中 questions 选项时组官方 elicitation content', async () => {
+  const calls = [];
+  const form = { interactionId: 'it-form', kind: 'userInput', anchorRowId: null, createdAt: 1,
+    payload: { kind: 'userInput', prompt: 'Tool AskUserQuestion requires user interaction', freeText: true,
+      questions: [{ question: '是否继续？', header: '确认', options: [{ value: 'yes', label: '继续' }, { value: 'no', label: '取消' }] }] } };
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') return { snapshot: { control: { canStop: true, activeWorks: [] }, pendingInteractions: [form] } };
+    if (request.action === 'respond') return { status: 'accepted' };
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const result = await service.respond(env, { session_id: sid, interaction_id: 'it-form', option_id: '继续' });
+  assert.equal(result.ok, true);
+  const call = calls.filter(row => row.action === 'respond').at(-1);
+  assert.deepEqual(call.body.answer, { action: 'accept',
+    content: { answers: { '是否继续？': 'yes' }, answer_0: 'yes', answer: 'yes' } });
+  // 顶层无选项、questions 有选项时不会退化成 optionId
+  const direct = await service.respond(env, { session_id: sid, interaction_id: 'it-form', option_id: 'unknown' });
+  assert.equal(direct.ok, true);
+  assert.deepEqual(calls.filter(row => row.action === 'respond').at(-1).body.answer, { optionId: 'unknown' });
+});
+
 test('发送撞上待回答交互：返回 awaiting-input 与原 pending 列表', async () => {
   const interaction = { interactionId: 'it-9', kind: 'userInput', anchorRowId: null, createdAt: 1,
     payload: { kind: 'userInput', prompt: '是否继续？', freeText: false, options: [{ optionId: 'yes', label: '继续' }] } };
