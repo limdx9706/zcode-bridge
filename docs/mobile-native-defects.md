@@ -358,8 +358,10 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   3) fixture 桌面：task-archive/pin 处理 + actionRequests 观测；
   4) 测试：转发/回填/桌面拒绝/置顶同通道（ws2-service 测试新增 1 条）。
 - verified (生产, 2026-12-07):
-  - 批量归档 10 条远控 QA 测试会话（AskUserQuestion 测试 ×2、QA 确认收到系列 ×7、
-    远控终端通道测试 ×1）：全部 success:true / archived:true，列表对账 10/10；
+  - 批量归档 22 条测试会话，全部 success:true / archived:true，列表对账 22/22：
+    远控 QA 10 条（AskUserQuestion 测试 ×2、QA 确认收到系列 ×7、远控终端通道测试 ×1）
+    + MCP 互通测试 2 条（ZCode MCP 连通性 / MCP AKE stdio）+ 工具链测试 10 条
+    （测试交互视图插件 / computer-use skill ×1 / 电脑控制插件 ×4 / tewst / test / glm / 你好）；
   - 误伤检查：主会话 sess_c93f6c07、监督会话 sess_378d28d9、1104肥鱼运营、
     两个远控实施会话、MCP 测试会话全部 archived:false 未动；
   - npm test 77/77。
