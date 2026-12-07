@@ -1,6 +1,6 @@
 # 原生手机远控：最终交付报告（DEV-19）
 
-**生成时间**: 2026-12-05
+**生成时间**: 2026-12-05（2026-12-07 增补 MCP/CLI 扩展 0.4.0）
 **交付提交**: ce3ac57（代码与报告交付基线；文档/脚本更正提交见 git log，§六-6/7）
 **生产页面构建**: buildId `f53a4cde900c-uia4b44451`（bridgeGitSha f53a4cde900c）
 **起点提交**: 90cae03（本轮 32+ 个提交，2639 文件 +16800/−1938）
@@ -87,4 +87,4 @@
 - 验收（受控）：`npm test 93/93`（含 8 条新增行为回归与 stdio MCP 端到端 11 工具全走通）；**PW-J09（controlled）PASS**——手机页操作期间经 codex token 代答交互、停止、选设备、置顶/归档，并用真实 stdio 子进程复验，观察项全部为 true（`.local/mobile-native/pwc-20261204T103-vzyn/PW-J09/attempt-01/`）。
 - **真实窗口（2026-12-07，runbook §3/§8）已执行**：候选 0.4.0 实连真实桌面——设备 4 组（is_default 正确）、device 解析（完整 mid 命中/离线设备解析后 timeout/截断 mid 拒绝）、pin/unpin/archive 真实落桌面并可读回、真实 stdio MCP 子进程 11 工具全列出；窗口结束生产已恢复（healthy）。
 - **真实模型回合（2026-12-07，按用户指定改用聚合羊毛 `wool/glm-5.3-flash`）**：新建 QA 会话真实触发 AskUserQuestion（pending questions 含「继续/取消」）→ `state` 读 pending/canStop → HTTP `resolve(继续)` 成功、模型复述「所选选项：**继续**」；第二轮同类 pending 经**真实 stdio MCP 子进程** resolve（ok/accepted）成功；第三轮长任务回合 `canStop=true` → `stop` accepted → 桌面 `completedInterrupted`、canStop=false、pending 清空；pin/unpin/archive 均真实落桌面并可读回（归档后 archived=true）。精确 ake 供应商 `new-provider-2/ake_code` 当前返回 403（provider_not_configured，外部凭据问题），已在台账如实登记。表单类交互按官方 `buildElicitationResponseContent` 组装 `{action:'accept', content:{answers, answer_N, answer}}`。
-- S6 通过，进入 S7 部署与上线后验收。
+- **S7 已部署（2026-12-07 18:5x）**：回滚 tag `zcode-bridge-hub:rollback-20261207`；rsync（排除 data/.env/*.token/ops）+ `deploy/deploy.sh` 重建；外网 `/v1/status` = **0.4.0** 且 capabilities 全 true、上游 connected（desktop 4.1.2）、`/v1/devices` 4 组（jylbnq89 在线且 is_default）；只读冒烟 `read include_state` 成功（不耗模型回合）；生产 stdio MCP 真实子进程 11 工具/4 设备/connected；`release-cleanup.sh` 已执行；浏览器体检：设备页 10.3s（首访）、首页 4.8s、会话 2.3s、无 pageerror、无未压缩大响应。
