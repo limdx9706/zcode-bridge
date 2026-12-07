@@ -1,7 +1,8 @@
 {
-  "buildId": "f53a4cde900c-uia4b44451",
-  "bridgeGitSha": "f53a4cde900cc27319ea52530d2f3f00804c06e6",
-  "uiCommit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+  "buildId": "0fa6eb6bedd5-ui6ee88b61",
+  "bridgeGitSha": "0fa6eb6bedd586b522e103da4ed7d906e51a4f85",
+  "uiCommit": "6ee88b6101bbd6a5e4f1a45b6b30e5c7a798b0a6",
+  "uiSource": "limdx9706/ZCode@bridge-mobile",
   "protocolRevision": "a9fe401eede6e6e5e01be9048679c206fe6f02d9",
-  "builtAt": "2026-12-04T22:29:53Z"
+  "builtAt": "2026-12-07T07:15:05Z"
 }
