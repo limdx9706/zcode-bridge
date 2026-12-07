@@ -13,7 +13,7 @@ const bin = fileURLToPath(new URL('../bin/zcode-remote.mjs', import.meta.url));
 const baseEnv = { ...process.env, ZCODE_REMOTE_HOME: '/dev/null/no-config', ZCODE_HUB_URL: '', ZCODE_HUB_TOKEN: '', ZCODE_TRANSPORT: '' };
 
 test('CLI 帮助在无可用配置时离线可用；无效参数退出且不连网', () => {
-  for (const command of ['login', 'status', 'list', 'history', 'send', 'models', 'create', 'resolve', 'mcp', 'mcp-config', 'pair', 'push', 'phone-link']) {
+  for (const command of ['login', 'status', 'devices', 'list', 'history', 'send', 'models', 'create', 'resolve', 'mcp', 'mcp-config', 'pair', 'push', 'phone-link']) {
     const result = spawnSync(process.execPath, [bin, command, '--help'], { encoding: 'utf8', env: baseEnv, timeout: 5000 });
     assert.equal(result.status, 0, result.stderr); assert.ok(result.stdout.length); assert.equal(result.stderr, '');
   }
@@ -80,11 +80,12 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
   const { child, stderr } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
   const call = rpc(child);
   assert.ok((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo);
-  assert.equal((await call('tools/list')).result.tools.length, 7);
+  assert.equal((await call('tools/list')).result.tools.length, 8);
   for (const [name, args] of [
     ['zcode_list_models', {}], ['zcode_create_session', { workspace: '/actual', model: 'provider/ake', text: 'test' }],
     ['zcode_read_session', { session_id: 'sess_12345678' }], ['zcode_send_message', { session_id: 'sess_12345678', text: 'once', mode: 'queue' }],
     ['zcode_resolve_interaction', { session_id: 'sess_12345678', interaction_id: 'it-fixture', option_id: 'continue' }],
+    ['zcode_list_devices', {}],
   ]) assert.equal(JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text).ok, true);
   assert.equal(requests.filter(req => req.url.endsWith('/send')).length, 1);
   const interaction = requests.find(req => req.url === '/v1/sessions/sess_12345678/interaction');

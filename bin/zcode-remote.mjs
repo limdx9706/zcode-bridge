@@ -12,7 +12,8 @@ const HELP = {
   models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
   login: 'login --link <桌面官方远控链接> [--timeout 分钟] [--chrome 浏览器路径] [--port 端口] [--push]\n首次登录必给 --link；后续复用已保存链接。--push 同步到已配对 hub。',
-  status: 'status [--transport auto|direct|hub] [--json]\n检查所选传输与连接；尚未登录时显示配置状态。',
+  status: 'status [--device 设备ID] [--transport auto|direct|hub] [--json]\n检查所选传输与连接；尚未登录时显示配置状态。',
+  devices: 'devices [--transport auto|direct|hub]\n列出账号内设备（device_mid、名称、在线状态、is_default）；device_mid 供 --device 使用。',
   list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--transport auto|direct|hub]',
   history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--transport auto|direct|hub]\n按完整会话 ID 找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
   send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
@@ -27,7 +28,7 @@ const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcod
 
 function parseArgs(argv) {
   const boolean = new Set(['--full', '--state', '--help', '-h', '--json', '--push', '--version']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -86,10 +87,10 @@ async function main() {
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
-    mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
+    devices: [], mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
   };
-  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve'].includes(command);
-  for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && key === 'transport')) reject('invalid-arguments', `${command} 不接受 --${key}`);
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices'].includes(command);
+  for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
     const link = args.link || loadLink();
@@ -135,7 +136,7 @@ async function main() {
     return;
   }
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
-  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction' }[command];
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices' }[command];
   let params = {};
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
@@ -148,6 +149,8 @@ async function main() {
     ...(args.option !== undefined ? { option_id: args.option } : {}),
     ...(args.text !== undefined ? { text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text } : {}),
     ...(args.action !== undefined ? { action: args.action } : {}) };
+  // 设备选择：--device 适用于除 devices 外的全部业务命令（devices 本身列账号全部设备）
+  if (args.device !== undefined && command !== 'devices') params = { ...params, device: args.device };
   try {
     const result = await bridge.call(tool, params);
     emit({ command, ...result });

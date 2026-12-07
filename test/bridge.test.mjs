@@ -264,6 +264,37 @@ test('发送撞上待回答交互：返回 awaiting-input 与原 pending 列表'
   assert.equal(calls.at(-1).action, 'detach');
 });
 
+test('设备选择：逐次 device 与环境默认进 hub 查询/请求体；direct 受限设备明确报错', async t => {
+  const requests = [];
+  const url = await hub(t, async (req, res) => {
+    const chunks = []; for await (const part of req) chunks.push(part);
+    requests.push({ url: req.url, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
+    json(res, { ok: true, sessions: [], messages: [], devices: [] });
+  });
+  const bridge = createBridge({ env: { ZCODE_HUB_DEVICE: 'env-mid' }, config: config({ url }, 'fixture-token') });
+  await bridge.call('zcode_list_sessions', { limit: 1 });
+  assert.equal(new URL(requests.at(-1).url, url).searchParams.get('device'), 'env-mid', '环境变量作默认设备');
+  await bridge.call('zcode_list_sessions', { device: 'arg-mid' });
+  assert.equal(new URL(requests.at(-1).url, url).searchParams.get('device'), 'arg-mid', '逐次参数优先');
+  await bridge.call('zcode_read_session', { session_id: sid });
+  assert.equal(requests.at(-1).body.device, 'env-mid', 'POST 进请求体');
+  await bridge.call('zcode_list_devices');
+  assert.equal(requests.at(-1).url, '/v1/devices?device=env-mid');
+  bridge.close();
+
+  // direct：本机链接即设备来源；指定其他设备要求 hub，不静默忽略
+  const direct = createBridge({ env: {}, config: {
+    ...config(),
+    loadLink: () => 'https://zcode.z.ai/remote/v4?sid=sid-bound&mid=mid-bound',
+  }, service: { list: async () => ({ ok: true, sessions: [] }) }, connect: async (_options, run) => run({ environment: {}, relay: {} }) });
+  const listed = await direct.call('zcode_list_devices');
+  assert.equal(listed.ok, true); assert.equal(listed.devices[0].device_mid, 'mid-bound'); assert.equal(listed.devices[0].is_default, true);
+  const other = await direct.call('zcode_list_sessions', { device: 'mid-other' });
+  assert.equal(other.error, 'device-requires-hub');
+  const same = await direct.call('zcode_list_sessions', { device: 'mid-bound' });
+  assert.equal(same.ok, true, '同一设备 ID 允许（不要求 hub）');
+});
+
 test('模型发现与原生创建使用准确模型ID；创建不确认时保留预期会话ID', async () => {
   const calls = [];
   const id = 'ef8073d0-0c9e-4e12-a183-5eb82f33a2fe';

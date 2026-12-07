@@ -164,6 +164,54 @@ test('DEV-04+：账号级设备列表（官方语义）——未登记的账号�
   }
 });
 
+test('设备选择（S2）：?device=<mid|sid> 直接选目标；未登记自动登记、账号外 404；列表标 is_default', async () => {
+  const stack = await startControlledStack({
+    devices: [
+      { ...deviceA, extraDeviceRows: [{ device_sid: 'dev-c-sid', device_mid: 'dev-c-mid', online: true, name: '账号级设备丙' }] },
+      deviceB,
+    ],
+  });
+  try {
+    const [a, b] = stack.devices;
+    // is_default：首个登记（A）为默认，B 不是
+    const devices = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices');
+    assert.equal(devices.body.devices.find(d => d.device_mid === 'dev-a-mid').is_default, true);
+    assert.equal(devices.body.devices.find(d => d.device_mid === 'dev-b-mid').is_default, false);
+
+    // ?device=<mid> / <sid> 命中 B
+    for (const key of ['dev-b-mid', 'dev-b-sid']) {
+      const byDevice = await getJson(stack.baseUrl, stack.tokens.codex, `/v1/sessions?limit=10&device=${key}`);
+      assert.deepEqual(byDevice.body.sessions.map(s => s.sessionId).sort(), ['sess_B-a', 'sess_B-b'], `device=${key} 取 B 的会话`);
+    }
+    // 显式 target 优先于 device
+    const byTarget = await getJson(stack.baseUrl, stack.tokens.codex,
+      `/v1/sessions?limit=10&device=dev-b-mid&target=${encodeURIComponent(a.ref)}`);
+    assert.deepEqual(byTarget.body.sessions.map(s => s.sessionId).sort(), ['sess_A-a', 'sess_A-b']);
+
+    // /v1/status?device= 返回该设备上下文与 capabilities
+    const status = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/status?device=dev-b-mid');
+    assert.equal(status.body.device.deviceMid, 'dev-b-mid');
+    assert.equal(status.body.device.ref, b.ref);
+    assert.equal(status.body.device.isDefault, false);
+    assert.equal(status.body.capabilities.deviceSelection, true);
+    assert.equal(status.body.capabilities.interactions, true);
+
+    // 账号内未登记设备：?device= 触发自动登记（不落默认）
+    const auto = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/status?device=dev-c-mid');
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    assert.equal(auto.body.device.deviceMid, 'dev-c-mid');
+    assert.ok(auto.body.device.ref.includes('dev-c-mid'));
+    assert.notEqual(auto.body.device.ref, a.ref);
+
+    // 账号外：404 device-not-found，不落默认
+    const ghost = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?device=ghost-mid');
+    assert.equal(ghost.status, 404);
+    assert.equal(ghost.body.error, 'device-not-found');
+  } finally {
+    await stack.stop();
+  }
+});
+
 test('目标存储：凭据校验、身份推导、旧版单凭据迁移、默认目标顺序', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'target-store-'));
   try {

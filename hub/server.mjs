@@ -218,6 +218,8 @@ const listDevices = async () => {
       device_sid: deviceSid,
       device_mid: mid,
       online,
+      // 未带 device 参数时，Codex/旧 API 默认操作这台（targetStore 的默认目标）
+      is_default: Boolean(matchedTarget && matchedTarget.ref === targetStore.defaultRef()),
       created_at: Number.isFinite(g.savedAt) ? g.savedAt : 0,
       meta: {
         name: name || fallbackName,
@@ -251,8 +253,28 @@ const autoRegisterDevice = async (sid, mid) => {
   return targetStore.get(put.ref) ?? targetStore.findByDevice(sid, mid);
 };
 
-/** 业务请求的目标上下文：显式 ?target=<ref>（或 body.target）优先，否则默认目标。 */
-const resolveContext = (url, body = {}) => contextFor(url.searchParams.get('target') || body?.target || null);
+/**
+ * 业务请求的目标上下文：显式 ?target=<ref>（或 body.target）优先，其次 ?device=<device_mid|sid>
+ * （已登记按设备命中；账号内未登记走自动登记；账号外 404 不落默认），否则默认目标。
+ */
+const resolveContext = async (url, body = {}) => {
+  const ref = url.searchParams.get('target') || body?.target || null;
+  if (ref) return contextFor(ref);
+  const raw = url.searchParams.get('device') ?? (typeof body?.device === 'string' ? body.device : null);
+  const device = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  if (!device) return contextFor(null);
+  const known = targetStore.list().find(target => target.deviceMid === device || target.deviceSid === device);
+  if (known) return contextFor(known.ref);
+  const def = targetStore.get(targetStore.defaultRef());
+  let rows = [];
+  if (def) {
+    try { rows = await probeRelayDevices({ jwt: def.creds.jwt }, relayDepsFor(def) ?? {}); } catch { rows = []; }
+  }
+  const row = (Array.isArray(rows) ? rows : []).find(item => item?.device_mid === device || item?.device_sid === device);
+  const target = row ? await autoRegisterDevice(row.device_sid, row.device_mid) : null;
+  if (!target) throw Object.assign(new Error(`device-not-found: ${device}`), { code: 'device-not-found' });
+  return contextFor(target.ref);
+};
 
 // Codex 的调用走高优先级（数值小），手机的调用走默认。
 const PRIORITY_CODEX = 0;
@@ -269,7 +291,16 @@ const targetsSummary = () => targetStore.list().map(target => ({
   ref: target.ref, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
   provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
 }));
-const handleStatus = () => [200, { ok: true, hub: { version: VERSION }, credentials: credsSummary(), upstream: defaultInfo() }];
+/** 新工具/新路由能力（S5 起随版本对外声明；旧客户端可据此判断 hub 是否支持）。 */
+const capabilities = () => ({ interactions: true, deviceSelection: true, stop: false, taskActions: false });
+const handleStatus = (ctx = null) => [200, {
+  ok: true, hub: { version: VERSION }, credentials: credsSummary(), capabilities: capabilities(),
+  ...(ctx ? { device: {
+    ref: ctx.ref, deviceMid: ctx.target.deviceMid, deviceSid: ctx.target.deviceSid,
+    isDefault: ctx.ref === targetStore.defaultRef(),
+  } } : {}),
+  upstream: ctx ? ctx.up.info : defaultInfo(),
+}];
 
 const handleAdminStatus = async () => {
   const base = { ok: true, hub: { version: VERSION }, credentials: credsSummary(), targets: targetsSummary(), defaultTarget: targetStore.defaultRef() };
@@ -425,6 +456,7 @@ const httpError = error => {
   if (HINTS[code]) return [409, { ok: false, error: code, hint: HINTS[code] }];
   if (/找不到唯一的本机会话/.test(String(error?.message || ''))) return [404, { ok: false, error: 'session-not-found' }];
   if (code === 'target-not-found') return [404, { ok: false, error: code, message: String(error?.message || '').slice(0, 200) }];
+  if (code === 'device-not-found') return [404, { ok: false, error: code, message: String(error?.message || '').slice(0, 200) }];
   if (['invalid-json', 'body-too-large', 'invalid-arguments', 'model-not-found', 'invalid-effort'].includes(code)) return [400, { ok: false, error: code, message: error.message }];
   return [502, { ok: false, error: code, message: String(error?.message || error).slice(0, 300) }];
 };
@@ -518,7 +550,7 @@ const server = http.createServer(async (req, res) => {
       const tasks = Array.isArray(body?.tasks) ? body.tasks : null;
       if (!tasks || tasks.length === 0 || tasks.length > 200) return send(res, 400, { ok: false, error: 'invalid-tasks' });
       let ctx;
-      try { ctx = resolveContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
+      try { ctx = await resolveContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
       if (!ctx.up.connected) {
         try { await ctx.up.connect(); } catch { return send(res, 502, { ok: false, error: 'upstream-connect-failed' }); }
       }
@@ -550,7 +582,7 @@ const server = http.createServer(async (req, res) => {
       const fields = body2?.fields && typeof body2.fields === 'object' ? body2.fields : {};
       const ttlMs = Math.min(120_000, Math.max(1_000, Number(body2?.ttl_ms) || 30_000));
       try {
-        const result = await phoneCall(resolveContext(url, body), async environment => {
+        const result = await phoneCall(await resolveContext(url, body), async environment => {
           const { nativeRequest: request } = await import('../vendor/codex-mobile-bridge/renderer.mjs');
           if (action === 'snooze-command') {
             // snooze 是 sendConversationCommandV4 的命令类型（command.ts:342），不是服务方法。
@@ -571,7 +603,11 @@ const server = http.createServer(async (req, res) => {
         return send(res, 502, { ok: false, error: errorCode(error), message: String(error?.message || error).slice(0, 300) });
       }
     }
-    if (route === 'GET /v1/status') return send(res, ...handleStatus());
+    if (route === 'GET /v1/status') {
+      // 带 target/device 时返回所选设备上下文；不带时维持旧形状（默认目标上游）
+      const explicit = url.searchParams.get('target') || url.searchParams.get('device');
+      return send(res, ...handleStatus(explicit ? await resolveContext(url) : null));
+    }
     if (route === 'GET /v1/ws-ticket') {
       // ticket 绑定目标（DEV-04）：页面带 sid/mid 则必须是已登记目标；不带则取默认目标。
       // 2026-12-06 多设备修复：未登记但属于账号的设备（中继账号列表可查到）按需自动登记——
@@ -589,6 +625,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === 'GET /v1/devices') {
       syncRegistryFromUpstream();
+      // ?device=<mid|sid>：先解析该设备（账号内未登记的按需登记；账号外 404），列表仍是账号级
+      if (url.searchParams.get('device')) {
+        try { await resolveContext(url); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
+      }
       // 手机入口 devices() 端口：逐目标探测 relay（权威在线状态与设备名），不为此建立 ws 连接。
       // 默认目标后台预热首连（Codex 通道与首次开桥时延），不阻塞响应——列表为空不再取决于是否已连上（DEF-004）。
       try {
@@ -599,18 +639,18 @@ const server = http.createServer(async (req, res) => {
       const devices = await listDevices();
       return send(res, 200, { ok: true, devices, connected: devices.some(device => device.online) });
     }
-    if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role, resolveContext(url))));
-    if (route === 'GET /v1/models') return send(res, 200, await callFor(role, resolveContext(url))(environment => service.models(environment)));
+    if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role, await resolveContext(url))));
+    if (route === 'GET /v1/models') return send(res, 200, await callFor(role, await resolveContext(url))(environment => service.models(environment)));
     if (route === 'POST /v1/sessions') {
       validateTool('zcode_create_session', body);
       if (!body.request_id) return send(res, 400, { ok: false, error: 'request-id-required' });
-      return send(res, 200, await callFor(role, resolveContext(url, body))(environment => service.create(environment, body)));
+      return send(res, 200, await callFor(role, await resolveContext(url, body))(environment => service.create(environment, body)));
     }
 
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
-      const ctx = resolveContext(url, body);
+      const ctx = await resolveContext(url, body);
       if (action === 'state') {
         return send(res, 200, await callFor(role, ctx)(environment => service.state(environment, { session_id: sessionId })));
       }

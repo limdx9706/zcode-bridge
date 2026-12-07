@@ -3,7 +3,7 @@ export const TOOLS = [
   {
     name: 'zcode_list_models',
     description: '列出桌面 ZCode 当前可用模型的完整 provider/model 标识与思考等级，供新建对话选模型。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' } }, additionalProperties: false },
   },
   {
     name: 'zcode_create_session',
@@ -14,12 +14,13 @@ export const TOOLS = [
       effort: { type: 'string', description: '模型目录提供的思考等级，省略时用该模型默认值' },
       text: { type: 'string', description: '首条消息，会立即启动一次模型回复' },
       request_id: { type: 'string', description: '可选 UUID，用于确定预期会话 ID；不会自动重试' },
+      device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
     } },
   },
   {
     name: 'zcode_status',
-    description: '检查所选 direct / hub 连接、登录与桌面远控状态；不返回密钥。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: '检查所选 direct / hub 连接、登录与桌面远控状态；不返回密钥。带 device 时返回该设备上下文。',
+    inputSchema: { type: 'object', properties: { device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' } }, additionalProperties: false },
   },
   {
     name: 'zcode_list_sessions',
@@ -30,6 +31,7 @@ export const TOOLS = [
         workspace: { type: 'string', description: '只列这个工作区路径下的会话；省略则列全部' },
         q: { type: 'string', description: '标题关键字（不区分大小写）' },
         limit: { type: 'integer', description: '最多返回条数，默认 50，最大 200' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
       },
       additionalProperties: false,
     },
@@ -45,6 +47,7 @@ export const TOOLS = [
         limit: { type: 'integer', description: '返回最近多少条消息，默认 20，最大 200' },
         full: { type: 'boolean', description: 'true 时返回未压缩的原始消息（含工具输入输出），内容可能很大' },
         include_state: { type: 'boolean', description: 'true 时附带权威运行状态：待回答交互（pending）与是否可停止（canStop）' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
       },
       additionalProperties: false,
     },
@@ -60,6 +63,7 @@ export const TOOLS = [
         text: { type: 'string', description: '要发送的消息内容' },
         mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send' },
         wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等，最大 300' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
       },
       additionalProperties: false,
     },
@@ -76,9 +80,15 @@ export const TOOLS = [
         option_id: { type: 'string', description: '选中的选项 ID（permission 或单选提问）' },
         text: { type: 'string', description: '自由文本回答（最多 4096 字符）' },
         action: { type: 'string', enum: ['accept', 'decline', 'cancel'], description: '表单类提问的整体动作' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
       },
       additionalProperties: false,
     },
+  },
+  {
+    name: 'zcode_list_devices',
+    description: '列出账号内的配对设备（device_mid、名称、在线状态、is_default）。省略 device 参数的会话工具默认操作 is_default 那台；direct 传输下只返回本机链接绑定的设备。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ];
 
