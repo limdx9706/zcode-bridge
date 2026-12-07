@@ -105,8 +105,11 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
       if (type === 'workspace-bridge-open') {
         const up = upstreamFor(session);
         const requested = payload.workspaceKey;
-        // DEV-05：请求作用域按官方三类身份解析。本地路径须在该窗口上报的本地工作区列表内
-        // （官方："目标工作区不在当前桌面窗口中，无法创建 Web 远程控制 bridge"）；
+        // DEV-05：请求作用域按官方三类身份解析。本地路径默认须在该窗口上报的本地工作区列表内；
+        // 2026-12-07（DEF-017）：带 taskId/taskHostId/project 的开桥=任务导航 intent——官方
+        // webRemoteControlManager.buildWorkspaceBridge 对这类请求走 prepareProjectWorkspace
+        // 按需挂载工作区，不要求预在列表（置顶定时任务行的工作区即不在上报列表）。
+        // 无 intent 的裸路径仍按官方语义拒绝（"目标工作区不在当前桌面窗口"）；
         // 远程 scope（workspaceIdentity / remoteSessionId）需要桌面挂接远程会话 host，hub 尚未接通，按不可开桥拒绝。
         const scope = resolveWorkspaceScope({
           workspacePath: requested,
@@ -114,7 +117,8 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           remoteSessionId: payload.remoteSessionId,
         });
         const inWindow = scope?.kind === 'local' && availableWorkspaces(session).some(row => row.workspacePath === scope.workspacePath);
-        if (!up?.lease?.valid || !scope || !inWindow) {
+        const hasNavigationIntent = Boolean(payload.taskId || payload.taskHostId || payload.project);
+        if (!up?.lease?.valid || !scope || scope.kind !== 'local' || (!inWindow && !hasNavigationIntent)) {
           emit('bridge-open-rejected', { terminalSid: session.terminalSid.slice(0, 12), reason: scope?.kind ?? 'no-scope', workspace: typeof requested === 'string' ? path.basename(requested) : null, upstreamValid: Boolean(up?.lease?.valid) });
           session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: 'workspace-closed', error: 'workspace not bridgeable on this hub' });
           return;
@@ -207,6 +211,35 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
         }, error => ({ success: false, error: String(error?.message || error).slice(0, 300) }))
           .then(reply)
           .finally(() => clearTimeout(timer));
+        return;
+      }
+      if (type === 'task-archive-request' || type === 'task-pin-request' || type === 'workspace-create-request') {
+        // 官方 action 通道（DEF-018，2026-12-07）：页面归档/置顶/建工作区请求原样转发桌面，
+        // 由桌面 Renderer 执行后回 '<kind>-response'（webRemoteControlActionRequests.ts 语义）。
+        // 旧实现落在 unrouted 被静默丢弃——页面归档按钮无响应、hub 无法批量归档测试会话。
+        // requestId 不出 hub：转发时摘掉页面 id（protocol 生成上游 id），响应回填页面 id。
+        const requestId = payload.requestId;
+        const responseType = type.replace('-request', '-response');
+        const reply = fields => session.push({ zcode_type: responseType, requestId, ...(payload.taskId ? { taskId: payload.taskId } : {}), ...fields });
+        const up = upstreamFor(session);
+        if (!up?.lease?.valid || typeof up.appRequest !== 'function') {
+          reply({ success: false, error: 'upstream disconnected' });
+          return;
+        }
+        const { requestId: _drop, ...forward } = payload;
+        emit('action-request', { type, terminalSid: session.terminalSid.slice(0, 12) });
+        let actionTimer;
+        Promise.race([
+          up.appRequest(forward, responseType),
+          new Promise((_, reject) => { actionTimer = setTimeout(() => reject(Object.assign(new Error('action request timeout'), { code: 'action-timeout' })), PLATFORM_REQUEST_TIMEOUT_MS); }),
+        ]).then(response => {
+          if (response?.zcode_type !== responseType) return { success: false, error: 'action response mismatch' };
+          if (response.success !== true) return { success: false, error: String(response.error || 'action failed').slice(0, 300) };
+          const { zcode_type: _t, requestId: _r, taskId: _task, ...rest } = response;
+          return { success: true, ...rest };
+        }, error => ({ success: false, error: String(error?.message || error).slice(0, 300) }))
+          .then(reply)
+          .finally(() => clearTimeout(actionTimer));
         return;
       }
       if (type === 'mobile-task-view-request') {

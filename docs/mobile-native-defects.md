@@ -292,3 +292,53 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   store 与新订阅的 activate 竞态；或页面 reload 后 ZCodeIntlProvider/context 重建顺序问题。
   非阻断主流程（重进其他任务/再刷新可恢复——E05/C03 场景正常）。
 - status: OPEN（登记待修；H02 断言调整为"数据层恢复 + 页面空白已知问题"）
+
+### ### DEF-016 · P1 · 多设备账号设备列表只显示一台（登记制 vs 官方账号级）——已修复闭环
+
+- defectId: DEF-016 / severity: P1 / relatedCases: PW-B 组 + DEV-04 / foundAtSha: 6ce40ef（用户生产报告，2026-12-06）
+- observed: 用户账号下多台桌面在登录（生产实证：同一 jwt 问官方中继 /api/v1/remote/device 返回
+  6 行、3 个 mid、2 台在线），但手机页"选择电脑"只见 1 台（jylbnq89）。
+- rootCause: 官方语义是账号级——页面拿账号 jwt 同源查中继得"账号下全部配对设备"；
+  我们 /v1/devices 只列 target-store 登记目标（登记制），新配对设备不会自动可见。
+- fix (a50786d):
+  1) listDevices 账号级合并——逐目标探测（保 DEV-04 夹具语义）∪ 默认 jwt 账号级探测
+     （补官方语义），按 mid 分组（官方 DeviceGroup），在线行优先作 device_sid，
+     名称权威序不变（relay 行名 > 登记名 > mid 短码）；
+  2) /v1/ws-ticket 未登记但账号内可查的设备按需自动登记（合成官方形状 link，绝不落
+     默认目标；账号外仍 404=INV-02 保持）；
+  3) fixture extraDeviceRows 扩展点 + multi-target 行为测试（账号级列表/自动登记/
+     账号外拒绝/默认目标不变）。
+- verified (生产, 2026-12-06):
+  - API：/v1/devices 4 组设备（原 1 组），2 在线；
+  - 浏览器（tools/prod-browser-check.mjs 实拍 a11y/按钮清单）：页面可见
+    "设备 f792332f 在线 / jylbnq89 / 设备 273c55d8 离线 / 设备 4642f753 离线"；
+  - 第二台在线设备端到端：ws-ticket → 自动登记 ref
+    `zai_cn:设备 f792332f::f792332f-09da-…::d_MGem…` → 上游已连接
+    （hub 日志 `desktop=4.1.2，bridge=D:\AI`——Windows 桌面）。
+  - npm test 76/76（新增 1 条）。
+- status: FIXED（生产已部署）
+
+### ### DEF-017 · P1 · 置顶「定时任务」行点击无反应（官方可开）——已修复闭环
+
+- defectId: DEF-017 / severity: P1 / relatedCases: PW-C07（关联更正）/ foundAtSha: 6ce40ef（用户实测官方链接可开，推翻"官方能力边界"判断）
+- observed: 首页「已置顶」区的定时任务行（如「1104肥鱼运营」）点击后页面零导航零提示；
+  用户实测官方链接打开同一行正常。页面构建两边同为 a4b44451，差异只可能在 hub 应答。
+- rootCause（CDP 帧级抓包实证，tools/prod-pinned-row-trace.mjs）：
+  页面点击后发出 workspace-bridge-open（带 taskId + workspaceKey=/Users/…/.zcode/workspace/default），
+  hub 因该工作区不在 bootstrap 上报列表而回 workspace-bridge-error reason=workspace-closed，
+  页面静默忽略错误停在首页。
+  官方语义（desktop/src/main/webRemoteControlManager.ts buildWorkspaceBridge）：
+  带 taskId/taskHostId/project 的开桥=任务导航 intent，走 prepareProjectWorkspace
+  按需把工作区挂进窗口，不要求预在列表；"不在当前桌面窗口"拒绝只针对无 intent 裸路径。
+- fix (5ab6173): hub/ws2-service.mjs 开桥校验——本地 scope + 导航 intent（taskId/taskHostId/
+  project）时放行；无 intent 裸路径、远程 scope（workspaceIdentity/remoteSessionId）、
+  跨目标隔离三处拒绝语义全部保留。ws2-service 测试补 intent 放行 + 无 intent 仍拒两条断言。
+- verified (生产, 2026-12-07):
+  - 抓包重测（tools/prod-pinned-row-trace.mjs）：146ms open → 174ms 旧桥
+    superseded-by-new-open（官方顶替语义，无害）→ 178ms ready；页面进入「任务会话」
+    （heading 1104肥鱼运营 + composer + 全量历史消息/报告/文件链接渲染）；
+  - 可用性观察（tools/prod-pinned-row-check.mjs，20s）：会话 2.2s 打开，attach 12s 变可用，
+    消息区 57 节点渲染；发送键 disabled 为页面自身判断（上下文已用 360,229/500,000=72%、
+    历史 automation run 状态），与官方同一构建行为一致，非桥接层问题。
+  - npm test 76/76（新增断言含在原用例内）。
+- status: FIXED（生产已部署 5ab6173）

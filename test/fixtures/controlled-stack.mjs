@@ -45,6 +45,7 @@ export async function startControlledStack({
       workspaces: def.workspaces ?? null,
       online: def.online ?? true,
       bootstrapExtras: def.bootstrapExtras ?? {},
+      extraDeviceRows: def.extraDeviceRows ?? [],
       platformHandlers: def.platformHandlers ?? {},
       channelsFactory: ctx => (def.channelsFactory
         ? def.channelsFactory({ ...ctx, state })

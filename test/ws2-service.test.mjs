@@ -118,6 +118,18 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lea
   ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r4', bridgeSessionId: crypto.randomUUID(), workspaceKey: '/tmp/proj-a', workspaceIdentity: 'ssh:remote-1' } });
   assert.equal((await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-error' && m.payload.requestId === 'r4')).payload.reason, 'workspace-closed');
 
+  // DEF-017（2026-12-07）：带 taskId 的开桥=任务导航 intent——官方 buildWorkspaceBridge 走
+  // prepareProjectWorkspace 按需挂载，不要求预在窗口列表（置顶定时任务行的工作区即不在
+  // bootstrap 上报列表）
+  const bridgeTask = crypto.randomUUID();
+  ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-task', bridgeSessionId: bridgeTask, workspaceKey: '/tmp/not-in-window', taskId: 'sess_task-1' } });
+  const readyTask = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-task');
+  assert.equal(readyTask.payload.bridge.workspacePath, '/tmp/not-in-window', '任务导航 intent 的工作区按需放行');
+  assert.equal(readyTask.payload.bridgeSessionId, bridgeTask);
+  // 无 intent 的裸路径不在窗口列表仍拒（官方同语义：目标工作区不在当前桌面窗口）
+  ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r5', bridgeSessionId: crypto.randomUUID(), workspaceKey: '/tmp/also-not-listed' } });
+  assert.equal((await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'workspace-bridge-error' && m.payload.requestId === 'r5')).payload.reason, 'workspace-closed');
+
   // 上游换代 → 桥全部清理 + broker 托管订阅作废（页面的 session 还开着，会收到 bridge-degraded）
   hub.setUpstream(null);
   hub.broker.resetForGeneration();

@@ -128,6 +128,42 @@ test('DEV-04：离线设备在列表中标记为离线（relay 探测），不�
   }
 });
 
+test('DEV-04+：账号级设备列表（官方语义）——未登记的账号设备可见，ticket 按需自动登记', async () => {
+  // 默认目标（A）的 relay 额外返回账号下另一台设备丙（无登记目标）——模拟官方"账号下全部配对设备"。
+  // 生产实证（2026-12-06）：单目标登记时同一 jwt 账号级探测实有 6 行，旧实现只显示 1 台。
+  const stack = await startControlledStack({
+    devices: [
+      { ...deviceA, extraDeviceRows: [{ device_sid: 'dev-c-sid', device_mid: 'dev-c-mid', online: true, name: '账号级设备丙' }] },
+      deviceB,
+    ],
+  });
+  try {
+    const devices = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices');
+    assert.equal(devices.body.devices.length, 3, '账号级行补齐未登记设备');
+    const c = devices.body.devices.find(d => d.device_mid === 'dev-c-mid');
+    assert.deepEqual([c.device_sid, c.meta.name, c.online], ['dev-c-sid', '账号级设备丙', true]);
+
+    // 页面点设备丙：ticket 触发按需自动登记（不落默认目标）
+    const ticket = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/ws-ticket?sid=dev-c-sid&mid=dev-c-mid');
+    assert.equal(ticket.body.ok, true);
+    assert.ok(ticket.body.ref.includes('dev-c-mid'), '自动登记目标绑定设备丙');
+    assert.notEqual(ticket.body.ref, stack.devices[0].ref, '绝不落到默认目标');
+
+    // 登记后列表仍正确、默认目标不变、账号外设备不可登记
+    const again = await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices');
+    assert.equal(again.body.devices.length, 3);
+    assert.deepEqual(again.body.devices.map(d => d.device_sid).sort(), ['dev-a-sid', 'dev-b-sid', 'dev-c-sid']);
+    const codex = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10');
+    assert.deepEqual(codex.body.sessions.map(s => s.sessionId).sort(), ['sess_A-a', 'sess_A-b'], '默认目标不变');
+    assert.equal(
+      (await getJson(stack.baseUrl, stack.tokens.phone, '/v1/ws-ticket?sid=ghost-sid&mid=dev-c-mid')).status,
+      404, '账号外设备不可登记',
+    );
+  } finally {
+    await stack.stop();
+  }
+});
+
 test('目标存储：凭据校验、身份推导、旧版单凭据迁移、默认目标顺序', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'target-store-'));
   try {

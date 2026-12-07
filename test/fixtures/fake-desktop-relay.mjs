@@ -42,6 +42,8 @@ export function createFakeDesktopRelay({
   /** 返回 { channelName → {call, listen} } 的服务面（真实 ChannelServer 语义） */
   channelsFactory = () => ({}),
   bootstrapExtras = {},
+  /** 账号级设备列表扩展行（官方语义：relay 返回账号下全部配对设备，不止本机） */
+  extraDeviceRows = [],
   log = () => {},
 } = {}) {
   const tickets = new Set();
@@ -64,7 +66,7 @@ export function createFakeDesktopRelay({
     const url = new URL(req.url, 'http://fixture');
     if (url.pathname === '/api/v1/remote/device' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ code: 0, data: [{ device_sid: sid, device_mid: mid, online: deviceOnline, name }] }));
+      res.end(JSON.stringify({ code: 0, data: [{ device_sid: sid, device_mid: mid, online: deviceOnline, name }, ...extraDeviceRows] }));
       return;
     }
     if (url.pathname === '/api/v1/remote/token' && req.method === 'POST') {

@@ -30,6 +30,12 @@ try {
   });
   await page.getByRole('heading', { name: '选择电脑' }).waitFor({ timeout: 60_000 });
   mark('打开链接→设备列表', t0); t0 = Date.now();
+  // 设备卡片经 hub 探测 relay 后渲染（账号级探测 ~1-3s）：等加载态消失再采集
+  await page.locator('body').getByText(/正在加载设备/).waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {});
+  await page.waitForTimeout(600);
+  report.deviceListA11y = String(await page.locator('body').ariaSnapshot().catch(() => '')).slice(0, 2000);
+  report.deviceTileNames = (await page.getByRole('button').allInnerTexts().catch(() => []))
+    .map(t => t.replace(/\s+/g, ' ').trim()).filter(t => t && t !== '刷新' && t !== '切换');
   await shot('01-device-list');
 
   await page.getByRole('listitem').getByRole('button', { name: /jylbnq89/ }).first().tap();
