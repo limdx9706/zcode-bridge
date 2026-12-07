@@ -17,6 +17,7 @@ const HELP = {
   list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--transport auto|direct|hub]',
   history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--transport auto|direct|hub]\n按完整会话 ID 找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
   send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
+  stop: 'stop --session <sess_ID> [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项ID> | --text <回答> | --action accept|decline|cancel) [--transport auto|direct|hub]\n回答待处理的提问/审批；三种答案恰好提供一种。交互 ID 见 history --state 的 pending。',
   mcp: 'mcp [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。',
   'mcp-config': 'mcp-config [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
@@ -85,11 +86,11 @@ async function main() {
   const allowed = {
     models: [], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
-    history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'],
+    history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
     devices: [], mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
   };
-  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices'].includes(command);
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
@@ -136,7 +137,7 @@ async function main() {
     return;
   }
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
-  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices' }[command];
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices', stop: 'zcode_stop_session' }[command];
   let params = {};
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
@@ -145,6 +146,7 @@ async function main() {
   if (command === 'history') params = { session_id: args.session, ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}), ...(args.full ? { full: true } : {}), ...(args.state ? { include_state: true } : {}) };
   if (command === 'send') params = { session_id: args.session, text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
     ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}) };
+  if (command === 'stop') params = { session_id: args.session };
   if (command === 'resolve') params = { session_id: args.session, interaction_id: args.interaction,
     ...(args.option !== undefined ? { option_id: args.option } : {}),
     ...(args.text !== undefined ? { text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text } : {}),

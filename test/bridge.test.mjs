@@ -295,6 +295,30 @@ test('设备选择：逐次 device 与环境默认进 hub 查询/请求体；dir
   assert.equal(same.ok, true, '同一设备 ID 允许（不要求 hub）');
 });
 
+test('停止：canStop+执行ID 门控，executionId 传给桌面；不可停一律 not-running', async () => {
+  const calls = [];
+  let running = true;
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') return { snapshot: { control: running
+      ? { canStop: true, activeWorks: [{ foregroundExecutionId: 'exec-1' }] }
+      : { canStop: false, activeWorks: [] } } };
+    if (request.action === 'stop') return { status: 'accepted' };
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const stopped = await service.stop(env, { session_id: sid });
+  assert.equal(stopped.ok, true); assert.equal(stopped.executionId, 'exec-1');
+  const stopCall = calls.filter(call => call.action === 'stop').at(-1);
+  assert.equal(stopCall.body.executionId, 'exec-1'); assert.ok(stopCall.body.id);
+  assert.equal(calls.at(-1).action, 'detach');
+  running = false;
+  const idle = await service.stop(env, { session_id: sid });
+  assert.equal(idle.error, 'not-running');
+  assert.equal(calls.filter(call => call.action === 'stop').length, 1, '不可停时不发命令');
+});
+
 test('模型发现与原生创建使用准确模型ID；创建不确认时保留预期会话ID', async () => {
   const calls = [];
   const id = 'ef8073d0-0c9e-4e12-a183-5eb82f33a2fe';

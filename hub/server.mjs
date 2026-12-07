@@ -292,7 +292,7 @@ const targetsSummary = () => targetStore.list().map(target => ({
   provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
 }));
 /** 新工具/新路由能力（S5 起随版本对外声明；旧客户端可据此判断 hub 是否支持）。 */
-const capabilities = () => ({ interactions: true, deviceSelection: true, stop: false, taskActions: false });
+const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: false });
 const handleStatus = (ctx = null) => [200, {
   ok: true, hub: { version: VERSION }, credentials: credsSummary(), capabilities: capabilities(),
   ...(ctx ? { device: {
@@ -647,12 +647,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await callFor(role, await resolveContext(url, body))(environment => service.create(environment, body)));
     }
 
-    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction)$/);
+    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
       const ctx = await resolveContext(url, body);
       if (action === 'state') {
         return send(res, 200, await callFor(role, ctx)(environment => service.state(environment, { session_id: sessionId })));
+      }
+      if (action === 'stop') {
+        return send(res, 200, await callFor(role, ctx)(environment => service.stop(environment, { session_id: sessionId })));
       }
       if (action === 'interaction') {
         // 回答待处理交互：参数校验与 MCP 工具同一套（三种答案恰好其一）

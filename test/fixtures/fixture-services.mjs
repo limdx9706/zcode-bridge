@@ -342,7 +342,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     phase, sessionEnded: phase !== 'running', canStop: phase === 'running',
     stopState: phase === 'running' ? 'stoppable' : 'idle', stopTargetKind: 'unknown',
     // activeWorks 项（vendor zw）：{kind: primaryTurn|…, foregroundExecutionId?, sourceCommandId?, startedAt}
-    activeWorks: phase === 'running' ? [{ kind: 'primaryTurn', startedAt: Date.now() }] : [],
+    activeWorks: phase === 'running' ? [{ kind: 'primaryTurn', foregroundExecutionId: 'fixture-exec-1', startedAt: Date.now() }] : [],
     lastError: null, apiRetry: null, ...extra,
   });
   const inputRoutingFor = phase => ({ mode: phase === 'running' ? 'guide' : 'startNow' });

@@ -86,6 +86,19 @@ export const TOOLS = [
     },
   },
   {
+    name: 'zcode_stop_session',
+    description: '停止 ZCode 会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）。会话空闲或执行刚结束返回 not-running，不自动重试。',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'zcode_list_devices',
     description: '列出账号内的配对设备（device_mid、名称、在线状态、is_default）。省略 device 参数的会话工具默认操作 is_default 那台；direct 传输下只返回本机链接绑定的设备。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },

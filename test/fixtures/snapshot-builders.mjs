@@ -36,7 +36,8 @@ export function buildConversationSnapshot(sessionId, {
       canStop: running,
       stopState: running ? 'stoppable' : 'idle',
       stopTargetKind: 'unknown',
-      activeWorks: [],
+      // running 时带前台执行 ID（官方 activeWorks 项；stop 命令的门控依据）
+      activeWorks: running ? [{ kind: 'primaryTurn', foregroundExecutionId: 'fixture-exec-1', startedAt: D() }] : [],
       lastError: null,
       apiRetry: null,
     },
