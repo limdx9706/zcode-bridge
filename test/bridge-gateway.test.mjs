@@ -492,3 +492,27 @@ test('DEF-015：首订在途时页面断开——上游订阅建立后立即退�
   assert.deepEqual(link.up.facts.unsubscribes.map(u => u.subscriptionId), ['sub-up-1'], '无人认领的上游订阅立即退订');
   assert.deepEqual(link.broker.observeSubscriptions(), []);
 });
+
+test('DEF-015：上游断连窗口内的强制快照失败不抛给页面（桥即将降级重建，抛错只会把 store 推进错误态）', async () => {
+  const behavior = { resyncError: 'upstream disconnected' };
+  const link = await startLink({ behavior });
+  const pageA = await openPage(link);
+  const ackA = await subscribeSess1(pageA.agent);
+  // 既有消费者的 resync：连接级失败按已排上处理（ack 照常返回，不进 error 态）
+  const ack = await resyncSess1(pageA.agent, ackA.ack.subscriptionId);
+  assert.equal(ack.ack.subscriptionId, ackA.ack.subscriptionId, '连接级失败不抛给页面');
+  assert.equal(link.broker.observeSubscriptions().length, 1, '订阅条目保持（不是它的错）');
+  // 新消费者加入：同样不抛
+  const pageB = await openPage(link);
+  const ackB = await subscribeSess1(pageB.agent);
+  assert.equal(ackB.ack.subscriptionId, ackA.ack.subscriptionId);
+  assert.deepEqual(link.broker.observeSubscriptions()[0].refs, [pageA.ownerId, pageB.ownerId]);
+  // 订阅级故障仍然如实拒绝（notOwned → 作废重建）
+  link.up.desktop.loseSubscription(ackA.ack.subscriptionId);
+  behavior.resyncError = null;
+  const pageC = await openPage(link);
+  const ackC = await subscribeSess1(pageC.agent);
+  assert.notEqual(ackC.ack.subscriptionId, ackA.ack.subscriptionId, 'notOwned 路径不受连接级容错影响');
+  for (const page of [pageA, pageB, pageC]) page.gateway.dispose('test-end');
+  await sleep(50);
+});

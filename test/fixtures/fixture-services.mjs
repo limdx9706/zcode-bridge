@@ -21,6 +21,12 @@ import {
 const neverEvent = () => listener => ({ dispose() { /* 永不触发 */ } });
 const FIXTURE_EPOCH = 'fixture-epoch-1'; // 订阅 ack 与快照共用同一 logEpoch（resume 判定依赖二者相等）
 
+// 夹具调试日志（ZCODE_FIXTURE_DEBUG=1）：zcode-agent 通道的订阅/命令/重同步调用与每一帧的发射。
+// 只记命令名与标识字段（会话/订阅/连接/类型），不记正文。
+const fixtureDebug = process.env.ZCODE_FIXTURE_DEBUG
+  ? (...parts) => console.error('[fixture-dbg]', new Date().toISOString().slice(11, 23), ...parts)
+  : () => {};
+
 /**
  * resolveInteraction 的桌面侧答案形状校验（对齐官方契约；返回 null 表示合法）：
  * - permission：optionId 必须是该审批的选项；
@@ -279,8 +285,10 @@ function attachConversationFrames(state) {
   // session → Set<subscriptionId>：多订阅者（页面 tap + Codex attach）各自独立登记，
   // 一个订阅者退订不影响其余（G03 教训：单值 map 被 codex detach 覆盖删除后页面收不到 deltas）
   state.subscriptionIdBySession = state.subscriptionIdBySession ?? {};
-  state.emitConversation = (sessionId, payload, { deliveryKind = 'online' } = {}) => {
-    const subscriptionIds = [...(state.subscriptionIdBySession[sessionId] ?? [])];
+  // only：定向帧（新订阅的初始快照、resync 的恢复快照只发给该订阅——桌面不会把一条订阅的
+  // 快照广播给同主题的其他订阅者）；常规增量发给该会话的全部订阅者。
+  state.emitConversation = (sessionId, payload, { deliveryKind = 'online', only = null } = {}) => {
+    const subscriptionIds = [...(state.subscriptionIdBySession[sessionId] ?? [])].filter(id => !only || id === only);
     if (!subscriptionIds.length) return false; // 无人订阅：桌面也不会凭空推帧
     const topic = `conversation/${sessionId}`;
     let sent = false;
@@ -309,6 +317,7 @@ function attachConversationFrames(state) {
           payload: resolved,
         },
       });
+      fixtureDebug('emit', topic, `sub=${subscriptionId}`, deliveryKind, resolved?.kind, `ordinal=${book.ordinal}`, `toSeq=${book.toSeq}`);
       sent = true;
     }
     return sent;
@@ -376,7 +385,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   });
   const inputRoutingFor = phase => ({ mode: phase === 'running' ? 'guide' : 'startNow' });
   /** 权威全量快照：行取行台账；snapshot.seq 与承载帧 toSeq 对齐（订阅 initial / 恢复 recovery 共用）。 */
-  state.emitSnapshot = (sessionId, { deliveryKind = 'initial' } = {}) => {
+  state.emitSnapshot = (sessionId, { deliveryKind = 'initial', only = null } = {}) => {
     const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
     const selection = task?.modelSelection ?? DEFAULT_MODEL_SELECTION;
     const found = findFixtureModel(selection.providerId, selection.modelId);
@@ -394,7 +403,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         seq,
         revision: seq,
       }),
-    }), { deliveryKind });
+    }), { deliveryKind, only });
   };
   /** 切换会话阶段（running / completedSuccess / completedInterrupted / error）。 */
   state.setPhase = (sessionId, phase, extra = {}) => {
@@ -610,6 +619,12 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     [ServiceChannels.ZCodeAgent]: {
       call: async (ctx, command, args) => {
         state.received.push(`agent.${command}`);
+        if (process.env.ZCODE_FIXTURE_DEBUG) {
+          const a0 = Array.isArray(args) ? args[0] : args;
+          fixtureDebug(`call ${command}`, /^(subscribe|unsubscribe|resync)/.test(command) || command === 'sendConversationCommandV4'
+            ? JSON.stringify({ session: a0?.sessionId, sub: a0?.subscriptionId, connectionId: a0?.connectionId, clientMode: a0?.clientMode, forceSnapshot: a0?.forceSnapshot, type: a0?.envelope?.type, clientId: a0?.envelope?.clientId })
+            : '');
+        }
         if (command === 'helloConversationV4') {
           // 形状对齐官方 hello schema（vendor zI）：kind/protocolVersion/connectionId/
           // clientMode/deliveryProfile/serverTime/capabilities/auth
@@ -635,7 +650,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
             // 订阅台账：桌面按订阅身份校验 resync 归属（resyncOwned），conversation 以 sessionId 为键
             (state.subscriptionIdBySession[target] ??= new Set()).add(subscriptionId);
             // 桌面行为：快照在 ack 时已在途（帧先于 ack 序列化）→ 客户端 staged，activate 时与 live 原子应用
-            state.emitSnapshot?.(target, { deliveryKind: 'initial' });
+            state.emitSnapshot?.(target, { deliveryKind: 'initial', only: subscriptionId });
           } else if (command !== 'subscribeConversationV4') {
             // sessions-index / workspace-config 同样登记归属（以工作区为键）；这两族夹具不发帧
             // （任务列表走 controller 通道），首订与恢复都只回 snapshot ack。
@@ -659,16 +674,18 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         if (/^resync/.test(command)) {
           state.resyncs.push(args?.[0]);
           const subId = args?.[0]?.subscriptionId;
-          // 归属校验与桌面一致：订阅仍在台账（Set 成员），且 resync 带回订阅时的会话/工作区身份
+          // 归属校验与桌面一致：订阅仍在台账（Set 成员），且请求带回的身份字段（如有）与订阅时一致——
+          // 官方客户端的直接 resync 只带 subscriptionId（桌面按自己登记的订阅身份校验），
+          // broker 的强制快照会带回完整的会话/工作区身份。
           const owned = Object.entries(state.subscriptionIdBySession ?? {}).find(([, subs]) => subs?.has(subId)) ?? null;
           const identity = state.subscriptionIdentity?.[subId];
           const identityMatches = Boolean(identity)
-            && (identity.sessionId == null || args?.[0]?.sessionId === identity.sessionId)
-            && (identity.workspacePath == null || args?.[0]?.workspacePath === identity.workspacePath);
+            && (args?.[0]?.sessionId === undefined || identity.sessionId == null || args?.[0]?.sessionId === identity.sessionId)
+            && (args?.[0]?.workspacePath === undefined || identity.workspacePath == null || args?.[0]?.workspacePath === identity.workspacePath);
           if (!owned || !identityMatches) throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
-          // 恢复：重发权威全量快照（deliveryKind=recovery）；只有 conversation 族有会话帧
+          // 恢复：向该订阅重发权威全量快照（deliveryKind=recovery）；只有 conversation 族有会话帧
           const [ownerKey] = owned;
-          if (!ownerKey.startsWith('workspace:')) state.emitSnapshot?.(ownerKey, { deliveryKind: 'recovery' });
+          if (!ownerKey.startsWith('workspace:')) state.emitSnapshot?.(ownerKey, { deliveryKind: 'recovery', only: subId });
           return { ack: { subscriptionId: subId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
         }
         if (command === 'conversationRowsRangeV4') {

@@ -249,6 +249,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
   const notOwnedError = () => Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
   const isNotOwnedError = error =>
     error?.code === 'fault.subscription.notOwned' || String(error?.message ?? '').includes('fault.subscription.notOwned');
+  /** 连接级失败（上游断连 / 换代窗口）：不是订阅本身的问题。 */
+  const isConnectionError = error =>
+    ['upstream-disconnected', 'upstream-closed', 'upstream-superseded'].includes(error?.code) ||
+    /upstream[- ](disconnected|closed)/i.test(String(error?.message ?? ''));
 
   /** 帧源随条目挂/放各一次（同族同工作区的条目共用一条上游监听，内部按次数增减）：
    *  每次订阅调用都 +1 而释放只 -1，会让监听在全部订阅退订后仍然常驻。 */
@@ -274,9 +278,13 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
   /** 共享订阅上新消费者需要初始状态：强制一次上游快照（广播）。
    *  不按新消费者的 base 做增量恢复——共享订阅的增量恢复会把旧区间 delta 重放给所有消费者；
    *  快照对官方 store 是权威替换语义，永远安全。串行化避免并发 resync 交错。
-   *  失败如实拒绝，交给当次调用方处置：官方 store 依赖 resync 抛出 fault.subscription.notOwned
-   *  触发"重新订阅"自愈（conversationProjectionStore / sessionsIndexStore）——回一个成功 ack
-   *  会让它一直等一帧不会来的快照。 */
+   *  失败分类处置：
+   *  - 订阅级故障（fault.subscription.notOwned 等）如实拒绝，交给当次调用方：官方 store 依赖 resync
+   *    抛出 fault.subscription.notOwned 触发"重新订阅"自愈（conversationProjectionStore /
+   *    sessionsIndexStore）——回一个成功 ack 会让它一直等一帧不会来的快照；
+   *  - 连接级失败（上游断连 / 换代窗口）只记日志、按已排上处理：此时页面的桥即将被
+   *    terminal-owner-ended 降级并整体重建，抛给页面只会把官方 store 推进错误态、抢在重建之前
+   *    触发恢复握手。 */
   const scheduleSharedSnapshot = sub => {
     const run = sub.resyncChain.then(async () => {
       if (sub.upstreamSubscriptionId == null || subs.get(keyOf(sub.family, sub.topic)) !== sub) throw notOwnedError();
@@ -293,6 +301,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           log(`  debug: family=${sub.family} topic=${sub.topic} upstreamSubscriptionId=${sub.upstreamSubscriptionId} stack=${String(error?.stack || '').split('\n').slice(0, 4).join(' | ')}`);
         }
         if (isNotOwnedError(error)) purgeSub(sub);
+        if (isConnectionError(error)) return;
         throw error;
       }
     });
