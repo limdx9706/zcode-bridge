@@ -53,7 +53,7 @@ export function buildConversationSnapshot(sessionId, {
     config: {
       modelSelection: { providerId: provider, modelId: model, options: { reasoningLevel: thought } },
       provider, model, thought, thoughtLevels,
-      followupMode: 'queue', mode: 'build', planEnabled: false,
+      followupMode: 'queue', mode: 'yolo', planEnabled: false,
     },
     modelTransition: null,
     usage: {

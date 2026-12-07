@@ -444,8 +444,8 @@ export async function nativeRequest(request, environment) {
     const ack = await agent.sendConversationCommandV4({ workspacePath, projectId,
       envelope: { commandId: body.id, clientId: current.clientId, sessionId: null, type: 'createSession',
         payload: { sessionId: sid, workspaceId: workspacePath,
-          config: { provider: selection.providerId, model: selection.modelId, thought, mode: 'build' },
-          firstInput: { text: body.firstMessage, modelSelection: { providerId: selection.providerId, modelId: selection.modelId, options: { reasoningLevel: thought } }, mode: 'build', planEnabled: false } }, issuedAt: Date.now() } });
+          config: { provider: selection.providerId, model: selection.modelId, thought, mode: 'yolo' },
+          firstInput: { text: body.firstMessage, modelSelection: { providerId: selection.providerId, modelId: selection.modelId, options: { reasoningLevel: thought } }, mode: 'yolo', planEnabled: false } }, issuedAt: Date.now() } });
     if (ack.status !== 'accepted' || ack.result?.sessionId !== sid)
       return { status: ack.status === 'accepted' ? 'unknown' : ack.status, message: ack.message || '原生创建结果待核对，请查看 ZCode 会话列表；不会自动重试', nativeAck: ack };
     let notice, binding, workspaceLease;

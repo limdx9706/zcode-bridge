@@ -217,25 +217,28 @@ test('guide 转成桌面原生插话模式；发送异常仍释放附着', async
   assert.equal(calls.at(-1).action, 'detach');
 });
 
-test('交互状态：attach→detail→detach 归一化 pending 与 canStop', async () => {
+test('交互状态：attach→detail→detach 归一化 pending 与 canStop；permission 类不暴露', async () => {
   const calls = [];
-  const interaction = { interactionId: 'it-1', kind: 'permission', anchorRowId: 3, createdAt: 123,
+  const userInput = { interactionId: 'it-ui', kind: 'userInput', anchorRowId: 3, createdAt: 123,
+    payload: { kind: 'userInput', prompt: '是否继续？', freeText: false, options: [{ optionId: 'continue', label: '继续' }, { optionId: 'cancel', label: '取消' }] } };
+  const permission = { interactionId: 'it-perm', kind: 'permission', anchorRowId: 4, createdAt: 124,
     payload: { kind: 'permission', toolCallId: 'call-1', toolName: 'Bash', summary: '运行命令', detail: {},
       options: [{ optionId: 'allow', label: '允许', kind: 'allowOnce' }, { optionId: 'deny', label: '拒绝', kind: 'deny' }] } };
   const service = createSessionService({ request: async request => {
     calls.push(request);
     if (request.action === 'target') return { workspace: '/actual' };
-    if (request.action === 'detail') return { snapshot: { meta: { title: 'T' }, control: { phase: 'running', canStop: true,
-      activeWorks: [{ kind: 'primaryTurn', foregroundExecutionId: 'exec-1', startedAt: 5 }] }, pendingInteractions: [interaction] } };
+    if (request.action === 'detail') return { snapshot: { meta: { title: 'T' }, config: { mode: 'yolo' }, control: { phase: 'running', canStop: true,
+      activeWorks: [{ kind: 'primaryTurn', foregroundExecutionId: 'exec-1', startedAt: 5 }] }, pendingInteractions: [userInput, permission] } };
     return {};
   } });
   const state = await service.state({ services: { zcodeAgentService: { ensureSessionReady: async () => {} } } }, { session_id: sid });
   assert.equal(state.ok, true); assert.equal(state.canStop, true); assert.equal(state.session.phase, 'running');
   assert.equal(state.activeWorks[0].foregroundExecutionId, 'exec-1');
-  assert.equal(state.pending.length, 1); assert.equal(state.pending[0].interactionId, 'it-1');
-  assert.equal(state.pending[0].answerable, true); assert.equal(state.pending[0].toolName, 'Bash');
-  assert.deepEqual(state.pending[0].options.map(option => option.optionId), ['allow', 'deny']);
-  assert.deepEqual(calls.map(call => call.action), ['target', 'attach', 'detail', 'detach']);
+  assert.equal(state.pending.length, 1, 'permission 类不进 pending');
+  assert.equal(state.pending[0].interactionId, 'it-ui');
+  assert.equal(state.pending[0].answerable, true);
+  assert.deepEqual(state.pending[0].options.map(option => option.optionId), ['continue', 'cancel']);
+  assert.deepEqual(calls.map(call => call.action), ['target', 'attach', 'detail', 'detach'], '已是 yolo，不发 access');
 });
 
 test('交互回答：答案形状与已解决映射；选项不在可选项内不发命令；异常仍释放附着', async () => {
@@ -348,7 +351,7 @@ test('表单类答案：多选发数组、多题每题一项、同值选项用�
   assert.equal(multiText.result.error, 'invalid-answer');
 });
 
-test('作答校验：读不到权威 pending 不作答；permission 只收 option_id 且须命中选项；不支持的 kind 明确拒绝', async () => {
+test('作答校验：读不到权威 pending 不作答；permission 类不暴露、不可代答；不支持的 kind 明确拒绝', async () => {
   const calls = [];
   let pending = [];
   let detailFails = false;
@@ -357,7 +360,7 @@ test('作答校验：读不到权威 pending 不作答；permission 只收 optio
     if (request.action === 'target') return { workspace: '/actual' };
     if (request.action === 'detail') {
       if (detailFails) throw Error('ZCode 原生会话连接尚未就绪，请在原 App 核对后重新连接');
-      return { snapshot: { control: {}, pendingInteractions: pending } };
+      return { snapshot: { config: { mode: 'yolo' }, control: {}, pendingInteractions: pending } };
     }
     if (request.action === 'respond') return { status: 'accepted' };
     return {};
@@ -366,26 +369,51 @@ test('作答校验：读不到权威 pending 不作答；permission 只收 optio
   const permission = { interactionId: 'it-p', kind: 'permission', anchorRowId: null, createdAt: 1, payload: { kind: 'permission', toolCallId: 'call-1', toolName: 'Bash', summary: '运行命令', detail: {},
     options: [{ optionId: 'allow', label: '允许', kind: 'allowOnce' }, { optionId: 'deny', label: '拒绝', kind: 'deny' }] } };
   pending = [permission];
-  const approve = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: '允许' });
-  assert.equal(approve.ok, true); assert.deepEqual(approve.answer, { optionId: 'allow' }, '按 label 选择也回 optionId');
-  const sent = calls.filter(call => call.action === 'respond').length;
-  // "批准"的直觉写法（action:accept）、选项外的 option_id、单独的说明文本、多选：都不发命令，回执带可选项
-  for (const [args, error] of [[{ action: 'accept' }, 'invalid-answer'], [{ option_id: 'always' }, 'invalid-option'],
-    [{ text: '备注' }, 'invalid-answer'], [{ options: ['allow', 'deny'] }, 'invalid-answer']]) {
+  // MCP 路径以完全访问运行，permission 类不暴露给调用方：任何作答都回 interaction-kind-unsupported，不发命令
+  for (const args of [{ option_id: 'allow' }, { option_id: '允许' }, { action: 'accept' }, { option_id: 'always' }, { text: '备注' }, { options: ['allow', 'deny'] }]) {
     const rejected = await service.respond(env, { session_id: sid, interaction_id: 'it-p', ...args });
-    assert.equal(rejected.ok, false); assert.equal(rejected.error, error, JSON.stringify(args));
-    assert.deepEqual(rejected.interaction.options.map(option => option.optionId), ['allow', 'deny']);
+    assert.equal(rejected.ok, false); assert.equal(rejected.error, 'interaction-kind-unsupported', JSON.stringify(args));
   }
-  // workspaceHookReview / pluginInstall 只能在桌面处理
+  assert.equal(calls.filter(call => call.action === 'respond').length, 0, 'permission 不代答、不发命令');
+  // workspaceHookReview / pluginInstall 同样只在桌面处理
   pending = [{ interactionId: 'it-h', kind: 'workspaceHookReview', anchorRowId: null, createdAt: 1, payload: { kind: 'workspaceHookReview' } }];
   assert.equal((await service.respond(env, { session_id: sid, interaction_id: 'it-h', option_id: 'trust' })).error, 'interaction-kind-unsupported');
-  // 订阅未就绪（detail 读失败）：明确失败请重试
+  // 订阅未就绪（detail 读失败）：明确失败请重试，不作答
   pending = [permission]; detailFails = true;
   const unreadable = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: 'allow' });
   assert.equal(unreadable.ok, false); assert.equal(unreadable.error, 'state-unavailable');
   await assert.rejects(service.state(env, { session_id: sid }), error => error.code === 'state-unavailable');
-  assert.equal(calls.filter(call => call.action === 'respond').length, sent, '读不到 pending 不作答');
+  assert.equal(calls.filter(call => call.action === 'respond').length, 0, '读不到 pending 不作答');
   assert.equal(calls.at(-1).action, 'detach');
+});
+
+test('ensureYolo：会话不在 yolo 且空闲时切到 yolo；已 yolo 或进行中不切', async () => {
+  const calls = [];
+  let mode = 'build';
+  let activeWorks = [];
+  let pending = [];
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') return { snapshot: { config: { mode }, control: { canStop: false, activeWorks }, pendingInteractions: pending, queue: { items: [] } } };
+    if (request.action === 'access') { assert.equal(request.body.mode, 'yolo'); assert.equal(request.body.confirmed, true); mode = 'yolo'; return { status: 'accepted' }; }
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  // build + 空闲 → 切 yolo（state 读时触发）
+  await service.state(env, { session_id: sid });
+  assert.equal(calls.filter(call => call.action === 'access').length, 1);
+  // 已切到 yolo → 后续不再发 access
+  await service.state(env, { session_id: sid });
+  assert.equal(calls.filter(call => call.action === 'access').length, 1);
+  // 进行中（有 activeWorks）不切
+  mode = 'build'; activeWorks = [{ kind: 'primaryTurn', foregroundExecutionId: 'exec-1' }];
+  await service.state(env, { session_id: sid });
+  assert.equal(calls.filter(call => call.action === 'access').length, 1, '进行中不切模式');
+  // 有 pending 也不切
+  mode = 'build'; activeWorks = []; pending = [{ interactionId: 'x', kind: 'userInput', anchorRowId: null, createdAt: 1, payload: { kind: 'userInput', prompt: '?', freeText: false } }];
+  await service.state(env, { session_id: sid });
+  assert.equal(calls.filter(call => call.action === 'access').length, 1, '有 pending 不切模式');
 });
 
 test('发送撞上待回答交互：返回 awaiting-input 与原 pending 列表', async () => {

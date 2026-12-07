@@ -312,3 +312,13 @@
 `npm test` **101/101**（75.6s）；PW-J06、PW-J09 复跑 PASS。真实桌面尚未覆盖的行为见 runbook §8 末尾清单（多选/多题回执、表单 `text` 自定义回答、permission 代答、设备换窗口后按 mid 选设备）。
 
 **已部署 0.4.1（2026-12-07，用户授权）**：部署前给 0.4.0 镜像打 `zcode-bridge-hub:rollback-20261207-v040`（回滚点；旧 `rollback-20261207`=0.3.0 已被 release-cleanup 清理）→ rsync（排除 data/.env/*.token/ops）→ `deploy/deploy.sh` 重建并重启。外网验收：`/v1/status` version **0.4.1**、capabilities 全 true、`device` 标注默认设备（jylbnq89，在线且 is_default）、上游 connected（desktop 4.1.2）；`/v1/devices` 4 组；只读 `/v1/sessions?limit=1` 170 条 ok；本地 CLI 经公网 `status`/`devices` 一致；真实 stdio MCP 子进程 `tools/list`=11、serverInfo.version=0.4.1、`zcode_resolve_interaction.options` schema 在；`tools/prod-browser-check.mjs`：设备列表 10.9s / 首页 4.9s / 会话 3.0s、无 pageerror（仅 `zcode.z.ai/client/configs` 的 CORS 噪声，既有）；`release-cleanup.sh` 已跑（磁盘 1.8G free）。生产 https://zcode-bridge.ldx9706.cloud
+
+## MCP 路径全程完全访问（0.4.2，2026-12-07）
+
+| 编号 | 状态 | 行为 | 证据 |
+| --- | --- | --- | --- |
+| RV-08 全程 yolo | DONE(受控) | MCP 新建会话直接以完全访问（yolo）建立；MCP 操作既有会话时若不在 yolo 且当前空闲，自动切到 yolo（官方 switchCollaborationMode，confirmed），进行中不切（该轮按原模式、下一空闲轮生效）。工具调用不审批、不弹窗 | test/bridge.test.mjs「ensureYolo：会话不在 yolo 且空闲时切…」 |
+| RV-09 permission 不暴露 | DONE(受控) | permission 类 pending 不进 `include_state` / `awaiting-input` 的 pending 列表；`resolve_interaction` 对 permission 类回 `interaction-kind-unsupported`、不发命令。MCP 调用方只看到 userInput（AskUserQuestion）类 | test/bridge.test.mjs「作答校验…」、test/interaction.test.mjs「permission 类不暴露…」 |
+| 版本 | DONE | 0.4.2（package.json / package-lock / hub / CLI / stdio serverInfo） | test/version-consistency.test.mjs |
+
+真实桌面补验（0.4.2 部署后）：wool/glm-5.3-flash 新建 QA 会话（yolo）→ 多选题 `options` 代答，模型复述“A, C”；单题表单 `text` 自定义回答，模型复述“Go”；让模型调 Bash 跑 `date`，全程无 permission 弹窗、工具直接执行。设备按 mid 路由：`list/status --device <第二台>` 取到第二台的 108 条会话与设备上下文。`npm test` 102/102。

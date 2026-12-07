@@ -70,17 +70,17 @@ export const TOOLS = [
   },
   {
     name: 'zcode_resolve_interaction',
-    description: '回答 ZCode 会话里待处理的提问/审批（pendingInteractions）。先用 zcode_read_session 加 include_state 取 interactionId 与可选项；答案必须在该交互的可选项内，否则返回 invalid-option 并附上可选项。四种答案恰好提供一种：option_id（选一个选项）、options（多选题的多个值，或多题表单每题一项）、text（自由文本）、action（整体动作）。仅 permission 与 userInput 类可答。',
+    description: '回答 ZCode 会话里待处理的提问（pendingInteractions）。会话以完全访问（yolo）运行，工具调用不审批，permission 类不暴露——这里只处理 userInput（如 AskUserQuestion：agent 主动问你的问题）。先用 zcode_read_session 加 include_state 取 interactionId 与可选项；答案必须在该交互的可选项内，否则返回 invalid-option 并附上可选项。四种答案恰好提供一种：option_id（选一个选项）、options（多选题的多个值，或多题表单每题一项）、text（自由文本）、action（整体动作）。',
     inputSchema: {
       type: 'object',
       required: ['session_id', 'interaction_id'],
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
-        interaction_id: { type: 'string', description: '待回答交互 ID（来自 include_state 的 pending）' },
-        option_id: { type: 'string', description: '选中的选项：permission 类用 pending.options 里的 optionId；表单题（pending.questions）用该题选项的 value 或 label' },
+        interaction_id: { type: 'string', description: '待回答交互 ID（来自 include_state 的 pending；仅 userInput 类）' },
+        option_id: { type: 'string', description: '选中的选项：表单题（pending.questions）用该题选项的 value 或 label' },
         options: { type: 'array', items: { type: 'string' }, description: '选中的多个选项（1–20 个）：多选题的多个 value，或多题表单每题一项；多题间选项值重复时写「题号:选项」（题号见 questions[].index）。未提到的题按跳过处理' },
-        text: { type: 'string', description: '自由文本回答（最多 4096 字符）；单题表单里作为该题的自定义回答。permission 类不支持' },
-        action: { type: 'string', enum: ['accept', 'decline', 'cancel'], description: 'userInput 类交互的整体动作（如整张表单拒绝）。permission 类不支持，请用 option_id' },
+        text: { type: 'string', description: '自由文本回答（最多 4096 字符）；单题表单里作为该题的自定义回答' },
+        action: { type: 'string', enum: ['accept', 'decline', 'cancel'], description: 'userInput 类交互的整体动作（如整张表单拒绝）' },
         device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
       },
       additionalProperties: false,

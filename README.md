@@ -82,7 +82,7 @@ zcode-bridge mcp --transport hub
 
 `zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。所有会话工具接受可选 `device`（CLI `--device`，环境变量 `ZCODE_HUB_DEVICE` 作默认；`mcp --device` 作为该 MCP 进程的默认设备），direct 下只能操作本机链接绑定那台；按 `device_mid` 选设备时取该设备当前在线的窗口。
 
-代答的选项必须在该交互的可选项内，否则返回 `invalid-option` 并附上可选项：permission 类用 `optionId`；表单题（AskUserQuestion）用选项 `value`，多选题或多题表单一次给多个选项（MCP `options`，CLI 重复 `--option`；多题间值重复时写 `题号:选项`，题号见 `pending[].questions[].index`），单题表单的 `text` 作为自定义回答。
+代答只处理 userInput（如 AskUserQuestion：agent 主动问你的问题）。会话以完全访问（yolo）运行，工具调用不审批、不弹窗，permission 类不暴露给调用方。答案必须在该交互的可选项内，否则返回 `invalid-option` 并附上可选项：表单题用选项 `value`，多选题或多题表单一次给多个选项（MCP `options`，CLI 重复 `--option`；多题间值重复时写 `题号:选项`，题号见 `pending[].questions[].index`），单题表单的 `text` 作为自定义回答。
 
 ```sh
 zcode-bridge models --transport direct
