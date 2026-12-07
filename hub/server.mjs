@@ -305,11 +305,20 @@ const handleListSessions = (query, role, ctx) => (role === 'phone'
   : codexCall(ctx, listTask(query)));
 
 const handleHistory = (sessionId, body, role, ctx) => {
-  const task = async environment => [200, await service.history(environment, {
-    session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
-  })];
+  const includeState = body?.include_state === true;
+  const task = async environment => {
+    const history = await service.history(environment, {
+      session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
+    });
+    if (!includeState) return [200, history];
+    // 同一队列任务内附带权威状态（不二次入队）；状态不可得不影响历史读取
+    let state;
+    try { state = await service.state(environment, { session_id: sessionId }); }
+    catch (error) { state = { ok: false, error: errorCode(error), message: String(error?.message || error).slice(0, 200) }; }
+    return [200, { ...history, state }];
+  };
   // 手机历史轮询：后台级 + 同会话合并（DEV-09）；Codex 保持前台优先
-  return role === 'phone' ? phoneReadCall(ctx, `history:${sessionId}:${body?.full === true ? 'full' : 'brief'}`, task) : codexCall(ctx, task);
+  return role === 'phone' ? phoneReadCall(ctx, `history:${sessionId}:${body?.full === true ? 'full' : 'brief'}:${includeState ? 'state' : ''}`, task) : codexCall(ctx, task);
 };
 
 const handleSend = (sessionId, body, role, ctx) => {
@@ -598,10 +607,22 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await callFor(role, resolveContext(url, body))(environment => service.create(environment, body)));
     }
 
-    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send)$/);
+    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
       const ctx = resolveContext(url, body);
+      if (action === 'state') {
+        return send(res, 200, await callFor(role, ctx)(environment => service.state(environment, { session_id: sessionId })));
+      }
+      if (action === 'interaction') {
+        // 回答待处理交互：参数校验与 MCP 工具同一套（三种答案恰好其一）
+        validateTool('zcode_resolve_interaction', { ...body, session_id: sessionId });
+        const result = await callFor(role, ctx)(environment => service.respond(environment, {
+          session_id: sessionId, interaction_id: body.interaction_id,
+          option_id: body.option_id, text: body.text, action: body.action,
+        }));
+        return send(res, 200, result);
+      }
       const result = await (action === 'history' ? handleHistory(sessionId, body, role, ctx) : handleSend(sessionId, body, role, ctx));
       return send(res, ...result);
     }

@@ -282,3 +282,10 @@
 | PW-J01 | **PASS**（目标偏差，见注） | - | 真实 file chooser 附件全链路（截图 01-attached.png：j01-attachment.txt 已附加；接收侧确认附件完整送达、内容与消息关联正确）。**注（2026-12-05 监督会话核实）：实际目标是监督会话 sess_378d28d9——脚本误按标题「继续执行 sess_c93f6c07 会话」打开，发送触发一次非 ake 模型真实回合，违反"真实回合只用精确 ake 模型+专用 QA 会话"约束。属一次性过程偏差，不改变功能结论，不重测（证据已由接收侧确认、重开独占窗口成本不成比例）；tools/j01-live.mjs 已加守卫并改指向专用 QA 会话（QA_J01_live）；监督会话残留该条测试消息无法删除（见最终报告§六）** |
 | PW-J03 | **PASS** | - | **真实 PTY 终端**：echo J03_LIVE_OK 输出可见、切任务返回正常（截图 04-after-echo.png）。注：入口/返回目标同为上述监督会话——仅打开与返回，未发消息、未产生模型回合；tools/j03-live.mjs 已改指向专用 QA 会话（QA_J03_live） |
 | PW-I01/I02/I03 live | PASS | - | 真实设备/首页/会话三状态对照 |
+
+## MCP/CLI 能力扩展（2026-12-07，计划 S0–S7）
+
+| 阶段 | 状态 | 摘要 | 提交/证据 |
+| --- | --- | --- | --- |
+| S0 基线 | PASS | HEAD b588c8d、工作树干净；`npm test` 77/77 基线 | 本会话首个提交前执行 |
+| S1 交互回答 | DONE(受控) | `zcode_resolve_interaction`（option_id/text/action 恰好其一）+ `zcode_read_session include_state`（同一队列任务内 state）；会话服务 `state`（attach→detail→detach，归一化 pending/canStop/activeWorks）与 `respond`（noop/交互已消失→`interaction-already-resolved`，其余非 accepted→`interaction-not-resolved`）；发送撞 pending 返回 `awaiting-input` + pending 列表（原"忙"错误路径保留）；CLI `resolve --session --interaction` / `history --state`；hub 新路由 `POST /v1/sessions/:id/state`、`/interaction`（validateTool 校验，400 入队前拒绝） | test/interaction.test.mjs（受控栈 2 条：state→resolve→桌面 resolvedInteractions→重复回答 already-resolved；send awaiting-input→text/action 作答）+ test/bridge.test.mjs 3 条 + cli/mcp 清单更新；npm test 82/82 |

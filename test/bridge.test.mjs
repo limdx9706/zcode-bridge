@@ -41,6 +41,11 @@ test('校验非法工具参数和传输值，网络调用之前拒绝', async ()
     ['zcode_send_message', { session_id: sid, text: 'x', wait_seconds: 301 }],
     ['zcode_list_sessions', { limit: 0 }], ['zcode_list_sessions', { limit: 1.2 }],
     ['zcode_read_session', { session_id: sid, full: 'true' }], ['zcode_status', { ignored: true }], ['unknown', {}],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1' }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', option_id: 'a', text: 'b' }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', action: 'ok' }],
+    ['zcode_resolve_interaction', { session_id: sid, option_id: 'a' }],
+    ['zcode_read_session', { session_id: sid, include_state: 'yes' }],
   ]) assert.equal((await bridge.call(name, args)).ok, false);
   assert.equal(calls, 0);
   assert.equal((await createBridge({ transport: 'wrong', env: {}, config: config() }).call('zcode_status')).error, 'invalid-transport');
@@ -92,7 +97,12 @@ test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发�
   const query = new URL(requests.at(-1).path, url).searchParams;
   assert.equal(query.get('workspace'), '/a b'); assert.equal(query.get('q'), '中文?'); assert.equal(query.get('limit'), '1');
   await bridge.call('zcode_read_session', { session_id: sid, full: true, limit: 2 });
-  assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/history`); assert.deepEqual(requests.at(-1).body, { limit: 2, full: true });
+  assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/history`); assert.deepEqual(requests.at(-1).body, { limit: 2, full: true, include_state: false });
+  await bridge.call('zcode_read_session', { session_id: sid, include_state: true });
+  assert.deepEqual(requests.at(-1).body, { full: false, include_state: true });
+  await bridge.call('zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-hub-1', action: 'accept' });
+  assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/interaction`);
+  assert.deepEqual(requests.at(-1).body, { interaction_id: 'it-hub-1', action: 'accept' });
   await bridge.call('zcode_send_message', { session_id: sid, text: 'hello', mode: 'queue', wait_seconds: 0 });
   assert.equal(requests.filter(row => row.path.endsWith('/send')).length, 1); assert.equal(requests.at(-1).auth, 'Bearer fixture-token');
   assert.equal(requests.at(-1).body.mode, 'queue'); bridge.close();
@@ -182,6 +192,75 @@ test('guide 转成桌面原生插话模式；发送异常仍释放附着', async
   shouldFail = true;
   await assert.rejects(service.send(environment, { session_id: sid, text: 'once', mode: 'guide' }), /disconnected/);
   assert.equal(calls.filter(call => call.action === 'send').length, 2);
+  assert.equal(calls.at(-1).action, 'detach');
+});
+
+test('交互状态：attach→detail→detach 归一化 pending 与 canStop', async () => {
+  const calls = [];
+  const interaction = { interactionId: 'it-1', kind: 'permission', anchorRowId: 3, createdAt: 123,
+    payload: { kind: 'permission', toolCallId: 'call-1', toolName: 'Bash', summary: '运行命令', detail: {},
+      options: [{ optionId: 'allow', label: '允许', kind: 'allowOnce' }, { optionId: 'deny', label: '拒绝', kind: 'deny' }] } };
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') return { snapshot: { meta: { title: 'T' }, control: { phase: 'running', canStop: true,
+      activeWorks: [{ kind: 'primaryTurn', foregroundExecutionId: 'exec-1', startedAt: 5 }] }, pendingInteractions: [interaction] } };
+    return {};
+  } });
+  const state = await service.state({ services: { zcodeAgentService: { ensureSessionReady: async () => {} } } }, { session_id: sid });
+  assert.equal(state.ok, true); assert.equal(state.canStop, true); assert.equal(state.session.phase, 'running');
+  assert.equal(state.activeWorks[0].foregroundExecutionId, 'exec-1');
+  assert.equal(state.pending.length, 1); assert.equal(state.pending[0].interactionId, 'it-1');
+  assert.equal(state.pending[0].answerable, true); assert.equal(state.pending[0].toolName, 'Bash');
+  assert.deepEqual(state.pending[0].options.map(option => option.optionId), ['allow', 'deny']);
+  assert.deepEqual(calls.map(call => call.action), ['target', 'attach', 'detail', 'detach']);
+});
+
+test('交互回答：三种答案形状与已解决映射；异常仍释放附着', async () => {
+  const calls = [];
+  let ack = { status: 'accepted' };
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'respond') {
+      if (ack instanceof Error) throw ack;
+      return ack;
+    }
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  assert.equal((await service.respond(env, { session_id: sid, interaction_id: 'it-1', option_id: 'allow' })).ok, true);
+  const first = calls.filter(call => call.action === 'respond').at(-1);
+  assert.deepEqual(first.body.answer, { optionId: 'allow' });
+  assert.equal(first.body.interactionId, 'it-1');
+  assert.ok(first.body.id);
+  assert.equal(calls.at(-1).action, 'detach'); assert.equal(calls.at(-2).action, 'respond');
+  assert.deepEqual((await service.respond(env, { session_id: sid, interaction_id: 'it-1', text: '继续' })).answer, { freeText: '继续' });
+  assert.deepEqual((await service.respond(env, { session_id: sid, interaction_id: 'it-1', action: 'decline' })).answer, { action: 'decline' });
+  ack = { status: 'noop' };
+  const noop = await service.respond(env, { session_id: sid, interaction_id: 'it-1', option_id: 'allow' });
+  assert.equal(noop.error, 'interaction-already-resolved');
+  ack = Error('Native interaction has ended or changed');
+  const gone = await service.respond(env, { session_id: sid, interaction_id: 'it-1', option_id: 'allow' });
+  assert.equal(gone.error, 'interaction-already-resolved');
+  assert.equal(calls.at(-1).action, 'detach', '每次回答后都 detach');
+});
+
+test('发送撞上待回答交互：返回 awaiting-input 与原 pending 列表', async () => {
+  const interaction = { interactionId: 'it-9', kind: 'userInput', anchorRowId: null, createdAt: 1,
+    payload: { kind: 'userInput', prompt: '是否继续？', freeText: false, options: [{ optionId: 'yes', label: '继续' }] } };
+  const calls = [];
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'send') throw Error('Native session is busy or awaiting input');
+    if (request.action === 'detail') return { snapshot: { control: { canStop: false, activeWorks: [] }, pendingInteractions: [interaction] } };
+    return {};
+  } });
+  const result = await service.send({ services: { zcodeAgentService: { ensureSessionReady: async () => {} } } },
+    { session_id: sid, text: 'hello', mode: 'send', wait_seconds: 0 });
+  assert.equal(result.ok, false); assert.equal(result.error, 'awaiting-input');
+  assert.equal(result.pending[0].interactionId, 'it-9'); assert.equal(result.pending[0].options[0].label, '继续');
   assert.equal(calls.at(-1).action, 'detach');
 });
 

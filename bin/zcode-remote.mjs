@@ -14,8 +14,9 @@ const HELP = {
   login: 'login --link <桌面官方远控链接> [--timeout 分钟] [--chrome 浏览器路径] [--port 端口] [--push]\n首次登录必给 --link；后续复用已保存链接。--push 同步到已配对 hub。',
   status: 'status [--transport auto|direct|hub] [--json]\n检查所选传输与连接；尚未登录时显示配置状态。',
   list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--transport auto|direct|hub]',
-  history: 'history --session <sess_ID> [--limit 1..200] [--full] [--transport auto|direct|hub]\n按完整会话 ID 找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段。',
+  history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--transport auto|direct|hub]\n按完整会话 ID 找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
   send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
+  resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项ID> | --text <回答> | --action accept|decline|cancel) [--transport auto|direct|hub]\n回答待处理的提问/审批；三种答案恰好提供一种。交互 ID 见 history --state 的 pending。',
   mcp: 'mcp [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。',
   'mcp-config': 'mcp-config [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
   pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
@@ -25,8 +26,8 @@ const HELP = {
 const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n兼容入口：zcode-remote；原凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
 
 function parseArgs(argv) {
-  const boolean = new Set(['--full', '--help', '-h', '--json', '--push', '--version']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id']);
+  const boolean = new Set(['--full', '--state', '--help', '-h', '--json', '--push', '--version']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -83,10 +84,11 @@ async function main() {
   const allowed = {
     models: [], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
-    history: ['session', 'limit', 'full', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'],
+    history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'],
+    resolve: ['session', 'interaction', 'option', 'text', 'action'],
     mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
   };
-  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create'].includes(command);
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && key === 'transport')) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
@@ -133,15 +135,19 @@ async function main() {
     return;
   }
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
-  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session' }[command];
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction' }[command];
   let params = {};
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
     ...(args.effort !== undefined ? { effort: args.effort } : {}), ...(args['request-id'] ? { request_id: args['request-id'] } : {}) };
   if (command === 'list') params = { ...(args.workspace !== undefined ? { workspace: args.workspace } : {}), ...(args.q !== undefined ? { q: args.q } : {}), ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}) };
-  if (command === 'history') params = { session_id: args.session, ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}), ...(args.full ? { full: true } : {}) };
+  if (command === 'history') params = { session_id: args.session, ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}), ...(args.full ? { full: true } : {}), ...(args.state ? { include_state: true } : {}) };
   if (command === 'send') params = { session_id: args.session, text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
     ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}) };
+  if (command === 'resolve') params = { session_id: args.session, interaction_id: args.interaction,
+    ...(args.option !== undefined ? { option_id: args.option } : {}),
+    ...(args.text !== undefined ? { text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text } : {}),
+    ...(args.action !== undefined ? { action: args.action } : {}) };
   try {
     const result = await bridge.call(tool, params);
     emit({ command, ...result });
