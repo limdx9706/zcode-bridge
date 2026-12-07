@@ -44,7 +44,8 @@
 | DEF-009/010 (P2/P1) | 订阅引用泄漏/drain 无超时 | 61e609e 前后（dropClient + 90s 上限） |
 | DEF-001~008 | 维护控制器/broker/设备入口等 | 39c39cb..a166ddf 各条（台账含 rerun 证据） |
 | DEF-016 (P1) | 多设备账号设备列表只显示一台（登记制 vs 官方账号级） | a50786d（账号级合并+ticket 按需自动登记；生产实证 4 组设备可见、第二台 Windows 桌面 D:\AI 上游连通；npm test 76/76） |
-| DEF-017 (P1) | 置顶定时任务行点击无反应（导航 intent 被 inWindow 列表过度限制） | 5065b21（按官方 prepareProjectWorkspace 语义放行 intent 开桥；CDP 抓包实证 open→ready、会话历史全渲染） |
+| DEF-017 (P1) | 置顶定时任务行点击无反应（导航 intent 被 inWindow 列表过度限制） | 5ab6173（按官方 prepareProjectWorkspace 语义放行 intent 开桥；CDP 抓包实证 open→ready、会话历史全渲染） |
+| DEF-018 (P2) | 页面归档/置顶/建工作区请求被 hub 静默丢弃（unrouted） | f9e6422（官方 action 通道透传 + /v1/admin/task-archive 批量端点；10 条远控 QA 测试会话归档 10/10、零误伤） |
 
 ## 五、交付物与复现命令
 
