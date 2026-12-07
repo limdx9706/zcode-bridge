@@ -91,7 +91,7 @@ async function main() {
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
-    devices: [], mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
+    devices: ['device'], mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
   };
   const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
@@ -157,7 +157,7 @@ async function main() {
     ...(args.text !== undefined ? { text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text } : {}),
     ...(args.action !== undefined ? { action: args.action } : {}) };
   // 设备选择：--device 适用于除 devices 外的全部业务命令（devices 本身列账号全部设备）
-  if (args.device !== undefined && command !== 'devices') params = { ...params, device: args.device };
+  if (args.device !== undefined) params = { ...params, device: args.device };
   try {
     const result = await bridge.call(tool, params);
     emit({ command, ...result });

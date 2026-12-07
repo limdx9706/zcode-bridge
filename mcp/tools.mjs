@@ -77,7 +77,7 @@ export const TOOLS = [
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
         interaction_id: { type: 'string', description: '待回答交互 ID（来自 include_state 的 pending）' },
-        option_id: { type: 'string', description: '选中的选项 ID（permission 或单选提问）' },
+        option_id: { type: 'string', description: '选中的选项 ID：permission/普通选项用 optionId；表单题（pending.questions）用该题选项的 value' },
         text: { type: 'string', description: '自由文本回答（最多 4096 字符）' },
         action: { type: 'string', enum: ['accept', 'decline', 'cancel'], description: '表单类提问的整体动作' },
         device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
@@ -129,7 +129,9 @@ export const TOOLS = [
   {
     name: 'zcode_list_devices',
     description: '列出账号内的配对设备（device_mid、名称、在线状态、is_default）。省略 device 参数的会话工具默认操作 is_default 那台；direct 传输下只返回本机链接绑定的设备。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: { type: 'object', properties: {
+      device: { type: 'string', description: '可选：校验并标注该设备 device_mid（通常省略，列出仍为账号级）' },
+    }, additionalProperties: false },
   },
 ];
 
