@@ -309,4 +309,6 @@
 | RV-07 回执、ack 与超时 | DONE(受控) | `/v1/status` 带 `device` 时返回所选设备与它的凭据摘要并后台预热首连，不带 device 也给出默认设备 `device`；`/v1/devices?device=` 回执标注 `device`；stop 收到 `noop` ack → `not-running`（官方 ACK 语义里的幂等成功，对停止即已无可停执行）；归档超时随条数放宽（120s + 2s/条，上限 600s）；interaction 路由先校验参数再解析目标（无效请求不触发设备自动登记） | test/multi-target.test.mjs（status / devices 回执）；test/bridge.test.mjs「停止 ack…」 |
 | 版本 | DONE | 0.4.1（package.json / package-lock.json / hub / CLI / stdio serverInfo 一致） | test/version-consistency.test.mjs |
 
-`npm test` **101/101**（75.6s）；PW-J06、PW-J09 复跑 PASS。真实桌面尚未覆盖的行为见 runbook §8 末尾清单（多选/多题回执、表单 `text` 自定义回答、permission 代答、设备换窗口后按 mid 选设备）。生产仍运行 0.4.0（本轮未部署）。
+`npm test` **101/101**（75.6s）；PW-J06、PW-J09 复跑 PASS。真实桌面尚未覆盖的行为见 runbook §8 末尾清单（多选/多题回执、表单 `text` 自定义回答、permission 代答、设备换窗口后按 mid 选设备）。
+
+**已部署 0.4.1（2026-12-07，用户授权）**：部署前给 0.4.0 镜像打 `zcode-bridge-hub:rollback-20261207-v040`（回滚点；旧 `rollback-20261207`=0.3.0 已被 release-cleanup 清理）→ rsync（排除 data/.env/*.token/ops）→ `deploy/deploy.sh` 重建并重启。外网验收：`/v1/status` version **0.4.1**、capabilities 全 true、`device` 标注默认设备（jylbnq89，在线且 is_default）、上游 connected（desktop 4.1.2）；`/v1/devices` 4 组；只读 `/v1/sessions?limit=1` 170 条 ok；本地 CLI 经公网 `status`/`devices` 一致；真实 stdio MCP 子进程 `tools/list`=11、serverInfo.version=0.4.1、`zcode_resolve_interaction.options` schema 在；`tools/prod-browser-check.mjs`：设备列表 10.9s / 首页 4.9s / 会话 3.0s、无 pageerror（仅 `zcode.z.ai/client/configs` 的 CORS 噪声，既有）；`release-cleanup.sh` 已跑（磁盘 1.8G free）。生产 https://zcode-bridge.ldx9706.cloud
