@@ -86,7 +86,8 @@ export default [
       // 全部离线：官方把离线设备单列在"离线"组，均标离线，没有任何在线项
       for (const device of t.stack.devices) device.relay.setOnline(false);
       await t.tap(page.getByRole('button', { name: '刷新' }), '刷新');
-      await page.getByRole('heading', { name: /^离线/ }).waitFor({ timeout: 20_000 });
+      // 刷新是异步探测；"离线"组刷新前就已存在，不能以它出现为准——以"在线"组消失为刷新完成的信号
+      await page.getByRole('heading', { name: /^在线/ }).waitFor({ state: 'detached', timeout: 20_000 });
       if (await page.getByRole('heading', { name: /^在线/ }).count()) throw new Error('全部离线时不应再有"在线"组');
       const offlineButtons = (await page.getByRole('list').getByRole('button').allInnerTexts()).map(s => s.replace(/\s+/g, ' '));
       t.ev.observe('offline.buttons', offlineButtons);

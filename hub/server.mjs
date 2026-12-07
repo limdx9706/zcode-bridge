@@ -17,7 +17,7 @@ import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vend
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -165,6 +165,9 @@ observer.event('hub-started', { version: VERSION });
  * - 另用默认目标 jwt 做一次账号级探测，补齐未登记的账号设备。
  * 结果按 mid 分组（官方 DeviceGroup：一台物理设备一组），组内在线行优先作 device_sid；
  * 名称优先级：登记目标名 > relay 行名 > mid 短码；探测失败按上游快照/离线回退。
+ * 行形状是 hub 的合并行（每个在线窗口一条 connection），不是官方中继的逐连接记录：官方入口拿到
+ * 逐连接记录后自己按 mid 分组、同一台电脑多窗口时弹连接选择层——页面端口（web/src/remote/ports.ts）
+ * 负责把这里的合并行按 connections 展开回逐连接记录。CLI/MCP 的 device 参数按 mid 或 sid 都能选。
  */
 const listDevices = async () => {
   const targets = targetStore.list();
@@ -209,7 +212,10 @@ const listDevices = async () => {
     const matchedTarget = targets.find(t => t.deviceMid === mid && t.deviceSid === deviceSid)
       ?? targets.find(t => t.deviceMid === mid);
     const snap = matchedTarget ? contexts.get(matchedTarget.ref)?.up.snapshot?.() ?? null : null;
-    const online = onlineRows.length > 0 || Boolean(snap?.connected);
+    // 在线状态以中继探测的明确答案为准（行里 online 为 true/false）；全部行都无结论（online=null，
+    // 即探测失败）才回退到上游连接快照——仍连着的连接不能把中继已报离线的设备算作在线。
+    const probedRows = entries.filter(([, row]) => typeof row?.online === 'boolean');
+    const online = probedRows.length > 0 ? onlineRows.length > 0 : Boolean(snap?.connected);
     // 名称权威序（与旧实现一致）：relay 行名 > 登记目标名 > 组内任意行名 > mid 短码
     const fallbackName = `设备 ${String(mid).slice(0, 8)}`;
     const name = (typeof pickedRow?.name === 'string' && pickedRow.name.trim())

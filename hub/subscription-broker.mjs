@@ -239,18 +239,47 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     const key = keyOf(family, topic);
     let sub = subs.get(key);
     if (!sub) {
-      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), resyncChain: Promise.resolve(), resyncBase: null, frameSourceArg: null };
+      // joining：首订在途时登记的消费者；pending：在途的首订（同 topic 并发首订串行化）
+      sub = { family, topic, upstreamSubscriptionId: null, refs: new Set(), joining: new Set(), pending: null, resyncChain: Promise.resolve(), resyncBase: null, frameSourceArg: null };
       subs.set(key, sub);
     }
     return sub;
   };
 
+  const notOwnedError = () => Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+  const isNotOwnedError = error =>
+    error?.code === 'fault.subscription.notOwned' || String(error?.message ?? '').includes('fault.subscription.notOwned');
+
+  /** 帧源随条目挂/放各一次（同族同工作区的条目共用一条上游监听，内部按次数增减）：
+   *  每次订阅调用都 +1 而释放只 -1，会让监听在全部订阅退订后仍然常驻。 */
+  const attachFrameSource = (sub, frameSourceArg) => {
+    if (sub.frameSourceArg !== null) return;
+    ensureFrameSource(sub.family, frameSourceArg);
+    sub.frameSourceArg = frameSourceArg;
+  };
+  const detachFrameSource = sub => {
+    if (sub.frameSourceArg === null) return;
+    releaseFrameSource(sub.family, sub.frameSourceArg);
+    sub.frameSourceArg = null;
+  };
+
+  /** 上游已不认这条托管订阅：条目作废（不向上游退订——它已不认）。该订阅上的其他消费者
+   *  下次 resync 会得到 notOwned，按官方语义重新订阅。 */
+  const purgeSub = sub => {
+    if (subs.get(keyOf(sub.family, sub.topic)) !== sub) return;
+    subs.delete(keyOf(sub.family, sub.topic));
+    detachFrameSource(sub);
+  };
+
   /** 共享订阅上新消费者需要初始状态：强制一次上游快照（广播）。
    *  不按新消费者的 base 做增量恢复——共享订阅的增量恢复会把旧区间 delta 重放给所有消费者；
-   *  快照对官方 store 是权威替换语义，永远安全。串行化避免并发 resync 交错。 */
+   *  快照对官方 store 是权威替换语义，永远安全。串行化避免并发 resync 交错。
+   *  失败如实拒绝，交给当次调用方处置：官方 store 依赖 resync 抛出 fault.subscription.notOwned
+   *  触发"重新订阅"自愈（conversationProjectionStore / sessionsIndexStore）——回一个成功 ack
+   *  会让它一直等一帧不会来的快照。 */
   const scheduleSharedSnapshot = sub => {
-    sub.resyncChain = sub.resyncChain.then(async () => {
-      if (sub.upstreamSubscriptionId == null || !subs.has(keyOf(sub.family, sub.topic))) return;
+    const run = sub.resyncChain.then(async () => {
+      if (sub.upstreamSubscriptionId == null || subs.get(keyOf(sub.family, sub.topic)) !== sub) throw notOwnedError();
       try {
         // 桌面 resyncOwned 按订阅身份（workspacePath/sessionId/connectionId/clientMode）校验，
         // 只发 subscriptionId 会 fault.subscription.notOwned（真实桌面栈已定位）。
@@ -259,13 +288,96 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           subscriptionId: sub.upstreamSubscriptionId, base: null, forceSnapshot: true,
         }]);
       } catch (error) {
-        log(`共享订阅快照失败（消费者走恢复流程）: ${error?.message}`);
+        log(`共享订阅快照失败: ${error?.message}`);
         if (process.env.ZCODE_HUB_DEBUG) {
           log(`  debug: family=${sub.family} topic=${sub.topic} upstreamSubscriptionId=${sub.upstreamSubscriptionId} stack=${String(error?.stack || '').split('\n').slice(0, 4).join(' | ')}`);
         }
+        if (isNotOwnedError(error)) purgeSub(sub);
+        throw error;
       }
-    }).catch(() => { /* 链不因单次失败断掉 */ });
-    return sub.resyncChain;
+    });
+    sub.resyncChain = run.catch(() => {}); // 链不因单次失败断掉；失败交给当次调用方
+    return run;
+  };
+
+  /** 加入已有共享订阅：引用 +1，并强制一次上游快照给新消费者（它错过了建立时的首帧）。
+   *  返回 ack；上游已不认这条订阅时条目已被作废，返回 null（调用方按首订重建）。
+   *  其他失败：撤销本次加入，把错误如实抛给调用方（由其重试），不留半加入的引用。 */
+  const joinShared = async (sub, ownerId) => {
+    const joined = !sub.refs.has(ownerId);
+    sub.refs.add(ownerId);
+    debug(`shared-subscribe family=${sub.family} topic=${sub.topic} owner=${ownerId} refs=${[...sub.refs].join(',')}`);
+    try {
+      await scheduleSharedSnapshot(sub);
+      return { subscriptionId: sub.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' };
+    } catch (error) {
+      if (!isNotOwnedError(error)) {
+        if (joined && releaseOwnerFromSub(sub, ownerId)) void unsubscribeUpstream(sub);
+        throw error;
+      }
+      log(`共享订阅已失效（上游不认），按新订重建: family=${sub.family} topic=${sub.topic}`);
+      return null;
+    }
+  };
+
+  /** 首订：在唯一上游连接上为该 topic 建立托管订阅。发起方与等待方都登记在 sub.joining，
+   *  建立完成后仍在 joining 的（断开的已被 dropClient 摘除）转为正式引用。
+   *  注入可信面（连接作用域经 withTrustedConnection 注入 connectionId/clientMode；hub 直连必须自己带）
+   *  ——上游 clientId 绑定值来自 connectProtocol 已完成的 V4 握手。 */
+  const createUpstreamSub = async (family, sub, params, workspaceRef) => {
+    const meta = FAMILIES[family];
+    const key = keyOf(family, sub.topic);
+    // 无人接手时清掉空条目（还有等待方则留给它重试建立）
+    const discardIfOrphaned = () => {
+      if (subs.get(key) === sub && sub.refs.size === 0 && sub.joining.size <= 1) {
+        subs.delete(key);
+        detachFrameSource(sub);
+      }
+    };
+    const run = (async () => {
+      const hello = await upstreamHello();
+      const upstreamParams = meta.subscribeParamsOf(params, {
+        connectionId: hello?.connectionId,
+        clientMode: 'web-remote-replayable',
+        ...workspaceRef,
+      });
+      return { created: await agentChannel().call(meta.subscribe, [upstreamParams]), upstreamParams };
+    })();
+    sub.pending = run.then(() => {}, () => {});
+    let outcome;
+    try {
+      outcome = await run;
+    } catch (error) {
+      discardIfOrphaned();
+      throw error;
+    } finally {
+      sub.pending = null;
+    }
+    const { created, upstreamParams } = outcome;
+    if (process.env.ZCODE_HUB_DEBUG) {
+      log(`debug: subscribe family=${family} topic=${sub.topic} params=${JSON.stringify(upstreamParams).slice(0, 400)} ack=${JSON.stringify(created?.ack ?? null).slice(0, 200)}`);
+    }
+    if (!created?.ack?.subscriptionId) {
+      discardIfOrphaned();
+      throw Object.assign(new Error('fault.subscription.noAck'), { code: 'fault.subscription.noAck' });
+    }
+    sub.upstreamSubscriptionId = created.ack.subscriptionId;
+    // resync 身份前缀 = 订阅时的可信身份（去掉订阅期专有 base/runtimePolicy；DEF-005）
+    const { base: _dropBase, runtimePolicy: _dropPolicy, ...identityOf } = upstreamParams;
+    sub.resyncBase = identityOf;
+    for (const owner of sub.joining) sub.refs.add(owner);
+    sub.joining.clear();
+    // 无人认领的上游订阅不交付、立即退订：建立期间条目已被清掉（上游换代），
+    // 或发起方在途断开且无人等待。
+    if (subs.get(key) !== sub || sub.refs.size === 0) {
+      discardIfOrphaned();
+      void unsubscribeUpstream(sub);
+      throw Object.assign(new Error('upstream-disconnected'), { code: 'upstream-disconnected' });
+    }
+    // 初始快照帧可能早于本响应到达：缓冲已在 handler 中生效；此刻安排放行
+    // （setTimeout 宏任务保证在 ChannelServer 写出 subscribe 响应之后投递）。
+    flushEarlyFrames(family, sub.topic);
+    return created.ack;
   };
 
   /**
@@ -273,52 +385,47 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
    * 返回 {ack}，ack.subscriptionId === 上游真实订阅 id（共享，不改写）。
    */
   const subscribeImpl = async (family, params, ownerId, workspaceRef = {}) => {
-    const meta = FAMILIES[family];
-    const topic = meta.topicOf(params);
+    const topic = FAMILIES[family].topicOf(params);
     if (!topic || topic.endsWith('/undefined') || topic.endsWith('/null')) {
       throw Object.assign(new Error('fault.subscription.invalidTopic'), { code: 'fault.subscription.invalidTopic' });
     }
-    const sub = getOrCreateSub(family, topic);
+    const key = keyOf(family, topic);
     // 帧源必须先于上游订阅注册（DEF-006a：快照帧可能在 listen RPC 在途时到达），
-    // 且监听参数必须带工作区过滤（DEF-006b：桌面按 workspaceKey 路由 onDynamic* 事件）。
+    // 且监听参数必须带工作区过滤（DEV-006b：桌面按 workspaceKey 路由 onDynamic* 事件）。
     // 过滤值取自本次订阅的工作区事实（同一族的多个工作区各一条上游监听）。
     const frameSourceArg = {
       ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
       ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
     };
-    ensureFrameSource(family, frameSourceArg);
-    if (sub.frameSourceArg === null) sub.frameSourceArg = frameSourceArg;
-    if (sub.upstreamSubscriptionId != null) {
-      // 已有共享订阅：引用 +1；新消费者需要初始状态 → 定向快照（广播）
-      sub.refs.add(ownerId);
-      await scheduleSharedSnapshot(sub);
-      return { ack: { subscriptionId: sub.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' }, shared: true };
+    let sub = getOrCreateSub(family, topic);
+    attachFrameSource(sub, frameSourceArg);
+    for (;;) {
+      if (sub.upstreamSubscriptionId != null) {
+        const ack = await joinShared(sub, ownerId);
+        if (ack) return { ack, shared: true };
+        sub = getOrCreateSub(family, topic); // 共享订阅已作废：按首订重建
+        attachFrameSource(sub, frameSourceArg);
+        continue;
+      }
+      if (!sub.pending) break;
+      // 同一 topic 的上游订阅正在建立：等它建成后按共享加入——同一上游连接上同 topic 的
+      // 第二条订阅会孤儿化第一条（桌面 remember() 约束，见文件头）。
+      sub.joining.add(ownerId);
+      await sub.pending;
+      if (subs.get(key) !== sub) {
+        sub = getOrCreateSub(family, topic);
+        attachFrameSource(sub, frameSourceArg);
+        continue;
+      }
+      // 建立成功：仍在 joining 的消费者已被发起方转入 refs；建立失败：留在 joining，下一轮接手重试。
+      // 两处都没有 = 等待期间页面已断开（dropClient 已摘除登记），不再加入。
+      if (!sub.joining.delete(ownerId) && !sub.refs.has(ownerId)) {
+        throw Object.assign(new Error('upstream-disconnected'), { code: 'upstream-disconnected' });
+      }
     }
-    // 首订：建立上游订阅。注入可信面（连接作用域经 withTrustedConnection 注入 connectionId/clientMode；
-    // hub 直连必须自己带）——上游 clientId 绑定值来自 connectProtocol 已完成的 V4 握手。
-    const hello = await upstreamHello();
-    const upstreamParams = meta.subscribeParamsOf(params, {
-      connectionId: hello?.connectionId,
-      clientMode: 'web-remote-replayable',
-      ...workspaceRef,
-    });
-    const created = await agentChannel().call(meta.subscribe, [upstreamParams]);
-    if (process.env.ZCODE_HUB_DEBUG) {
-      log(`debug: subscribe family=${family} topic=${topic} params=${JSON.stringify(upstreamParams).slice(0, 400)} ack=${JSON.stringify(created?.ack ?? null).slice(0, 200)}`);
-    }
-    if (!created?.ack?.subscriptionId) {
-      subs.delete(keyOf(family, topic));
-      throw Object.assign(new Error('fault.subscription.noAck'), { code: 'fault.subscription.noAck' });
-    }
-    sub.upstreamSubscriptionId = created.ack.subscriptionId;
-    // resync 身份前缀 = 订阅时的可信身份（去掉订阅期专有 base/runtimePolicy；DEF-005）
-    const { base: _dropBase, runtimePolicy: _dropPolicy, ...identityOf } = upstreamParams;
-    sub.resyncBase = identityOf;
-    sub.refs.add(ownerId);
-    // 初始快照帧可能早于本响应到达：缓冲已在 handler 中生效；此刻安排放行
-    // （setTimeout 宏任务保证在 ChannelServer 写出 subscribe 响应之后投递）。
-    flushEarlyFrames(family, topic);
-    return { ack: created.ack, shared: false };
+    sub.joining.add(ownerId);
+    const ack = await createUpstreamSub(family, sub, params, workspaceRef);
+    return { ack, shared: false };
   };
 
   /** 早帧放行：ack 已写入响应之后（宏任务）按上游到达顺序投递。 */
@@ -346,15 +453,23 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     }
   };
 
-  /** 引用归零的共享释放：删订阅、放帧源、向上游退订。 */
-  const releaseOwnerFromSub = async (family, target, ownerId) => {
-    target.refs.delete(ownerId);
-    if (target.refs.size > 0) return;
-    subs.delete(keyOf(family, target.topic));
-    releaseFrameSource(family, target.frameSourceArg);
+  /** 摘除 owner 在条目上的引用（含首订在途的登记）。引用归零则同步作废条目并放帧源，
+   *  返回该条目（调用方负责向上游退订）；仍有其他消费者、条目已被替换或首订仍在途时返回 null。
+   *  记账同步完成——页面断开后紧接着的重连订阅，不会撞上已死页面残留的引用。 */
+  const releaseOwnerFromSub = (sub, ownerId) => {
+    debug(`release family=${sub.family} topic=${sub.topic} owner=${ownerId} refsBefore=${[...sub.refs].join(',')}`);
+    sub.refs.delete(ownerId);
+    sub.joining.delete(ownerId);
+    if (sub.refs.size > 0 || subs.get(keyOf(sub.family, sub.topic)) !== sub) return null;
+    subs.delete(keyOf(sub.family, sub.topic));
+    detachFrameSource(sub);
+    return sub.upstreamSubscriptionId == null ? null : sub;
+  };
+
+  const unsubscribeUpstream = async sub => {
     try {
-      await agentChannel().call(FAMILIES[family].unsubscribe, [{
-        topic: target.topic, subscriptionId: target.upstreamSubscriptionId,
+      await agentChannel().call(FAMILIES[sub.family].unsubscribe, [{
+        topic: sub.topic, subscriptionId: sub.upstreamSubscriptionId,
       }]);
     } catch (error) { log(`上游退订失败（换代时随连接清理）: ${error?.message}`); }
   };
@@ -371,26 +486,28 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       for (const sub of subs.values()) if (sub.family === family && sub.refs.has(ownerId)) { target = sub; break; }
     }
     if (!target) return; // 幂等：未知/已退订（官方 scope 同语义）
-    await releaseOwnerFromSub(family, target, ownerId);
+    if (releaseOwnerFromSub(target, ownerId)) await unsubscribeUpstream(target);
   };
 
-  /** 页面断开清理：摘除该 owner 的全部订阅引用；归零的订阅向上游退订并释放帧源。 */
+  /** 页面断开清理：摘除该 owner 的全部订阅引用（含首订在途的登记）；归零的条目向上游退订。 */
   const dropClient = async ownerId => {
-    const touched = [];
-    for (const sub of subs.values()) {
-      if (sub.refs.has(ownerId)) touched.push(sub);
+    const released = [];
+    for (const sub of [...subs.values()]) {
+      if (!sub.refs.has(ownerId) && !sub.joining.has(ownerId)) continue;
+      if (releaseOwnerFromSub(sub, ownerId)) released.push(sub);
     }
-    for (const sub of touched) await releaseOwnerFromSub(sub.family, sub, ownerId);
+    debug(`dropClient owner=${ownerId} released=${released.map(sub => `${sub.family}:${sub.upstreamSubscriptionId}`).join(',')} remaining=${[...subs.values()].map(sub => `${sub.family}:${sub.upstreamSubscriptionId}[${[...sub.refs].join(',')}]`).join(' ')}`);
+    for (const sub of released) await unsubscribeUpstream(sub);
   };
 
   /** 重同步：页面带自己的 subscriptionId（== 共享上游 id），base 不透传——
-   *  共享订阅的增量恢复会重放旧区间给所有消费者；统一强制快照。 */
-  const resyncImpl = async (family, params, ownerId, workspaceRef = {}) => {
-    const meta = FAMILIES[family];
+   *  共享订阅的增量恢复会重放旧区间给所有消费者；统一强制快照。
+   *  失败如实抛出：官方 store 靠 fault.subscription.notOwned 触发重新订阅自愈。 */
+  const resyncImpl = async (family, params, ownerId) => {
     const target = params?.subscriptionId
       ? [...subs.values()].find(sub => sub.family === family && sub.upstreamSubscriptionId === params.subscriptionId && sub.refs.has(ownerId))
       : null;
-    if (!target) throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+    if (!target) throw notOwnedError();
     await scheduleSharedSnapshot(target);
     return { ack: { subscriptionId: target.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' } };
   };
@@ -477,7 +594,9 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     /** 页面侧订阅（gateway zcode-agent 通道 handler）。 */
     subscribe: (family, params, ownerId, workspaceRef) => subscribeImpl(family, params, ownerId, workspaceRef),
     unsubscribe: (family, params, ownerId) => unsubscribeImpl(family, params, ownerId),
-    resync: (family, params, ownerId, workspaceRef) => resyncImpl(family, params, ownerId, workspaceRef),
+    resync: (family, params, ownerId) => resyncImpl(family, params, ownerId),
+    /** 页面断开清理（gateway dispose 调用）：摘除该 owner 的全部订阅引用，归零才向上游退订。 */
+    dropClient,
 
     /**
      * 页面帧事件（gateway listen handler）：注册 sink，fanout 原始 wire 帧。

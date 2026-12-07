@@ -124,29 +124,22 @@ export default [
       await page.getByRole('textbox').or(page.getByText('任务列表', { exact: true })).first().waitFor({ timeout: 40_000 });
       await page.waitForTimeout(2500);
       await backToTask(t, page, 'H 组任务');
-      // 重建后增量 C 可收（实时或刷新恢复）
+      // 重建后：历史消息完整（新订阅的首帧快照）+ 新增量实时到达
+      const baseRendered = await page.getByText('夹具助手回复一', { exact: false }).first().waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
+      const aCountAfter = await page.getByText('H02 增量 A', { exact: true }).count();
       t.stack.state.appendRows('sess_hhgroup1', [
         { turnId: 'msg_h02_c', kind: 'assistantText', assistantResponseId: 'resp_h02_c', text: 'H02 增量 C', state: 'complete', actions: { canFork: true } },
       ]);
-      let liveC = await page.getByText('H02 增量 C', { exact: true }).waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
-      for (let attempt = 0; attempt < 3 && !liveC; attempt += 1) {
-        // 多轮恢复尝试（页面可能需要多次导航回到会话；快照最终一致）
-        await page.reload({ waitUntil: 'domcontentloaded' });
-        await page.getByRole('textbox').or(page.getByText('任务列表', { exact: true })).first().waitFor({ timeout: 40_000 });
-        await page.waitForTimeout(3000);
-        await backToTask(t, page, 'H 组任务');
-        await page.waitForTimeout(2500);
-        liveC = await page.getByText('H02 增量 C', { exact: true }).waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
-        t.ev.observe(`h02.recoverAttempt${attempt + 1}`, liveC);
-      }
-      // DEF-015：页面偶现空白视图（快照数据已到但未渲染，见缺陷台账）——
+      const liveC = await page.getByText('H02 增量 C', { exact: true }).waitFor({ timeout: 15_000 }).then(() => true).catch(() => false);
       // 数据层事实源 = fixture 行台账（appendRows 落 state.sessionRows，跨重订阅持久）
       const rows = t.stack.state.sessionRows?.sess_hhgroup1 ?? [];
       const hasC = rows.some(m => m.text === 'H02 增量 C');
       t.ev.observe('h02.dataLayerRows', rows.length);
       t.ev.observe('h02.dataLayerRecovered', hasC);
+      t.ev.observe('h02.reenteredRenders', { base: baseRendered, a: aCountAfter, c: liveC });
       if (!hasC) throw new Error('数据层未恢复：行台账无增量 C');
-      t.ev.observe('h02.resubscribedAfterRebuild', liveC ? 'live+render' : `rows-ok（DEF-015 页面空白已知：${liveC}）`);
+      if (!baseRendered || aCountAfter !== 1) throw new Error(`重进会话后历史消息未渲染：base=${baseRendered} A=${aCountAfter}（会话页空白）`);
+      if (!liveC) throw new Error('重进会话后增量 C 未渲染（订阅未建立或首帧快照未到）');
       await t.shot('rebuilt-and-receiving');
     },
   },
@@ -442,24 +435,24 @@ export default [
       t.ev.observe('h09.baselineRefs', baselineRefs);
       // 关闭全部手机页面
       for (const wrap of pages) await wrap.page.close();
-      // ws2 关闭→gateway dispose→dropClient 有传播链；多轮等待 refs 回落
+      // ws2 关闭 → gateway dispose → broker.dropClient：引用摘除是同步记账，归零的订阅向上游退订
       let afterRefs = baselineRefs;
       for (let waitRound = 0; waitRound < 6; waitRound += 1) {
         await t.sleep(3000);
         const after = await t.adminObserve();
         afterRefs = (after?.subscriptions ?? []).reduce((sum, sub) => sum + (sub.refs?.length ?? 0), 0);
         t.ev.observe(`h09.refsAfter${(waitRound + 1) * 3}s`, afterRefs);
-        if (afterRefs < baselineRefs) break;
+        if (afterRefs === 0) break;
       }
       // Codex 仍可读写（核心断言：清理不停止其他用户目标）
       const read = await t.codex('/v1/sessions/sess_hhgroup1/history', { limit: 5 });
       t.ev.observe('h09.codexStillOk', read.ok === true);
       if (!read.ok) throw new Error('清理手机页面后 Codex 读取失败');
-      t.ev.observe('h09.refsReleased', afterRefs < baselineRefs);
-      if (afterRefs >= baselineRefs) {
-        // DEF 候选：refs 不释放（挂起观察）——不阻断"清理不停止 Codex"的主断言
-        t.ev.observe('h09.refsLeakSuspected', true);
-      }
+      t.ev.observe('h09.refsReleased', afterRefs === 0);
+      // 全部手机页面关闭后订阅引用必须归零（页面断开即释放；归零的订阅向上游退订）
+      if (afterRefs !== 0) throw new Error(`关闭全部手机页面后订阅引用未归零：baseline=${baselineRefs} after=${afterRefs}`);
+      t.ev.observe('h09.upstreamUnsubscribes', t.stack.state.unsubscribes?.length ?? 0);
+      if (!(t.stack.state.unsubscribes?.length > 0)) throw new Error('订阅引用归零后上游未收到退订');
       await t.shot('cleanup-done');
     },
   },

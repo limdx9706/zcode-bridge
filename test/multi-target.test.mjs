@@ -129,6 +129,28 @@ test('DEV-04：离线设备在列表中标记为离线（relay 探测），不�
   }
 });
 
+test('DEF-019：中继报离线后列表以探测答案为准——仍连着的上游连接不把设备算作在线；恢复在线后随之更新', async () => {
+  const stack = await startControlledStack({ devices: [deviceA, deviceB] });
+  try {
+    const rowOf = async sid => (await getJson(stack.baseUrl, stack.tokens.phone, '/v1/devices')).body.devices.find(d => d.device_sid === sid);
+    assert.equal((await rowOf('dev-a-sid')).online, true);
+    // 默认目标 A 的中继报离线；hub 到它的上游连接自启动起保持连通（与桌面刚关远控、连接尚未回收同型）
+    stack.devices[0].relay.setOnline(false);
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal((await stack.admin('/v1/admin/status')).upstream.connected, true, '前提：上游连接仍连着');
+    const offline = await rowOf('dev-a-sid');
+    assert.equal(offline.online, false, '中继已报离线：在线状态取探测答案');
+    assert.deepEqual(offline.connections, []);
+    // 中继恢复在线：列表随之更新（未受影响的 B 全程在线）
+    stack.devices[0].relay.setOnline(true);
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal((await rowOf('dev-a-sid')).online, true);
+    assert.equal((await rowOf('dev-b-sid')).online, true);
+  } finally {
+    await stack.stop();
+  }
+});
+
 test('DEV-04+：账号级设备列表（官方语义）——未登记的账号设备可见，ticket 按需自动登记', async () => {
   // 默认目标（A）的 relay 额外返回账号下另一台设备丙（无登记目标）——模拟官方"账号下全部配对设备"。
   // 生产实证（2026-12-06）：单目标登记时同一 jwt 账号级探测实有 6 行，旧实现只显示 1 台。

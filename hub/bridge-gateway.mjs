@@ -99,7 +99,9 @@ export function createBridgeGateway({
   let degraded = false;
   let readyAnnounced = false; // 官方同款闸门：webRemoteControlManager.ts:1289 sendFrame 在 ready 前返回 false
   let downstreamClientId = null; // 页面 V4 身份：hello 后 initialize 绑定，clientChanged 即拒绝
-  const pageConnectionId = `page-${bridgeSessionId.slice(0, 8)}`;
+  // 订阅 owner / flow 身份：取完整 bridgeSessionId（每次开桥唯一）。截短成 "bridge-"+1 位十六进制
+  // 只有 16 种取值，两个页面会撞成同一 owner——引用计数被合并，一方断开即退订另一方的订阅。
+  const pageConnectionId = `page-${bridgeSessionId}`;
 
   // 计量与最终发送用同一序列化形状（REV-07 尾）：ws2 服务端出站帧 = {type:'data', payload, server_ts}。
   const measureFrameBytes = payload => (typeof session.measureDataFrame === 'function'
@@ -175,6 +177,13 @@ export function createBridgeGateway({
   // 保持原数组形状（echo 等通用转发依赖这一点）。
   const agentCall = async (command, args) => {
     const arg0 = Array.isArray(args) ? args[0] : args;
+    if (process.env.ZCODE_HUB_DEBUG) {
+      const brief = arg0 && typeof arg0 === 'object'
+        ? { sessionId: arg0.sessionId ?? undefined, subscriptionId: arg0.subscriptionId ?? undefined, workspacePath: arg0.workspacePath ?? undefined,
+          ...(arg0.envelope ? { type: arg0.envelope.type } : {}), ...(arg0.kind ? { kind: arg0.kind } : {}) }
+        : arg0;
+      log(`debug: call ${command} owner=${pageConnectionId} ${JSON.stringify(brief)}`);
+    }
     // hello：本地应答（页面拿到下游自己的 connectionId；capabilities 透传上游真实值）。
     if (command === 'helloConversationV4') {
       const hello = await broker.upstreamHello();
@@ -217,6 +226,7 @@ export function createBridgeGateway({
     // 订阅三族：broker 合并托管（页面参数不含 topic，broker 按官方规则推导）。
     const family = FAMILY_BY_COMMAND.get(command);
     if (family) {
+      if (disposed) throw new Error('bridge disposed');
       const lease = getLease();
       if (!lease?.valid) throw new Error('upstream disconnected');
       const workspaceRef = { workspacePath: target.workspacePath };
@@ -332,8 +342,13 @@ export function createBridgeGateway({
       try { adapter.dispose(); } catch { /* 已释放 */ }
       try { server.dispose(); } catch { /* 已释放 */ }
       // 页面断开清理（DEF-009）：摘除该页面的全部订阅引用，归零才向上游退订——
-      // 否则死页面的 ref 永远挂着，上游订阅不释放（observe 里 refs 只增不减）。
-      try { void broker.dropClient(pageConnectionId); } catch { /* 已清理 */ }
+      // 死页面的引用残留，会让后来者订阅同一会话时走"共享订阅"分支、上游订阅永不释放。
+      // 清理失败必须落日志：静默吞掉等于没有清理。
+      try {
+        void broker.dropClient(pageConnectionId).catch(error => log(`dropClient 失败: ${error?.message}`));
+      } catch (error) {
+        log(`dropClient 调用异常: ${error?.message}`);
+      }
       log(`bridge ${bridgeSessionId.slice(0, 8)} disposed: ${reason}`);
     },
   };

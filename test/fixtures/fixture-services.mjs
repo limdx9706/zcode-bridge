@@ -425,7 +425,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   };
   // sendText 命令受理 → 模型回复（异步，模拟模型延迟；用例可置 state.replyDelayMs / state.nextReply）
   state.replyDelayMs = state.replyDelayMs ?? 120;
-  state.simulateSendText = (sessionId, text, { reply = null, inputId = null } = {}) => {
+  state.simulateSendText = (sessionId, text, { reply = null, inputId = null, commandId = null } = {}) => {
     const messages = messagesOf(sessionId);
     const now = Date.now();
     const userId = `m-u-${messages.length + 1}`;
@@ -434,9 +434,11 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     );
     const replyText = reply ?? state.nextReply ?? '夹具回复：已收到并处理。';
     messages.push(
-      { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: replyText }] },
+      { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: replyText }] }
     );
-    appendTurnRows(sessionId, { userText: text, reply: replyText, inputId });
+    // 历史消息按 inputId 关联（hub 的回复对账读 result.inputId）；权威投影里的用户行按命令 ID 关联——
+    // 官方 store 的"已接纳输入"看门狗按 row.sourceCommandId === commandId 收口，真实桌面即如此。
+    appendTurnRows(sessionId, { userText: text, reply: replyText, inputId: commandId ?? inputId });
   };
   /**
    * 注入 pending 交互（PW E 组基座）：构造合法 pendingInteraction（shared/zcode-protocol-v4/snapshot.ts:344）
@@ -630,10 +632,19 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
               // 官方语义：不存在的会话不可订阅（页面显示不可用，不拿到任何旧内容）
               throw Object.assign(new Error('fault.subscription.sessionNotFound'), { code: 'fault.subscription.sessionNotFound' });
             }
+            // 订阅台账：桌面按订阅身份校验 resync 归属（resyncOwned），conversation 以 sessionId 为键
             (state.subscriptionIdBySession[target] ??= new Set()).add(subscriptionId);
             // 桌面行为：快照在 ack 时已在途（帧先于 ack 序列化）→ 客户端 staged，activate 时与 live 原子应用
             state.emitSnapshot?.(target, { deliveryKind: 'initial' });
+          } else if (command !== 'subscribeConversationV4') {
+            // sessions-index / workspace-config 同样登记归属（以工作区为键）；这两族夹具不发帧
+            // （任务列表走 controller 通道），首订与恢复都只回 snapshot ack。
+            (state.subscriptionIdBySession[`workspace:${args?.[0]?.workspacePath ?? ''}`] ??= new Set()).add(subscriptionId);
           }
+          // 订阅身份（resync 归属校验用）：与真实桌面一致，resync 必须带回订阅时的会话/工作区
+          (state.subscriptionIdentity ??= {})[subscriptionId] = {
+            sessionId: target ?? null, workspacePath: args?.[0]?.workspacePath ?? null,
+          };
           return { ack: { subscriptionId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
         }
         if (/^unsubscribe/.test(command)) {
@@ -642,15 +653,22 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
             subs?.delete(args?.[0]?.subscriptionId);
             if (subs && !subs.size) delete state.subscriptionIdBySession[sidKey];
           }
+          if (state.subscriptionIdentity) delete state.subscriptionIdentity[args?.[0]?.subscriptionId];
           return undefined;
         }
         if (/^resync/.test(command)) {
           state.resyncs.push(args?.[0]);
           const subId = args?.[0]?.subscriptionId;
-          const target = Object.keys(state.subscriptionIdBySession ?? {}).find(sid => state.subscriptionIdBySession[sid] === subId);
-          if (!target) throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
-          // 恢复：重发权威全量快照（deliveryKind=recovery）
-          state.emitSnapshot?.(target, { deliveryKind: 'recovery' });
+          // 归属校验与桌面一致：订阅仍在台账（Set 成员），且 resync 带回订阅时的会话/工作区身份
+          const owned = Object.entries(state.subscriptionIdBySession ?? {}).find(([, subs]) => subs?.has(subId)) ?? null;
+          const identity = state.subscriptionIdentity?.[subId];
+          const identityMatches = Boolean(identity)
+            && (identity.sessionId == null || args?.[0]?.sessionId === identity.sessionId)
+            && (identity.workspacePath == null || args?.[0]?.workspacePath === identity.workspacePath);
+          if (!owned || !identityMatches) throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+          // 恢复：重发权威全量快照（deliveryKind=recovery）；只有 conversation 族有会话帧
+          const [ownerKey] = owned;
+          if (!ownerKey.startsWith('workspace:')) state.emitSnapshot?.(ownerKey, { deliveryKind: 'recovery' });
           return { ack: { subscriptionId: subId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
         }
         if (command === 'conversationRowsRangeV4') {
@@ -730,7 +748,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
                   state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) });
                   state.updateState?.(envelope.sessionId, { meta: { title: task.title, titleSource: 'generated' } });
                 }
-                state.simulateSendText?.(envelope.sessionId, envelope.payload?.text ?? '', { inputId });
+                state.simulateSendText?.(envelope.sessionId, envelope.payload?.text ?? '', { inputId, commandId: envelope.commandId });
               } catch { /* 台账异常不阻断 ack */ }
             }, state.replyDelayMs);
           }

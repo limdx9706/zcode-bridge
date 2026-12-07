@@ -12,6 +12,30 @@ import { api, ApiError, clearToken, getToken } from "../api";
 
 // ---------- devices/token 端口（hub HTTP -> 官方形状/官方错误语义） ----------
 
+/** hub 设备行 → 官方 relay 记录（每个在线窗口连接一条）。
+ *  官方入口按 device_mid 把记录分组成"电脑"，同一台电脑有多个在线窗口时弹连接选择层——
+ *  在线 SID 不能合并成一个任意的连接目标（webRemoteControlDeviceGroups.ts 同注）。
+ *  hub 的 /v1/devices 按 MID 合并成一行、窗口列在 connections 里；这里按 connections 展开，
+ *  没有多个连接的行原样透传（is_default 只留在 hub 选中的那条上）。 */
+function toRelayDeviceRecords(rows: Array<Record<string, unknown>>): WebRemoteControlRelayV2Device[] {
+  return rows.flatMap(row => {
+    const { connections, ...record } = row;
+    const sids = Array.isArray(connections)
+      ? connections.flatMap(connection => {
+          const sid = (connection as { device_sid?: unknown } | null)?.device_sid;
+          return typeof sid === "string" && sid ? [sid] : [];
+        })
+      : [];
+    if (sids.length <= 1) return [record as WebRemoteControlRelayV2Device];
+    return sids.map(device_sid => ({
+      ...record,
+      device_sid,
+      online: true,
+      is_default: Boolean(row.is_default) && device_sid === row.device_sid,
+    })) as WebRemoteControlRelayV2Device[];
+  });
+}
+
 /** 设备列表：hub 登记的全部配对目标（含在线状态）；401 映射 auth-required 让入口走重新登录。 */
 export function createHubDevicePort(): (jwt: string, signal: AbortSignal) => Promise<WebRemoteControlRelayV2Device[]> {
   return async (jwt, signal) => {
@@ -19,7 +43,7 @@ export function createHubDevicePort(): (jwt: string, signal: AbortSignal) => Pro
       return await withWebRemoteControlHttpSignal(signal, async () => {
         if (jwt !== getToken()) throw new WebRemoteControlV2ConnectionError("auth-required");
         const result = await api.devices();
-        return result.devices;
+        return toRelayDeviceRecords(result.devices);
       });
     } catch (error) {
       if (error instanceof WebRemoteControlV2ConnectionError) throw error;

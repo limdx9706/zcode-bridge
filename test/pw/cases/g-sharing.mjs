@@ -412,10 +412,14 @@ export default [
       await second.page.getByText('任务列表', { exact: true }).waitFor({ timeout: 20_000 });
       const codexRead = await t.codex('/v1/sessions?limit=5');
       t.ev.observe('g09.codexStillOk', codexRead.ok === true);
-      // 观察面板：无残留订阅引用（refs 只含活跃页面）
+      // 观察面板：订阅引用只属于仍在线的页面桥（已断开的页面不残留引用）
       const observe = await t.adminObserve();
       const refs = (observe?.subscriptions ?? []).flatMap(sub => sub.refs ?? []);
+      const liveBridgePrefixes = (observe?.bridges ?? []).map(b => b.bridgeSessionId);
+      const staleRefs = refs.filter(ref => !liveBridgePrefixes.some(prefix => ref.startsWith(`page-${prefix}`)));
       t.ev.observe('g09.subscriptionRefs', refs.length);
+      t.ev.observe('g09.staleRefs', staleRefs);
+      if (staleRefs.length) throw new Error(`已断开的页面残留订阅引用：${staleRefs.join(', ')}`);
       await second.shot('isolation-final');
     },
   },

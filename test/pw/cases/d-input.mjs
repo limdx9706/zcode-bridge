@@ -29,13 +29,14 @@ export default [
       await t.type(marker);
       await t.shot('typed');
       await t.send();
-      // 用户消息出现一次 + 助手回复可识别 + 输入框复位
-      const occurrences = await page.getByRole('main').getByText(marker, { exact: true }).count();
-      t.ev.observe('d01.messageOccurrences', occurrences);
-      if (occurrences !== 1) throw new Error(`用户消息应出现一次，实际 ${occurrences}`);
+      // 助手回复可识别 + 输入框复位；之后再数用户消息出现次数——
+      // 输入框自身也在 main 里，未清空时会把草稿文本误计为一条"消息"。
       await page.getByRole('main').getByText('夹具回复：已收到', { exact: false }).last().waitFor({ timeout: 20_000 });
       await t.until(async () => (await composerText(t)) === '', { timeout: 15_000, what: '输入框复位' });
       t.ev.observe('d01.composerCleared', true);
+      const occurrences = await page.getByRole('main').getByText(marker, { exact: true }).count();
+      t.ev.observe('d01.messageOccurrences', occurrences);
+      if (occurrences !== 1) throw new Error(`用户消息应出现一次，实际 ${occurrences}`);
       // ACK accepted（hub 收到命令且回 accepted；经 renderer 的 ack 由 send 端点对账）
       const sent = t.stack?.state.commands.filter(e => e?.type === 'sendText');
       t.record.commandId = sent?.at(-1)?.commandId ?? null;
@@ -361,7 +362,14 @@ export default [
       await t.openTask('D 组任务甲');
       await t.type(marker);
       await t.send();
-      // 立即刷新：下游 ACK/回复流中断（刷新后可能回首页或恢复会话视图，两者都算官方行为）
+      // 桌面接纳（命令到达夹具台账）后立刻刷新：下游 ACK/回复流中断（刷新后可能回首页或恢复会话视图，
+      // 两者都算官方行为）。发送链路在页面侧有异步环节，命令落桌面之前的刷新不属于本用例的"ACK 丢失"场景。
+      const landed = await t.until(
+        async () => t.stack.state.commands.some(e => e?.type === 'sendText' && e.payload?.text === marker),
+        { timeout: 20_000, what: '桌面接纳命令' },
+      ).catch(() => false);
+      t.ev.observe('d08.desktopAcceptedBeforeReload', landed);
+      if (!landed) throw new Error('刷新前桌面应已接纳该命令');
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.getByRole('textbox').or(page.getByText('任务列表', { exact: true })).first().waitFor({ timeout: 40_000 });
       await page.waitForTimeout(2000);
@@ -481,11 +489,15 @@ export default [
       // 发送并读回实际模型（桌面事实：快照 config）
       await t.type(marker);
       await t.send();
+      // 以桌面台账为准等这条命令到达：输入框自身也在 main 里，不能用页面文本判断"已发出"
+      const ack = await t.until(
+        () => t.stack.state.commands.find(e => e?.type === 'sendText' && e.payload?.text === marker) ?? null,
+        { timeout: 20_000, what: '桌面收到 sendText' },
+      );
+      t.record.commandId = ack.commandId;
+      t.ev.observe('d10.sendModelSelection', ack.payload?.modelSelection);
+      if (ack.payload?.modelSelection?.modelId !== 'glm-5.4') throw new Error(`实际提交模型应为 glm-5.4：${JSON.stringify(ack.payload?.modelSelection)}`);
       await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 20_000 });
-      const ack = t.stack.state.commands.filter(e => e?.type === 'sendText').at(-1);
-      t.record.commandId = ack?.commandId;
-      t.ev.observe('d10.sendModelSelection', ack?.payload?.modelSelection);
-      if (ack?.payload?.modelSelection?.modelId !== 'glm-5.4') throw new Error(`实际提交模型应为 glm-5.4：${JSON.stringify(ack?.payload?.modelSelection)}`);
       await page.waitForTimeout(1500);
       await t.shot('sent-with-glm');
     },

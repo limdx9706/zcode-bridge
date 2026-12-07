@@ -32,12 +32,15 @@ function makeAdapter(wireTo, identity) {
   return adapter;
 }
 
-/** 假桌面：真实 ChannelServer + 服务面。记录上游侧调用事实（订阅/命令 clientId）。 */
-function startFakeDesktop({ upstreamClientId }) {
+/** 假桌面：真实 ChannelServer + 服务面。记录上游侧调用事实（订阅/命令 clientId）。
+ *  behavior（可变，测试中途改）：subscribeDelayMs 首订延迟；resyncError 瞬态错误。
+ *  订阅归属与真实桌面一致：resync 只认自己台账里的订阅（loseSubscription 模拟桌面侧丢失）。 */
+function startFakeDesktop({ upstreamClientId, behavior = {} }) {
   const facts = {
     received: [],
     subscribes: [], unsubscribes: [], resyncs: [],
     commandEnvelopes: [], queryCalls: [],
+    frameListenerDisposals: 0,
   };
   let wireToClient = null;
   let wireToDesktop = null;
@@ -60,6 +63,7 @@ function startFakeDesktop({ upstreamClientId }) {
   const conversationFrames = new Emitter();
   const frameListenArgs = [];
   let subCounter = 0;
+  const ownedSubs = new Set();
   server.registerChannel(ServiceChannels.ZCodeAgent, ProxyChannel.fromService({
     async helloConversationV4() {
       return { protocolVersion: 3, clientMode: 'web-remote-replayable', connectionId: 'conn-desktop-1', capabilities: {} };
@@ -70,10 +74,20 @@ function startFakeDesktop({ upstreamClientId }) {
     },
     async subscribeConversationV4(params) {
       facts.subscribes.push(params);
-      return { ack: { subscriptionId: `sub-up-${++subCounter}`, mode: 'snapshot', logEpoch: 'epoch-1' } };
+      if (behavior.subscribeDelayMs) await sleep(behavior.subscribeDelayMs);
+      const subscriptionId = `sub-up-${++subCounter}`;
+      ownedSubs.add(subscriptionId);
+      return { ack: { subscriptionId, mode: 'snapshot', logEpoch: 'epoch-1' } };
     },
-    async unsubscribeConversationV4(params) { facts.unsubscribes.push(params); },
-    async resyncConversationV4(params) { facts.resyncs.push(params); return { ack: { subscriptionId: params.subscriptionId, mode: 'snapshot', logEpoch: 'epoch-2' } }; },
+    async unsubscribeConversationV4(params) { facts.unsubscribes.push(params); ownedSubs.delete(params?.subscriptionId); },
+    async resyncConversationV4(params) {
+      facts.resyncs.push(params);
+      if (behavior.resyncError) throw new Error(behavior.resyncError);
+      if (!ownedSubs.has(params.subscriptionId)) {
+        throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+      }
+      return { ack: { subscriptionId: params.subscriptionId, mode: 'snapshot', logEpoch: 'epoch-2' } };
+    },
     async sendConversationCommandV4(params) {
       facts.commandEnvelopes.push(params.envelope);
       return { commandId: params.envelope?.commandId, status: 'accepted', revisionAtDecision: 1 };
@@ -84,17 +98,30 @@ function startFakeDesktop({ upstreamClientId }) {
     onDidPing: onDidPing.event,
     // onDynamic* 是"方法带过滤参数返回 Event"签名（fromService 的 bl 分支：f.call(a, arg)），
     // 不是裸 event 属性；官方桌面按参数里的 workspaceKey 过滤（app.asar host _a(y)/Ie(y)）。
-    onDynamicConversationFrame: arg => { frameListenArgs.push(arg); return conversationFrames.event; },
+    onDynamicConversationFrame: arg => {
+      frameListenArgs.push(arg);
+      // 包一层记录监听释放（"帧源随订阅条目释放"的断言用）
+      return listener => {
+        const subscription = conversationFrames.event(listener);
+        return { dispose() { facts.frameListenerDisposals += 1; subscription.dispose(); } };
+      };
+    },
     async firePing({ n }) { onDidPing.fire({ n }); return { fired: n }; },
     async fireConversationFrame(wire) { conversationFrames.fire(wire); return { fired: true }; },
   }));
   facts.frameListenArgs = frameListenArgs;
-  return { facts, upstreamClient, desktop: { fireConversationFrame: wire => conversationFrames.fire(wire) }, server };
+  return {
+    facts, upstreamClient, server,
+    desktop: {
+      fireConversationFrame: wire => conversationFrames.fire(wire),
+      loseSubscription: subscriptionId => ownedSubs.delete(subscriptionId),
+    },
+  };
 }
 
 /** 一条完整的候选链路：桌面 + broker + 网关（deferInit）+ 页面（官方顺序：ready 后才建 client）。 */
-async function startLink({ upstreamClientId = 'client-hub-under-test' } = {}) {
-  const up = startFakeDesktop({ upstreamClientId });
+async function startLink({ upstreamClientId = 'client-hub-under-test', behavior = {} } = {}) {
+  const up = startFakeDesktop({ upstreamClientId, behavior });
   const lease = {
     valid: true,
     client: up.upstreamClient,
@@ -323,4 +350,145 @@ test('DEF-006：broker 的 onDynamic* 监听参数必须带工作区过滤（桌
   const arg = link.up.facts.frameListenArgs[0];
   assert.equal(arg?.workspacePath, '/tmp/proj', '监听参数必须带 workspacePath（否则桌面不推帧）');
   link.gateway.dispose('test-end');
+});
+
+// ---------- DEF-015：页面断开清理、owner 身份、共享订阅的初始快照 ----------
+
+/** 在同一 broker / 同一上游上再开一个页面（ready → 页面建 client → activate）。 */
+async function openPage(link, { bridgeSessionId = randomUUID(), workspacePath = '/tmp/proj' } = {}) {
+  const lease = { valid: true, client: link.up.upstreamClient, workspacePath };
+  const identity = { bridgeSessionId, bridgeGeneration: 1, recoveryId: 'rec-' + randomUUID() };
+  let gateway;
+  const pageAdapter = makeAdapter(payload => gateway?.acceptPayload(payload), identity);
+  const session = { tornDown: false, push: payload => pageAdapter.acceptPayload(payload), measureDataFrame() { return 10; } };
+  gateway = createBridgeGateway({
+    bridgeSessionId, generation: 1, recoveryId: identity.recoveryId,
+    getLease: () => lease, broker: link.broker, session, target: { workspacePath },
+  });
+  const pageClient = new ChannelClient(pageAdapter.protocol);
+  gateway.activate();
+  return {
+    gateway, identity, ownerId: `page-${bridgeSessionId}`,
+    agent: ProxyChannel.toService(pageClient.getChannel(ServiceChannels.ZCodeAgent)),
+  };
+}
+const subscribeSess1 = agent => agent.subscribeConversationV4({ workspacePath: '/tmp/proj', sessionId: 'sess_1' });
+const resyncSess1 = (agent, subscriptionId) => agent.resyncConversationV4({ workspacePath: '/tmp/proj', subscriptionId });
+
+test('DEF-015/DEF-009：页面断开即释放其订阅（上游退订、帧源放掉）；重连同会话按新订建立', async () => {
+  const link = await startLink();
+  const ackA = await subscribeSess1(ProxyChannel.toService(link.pageClient.getChannel(ServiceChannels.ZCodeAgent)));
+  assert.equal(link.up.facts.subscribes.length, 1, '首订建立上游订阅');
+
+  link.gateway.dispose('page-disconnected');
+  // 记账同步完成：dispose 返回时条目已摘除（紧接着的重连订阅不会撞上已死页面的引用）
+  assert.deepEqual(link.broker.observeSubscriptions(), [], 'broker 不残留已死页面的订阅条目');
+  await sleep(80);
+  assert.deepEqual(link.up.facts.unsubscribes.map(u => u.subscriptionId), [ackA.ack.subscriptionId], '引用归零 → 上游退订一次');
+  assert.equal(link.up.facts.frameListenerDisposals, 1, '全部退订后上游帧监听随之释放');
+
+  // 同一会话重进：新页面拿到新的上游订阅与首帧快照，不依赖强制快照
+  const pageC = await openPage(link);
+  const ackC = await subscribeSess1(pageC.agent);
+  assert.equal(link.up.facts.subscribes.length, 2, '重进 = 新的上游订阅');
+  assert.notEqual(ackC.ack.subscriptionId, ackA.ack.subscriptionId);
+  assert.deepEqual(link.up.facts.resyncs, [], '没有共享订阅可加入，不触发强制快照');
+  pageC.gateway.dispose('test-end');
+  await sleep(50);
+});
+
+test('DEF-015：订阅 owner 取完整 bridgeSessionId——前 8 位相同的两个页面互不合并引用', async () => {
+  const link = await startLink();
+  // 截短身份（"bridge-"+首位十六进制字符）只有 16 种取值：这里让两个页面的 bridgeSessionId 前 8 位相同
+  const pageA = await openPage(link, { bridgeSessionId: 'bridge-abcdef12-0001' });
+  const pageB = await openPage(link, { bridgeSessionId: 'bridge-abcdef12-0002' });
+  assert.notEqual(pageA.ownerId, pageB.ownerId);
+  const ackA = await subscribeSess1(pageA.agent);
+  const ackB = await subscribeSess1(pageB.agent);
+  assert.equal(link.up.facts.subscribes.length, 1, '同 topic 合并为一条上游订阅');
+  assert.equal(ackB.ack.subscriptionId, ackA.ack.subscriptionId);
+  assert.deepEqual(link.broker.observeSubscriptions()[0].refs, [pageA.ownerId, pageB.ownerId], '两个页面各占一个引用');
+
+  pageA.gateway.dispose('page-disconnected');
+  await sleep(80);
+  assert.deepEqual(link.up.facts.unsubscribes, [], 'A 断开不得退订 B 仍在用的订阅');
+  assert.deepEqual(link.broker.observeSubscriptions()[0].refs, [pageB.ownerId]);
+  pageB.gateway.dispose('page-disconnected');
+  await sleep(80);
+  assert.equal(link.up.facts.unsubscribes.length, 1, '最后一个页面断开才向上游退订');
+});
+
+test('DEF-015：共享订阅被上游判 notOwned → 条目作废、后来者按新订重建；原消费者 resync 如实得到 notOwned', async () => {
+  const link = await startLink();
+  const pageA = await openPage(link);
+  const pageB = await openPage(link);
+  const ackA = await subscribeSess1(pageA.agent);
+  const ackB = await subscribeSess1(pageB.agent);
+  assert.equal(ackB.ack.subscriptionId, ackA.ack.subscriptionId, 'B 经强制快照加入共享订阅');
+  assert.equal(link.up.facts.resyncs.length, 1);
+
+  // 桌面侧已不认这条订阅（订阅表换代/丢失）：此时 C 加入
+  link.up.desktop.loseSubscription(ackA.ack.subscriptionId);
+  const pageC = await openPage(link);
+  const ackC = await subscribeSess1(pageC.agent);
+  assert.equal(link.up.facts.subscribes.length, 2, '强制快照 notOwned → 按新订重建，桌面上多一条上游订阅');
+  assert.notEqual(ackC.ack.subscriptionId, ackA.ack.subscriptionId, 'C 拿到新订阅（自带首帧快照）');
+  assert.deepEqual(link.broker.observeSubscriptions().map(s => s.upstreamSubscriptionId), [ackC.ack.subscriptionId], '失效条目已作废');
+
+  // 原消费者的 resync 如实抛 notOwned（官方 store 据此重新订阅，而不是等一帧不会来的快照）
+  await assert.rejects(() => resyncSess1(pageA.agent, ackA.ack.subscriptionId), /fault\.subscription\.notOwned/);
+  // 原消费者重新订阅：加入 C 的新订阅（强制快照成功），重建后稳定
+  const ackA2 = await subscribeSess1(pageA.agent);
+  assert.equal(ackA2.ack.subscriptionId, ackC.ack.subscriptionId);
+  assert.equal(link.up.facts.subscribes.length, 2, '重建后不再互相作废');
+  for (const page of [pageA, pageB, pageC]) page.gateway.dispose('test-end');
+  await sleep(50);
+});
+
+test('DEF-015：强制快照的其他失败如实抛给调用方（不回成功 ack），共享条目保持；重试可成功', async () => {
+  const behavior = {};
+  const link = await startLink({ behavior });
+  const pageA = await openPage(link);
+  const ackA = await subscribeSess1(pageA.agent);
+  behavior.resyncError = 'desktop exploded';
+
+  await assert.rejects(() => resyncSess1(pageA.agent, ackA.ack.subscriptionId), /desktop exploded/, '既有消费者的 resync 失败必须抛出');
+  const pageB = await openPage(link);
+  await assert.rejects(() => subscribeSess1(pageB.agent), /desktop exploded/, '新消费者加入失败必须抛出');
+  assert.deepEqual(link.broker.observeSubscriptions().map(s => s.refs), [[pageA.ownerId]], '失败的加入不留半加入引用，原订阅保持');
+
+  behavior.resyncError = null;
+  const ackB = await subscribeSess1(pageB.agent);
+  assert.equal(ackB.ack.subscriptionId, ackA.ack.subscriptionId, '重试后加入共享订阅');
+  pageA.gateway.dispose('test-end');
+  pageB.gateway.dispose('test-end');
+  await sleep(50);
+});
+
+test('DEF-015：同一 topic 的并发首订串行化——桌面只建一条上游订阅，后来者按共享加入', async () => {
+  const link = await startLink({ behavior: { subscribeDelayMs: 60 } });
+  const pageA = await openPage(link);
+  const pageB = await openPage(link);
+  const [ackA, ackB] = await Promise.all([subscribeSess1(pageA.agent), subscribeSess1(pageB.agent)]);
+  assert.equal(link.up.facts.subscribes.length, 1, '桌面只收到一条上游订阅（同连接同 topic 的第二条会孤儿化第一条）');
+  assert.equal(ackA.ack.subscriptionId, ackB.ack.subscriptionId);
+  assert.deepEqual(link.broker.observeSubscriptions()[0].refs, [pageA.ownerId, pageB.ownerId]);
+  assert.equal(link.up.facts.resyncs.length, 1, '后来者错过建立时的首帧：补一次强制快照');
+  pageA.gateway.dispose('test-end');
+  pageB.gateway.dispose('test-end');
+  await sleep(50);
+});
+
+test('DEF-015：首订在途时页面断开——上游订阅建立后立即退订，不残留引用', async () => {
+  const link = await startLink({ behavior: { subscribeDelayMs: 80 } });
+  const pageA = await openPage(link);
+  // 页面侧的调用在网关 dispose 后不会有响应（页面已不存在），不等待它，只看上游事实
+  void subscribeSess1(pageA.agent).catch(() => null);
+  await sleep(20); // 订阅请求已到 broker，首订在途
+  pageA.gateway.dispose('page-disconnected');
+  assert.deepEqual(link.broker.observeSubscriptions(), [], '在途条目随页面断开同步摘除');
+  await sleep(200);
+  assert.equal(link.up.facts.subscribes.length, 1);
+  assert.deepEqual(link.up.facts.unsubscribes.map(u => u.subscriptionId), ['sub-up-1'], '无人认领的上游订阅立即退订');
+  assert.deepEqual(link.broker.observeSubscriptions(), []);
 });
