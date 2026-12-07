@@ -336,6 +336,17 @@ test('停止：canStop+执行ID 门控，executionId 传给桌面；不可停一
   assert.equal(calls.filter(call => call.action === 'stop').length, 1, '不可停时不发命令');
 });
 
+test('旧 hub 兼容：新工具 404 not-found 报 hub-upgrade-required，既有工具行为不变', async t => {
+  const url = await hub(t, (_req, res) => json(res, { ok: false, error: 'not-found' }, 404));
+  const bridge = createBridge({ env: {}, config: config({ url }, 'token') });
+  const stopped = await bridge.call('zcode_stop_session', { session_id: sid });
+  assert.equal(stopped.error, 'hub-upgrade-required');
+  assert.equal(stopped.requiredHubVersion, '0.4.0');
+  assert.equal((await bridge.call('zcode_list_devices')).error, 'hub-upgrade-required');
+  const status = await bridge.call('zcode_status');
+  assert.equal(status.error, 'not-found', '既有工具维持原错误形状');
+});
+
 test('模型发现与原生创建使用准确模型ID；创建不确认时保留预期会话ID', async () => {
   const calls = [];
   const id = 'ef8073d0-0c9e-4e12-a183-5eb82f33a2fe';

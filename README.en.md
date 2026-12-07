@@ -21,9 +21,9 @@ Copy the generated configuration into your MCP client. For Codex TOML, add `--fo
 
 `--transport direct` uses saved official credentials and releases each connection after the operation. `--transport hub` uses the paired HTTP hub. Default `auto` preserves an existing hub pairing and otherwise selects direct. Partial pairings produce an error. `ZCODE_TRANSPORT` supplies a default. Failed calls never switch transports or resend a message automatically.
 
-Pair with a hub using `zcode-bridge pair --hub https://your-hub.example < /path/to/admin-token`, then `zcode-bridge login --push`. Existing `hub.json` and `codex-token` files remain compatible. Alternatively set `ZCODE_HUB_URL` and `ZCODE_HUB_TOKEN` in the client environment. Model discovery and creation need hub 0.3.0; the original four tools also work with the older hub.
+Pair with a hub using `zcode-bridge pair --hub https://your-hub.example < /path/to/admin-token`, then `zcode-bridge login --push`. Existing `hub.json` and `codex-token` files remain compatible. Alternatively set `ZCODE_HUB_URL` and `ZCODE_HUB_TOKEN` in the client environment. Model discovery and creation need hub 0.3.0. The five newer tools (interaction answers, device selection, stop, archive/pin) need hub 0.4.0 and fail with `hub-upgrade-required` on older hubs instead of falling back to direct.
 
-The six tools are `zcode_status`, `zcode_list_sessions`, `zcode_read_session`, `zcode_send_message`, `zcode_list_models`, and `zcode_create_session`. CLI equivalents:
+The eleven tools are `zcode_status`, `zcode_list_sessions`, `zcode_read_session`, `zcode_send_message`, `zcode_list_models`, `zcode_create_session`, `zcode_resolve_interaction`, `zcode_list_devices`, `zcode_stop_session`, `zcode_archive_sessions`, and `zcode_pin_session`. `zcode_read_session` accepts `include_state` to return pending interactions and `canStop`; session tools accept an optional `device` (CLI `--device`, default from `ZCODE_HUB_DEVICE`). CLI equivalents:
 
 ```sh
 zcode-bridge status
@@ -32,6 +32,12 @@ zcode-bridge models --transport direct
 zcode-bridge create --transport direct --workspace /path/to/project --model provider/model --text 'Hello'
 zcode-bridge history --session sess_ID --limit 20 --full
 zcode-bridge send --session sess_ID --text 'Continue' --mode send --wait 60
+zcode-bridge devices
+zcode-bridge history --session sess_ID --state
+zcode-bridge resolve --session sess_ID --interaction it_xxx --option continue
+zcode-bridge stop --session sess_ID
+zcode-bridge pin --session sess_ID
+zcode-bridge archive --session sess_ID --session sess_OTHER
 ```
 
 Creation starts one real model response. Discover the exact provider/model identifier first. Optional `--request-id UUID` determines `sess_UUID`; if creation is unconfirmed, inspect that session before retrying. Send modes are `send` (idle), `queue`, and `guide` (active-turn steering). Waiting is limited to 0–300 seconds and does not cancel an accepted input on timeout. A single response does not establish completion of a development Goal.

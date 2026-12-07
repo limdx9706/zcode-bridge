@@ -1,6 +1,36 @@
 // 5.10 官方其他入口与兼容性（DEV-02、DEV-11、DEV-15、DEV-18）
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildBasicRows } from '../../fixtures/snapshot-builders.mjs';
 import { createFixtureChannels } from '../../fixtures/fixture-services.mjs';
+
+const MCP_BIN = fileURLToPath(new URL('../../../bin/zcode-remote.mjs', import.meta.url));
+
+/** 极简 stdio JSON-RPC（PW-J09 用）：写一行、按 id 收一行。 */
+function mcpSession(child, timeoutMs = 30_000) {
+  let buffer = ''; let nextId = 1;
+  const pending = new Map();
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
+      let row; try { row = JSON.parse(line); } catch { continue; }
+      const entry = pending.get(row.id);
+      if (entry) { pending.delete(row.id); clearTimeout(entry.timer); entry.resolve(row); }
+    }
+  });
+  return (method, params) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`MCP ${method} 超时`)); }, timeoutMs);
+    pending.set(id, { resolve, timer });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) }) + '\n');
+  });
+}
 
 const task = (id, title, extra = {}) => ({ taskId: id, title, workspacePath: '/tmp/fixture-workspace', pinned: false, updatedAt: Date.now() - 1000, rows: buildBasicRows(), ...extra });
 const TASKS = [task('sess_jjgroup1', 'J 组任务')];
@@ -182,6 +212,94 @@ export default [
       if (failedAssets.length) throw new Error(`静态资源加载失败：${JSON.stringify(failedAssets.slice(0, 3))}`);
       // API/流代理正常（上述 login/会话/发送均经代理已验证）
       await t.shot('production-build-ok');
+    },
+  },
+  {
+    id: 'PW-J09', env: '受控；手机操作期间 + MCP 新工具', modes: ['controlled'], devId: 'DEV-11/18',
+    setup: '手机页面打开 J 组任务；Codex 侧经 hub 新路由与 stdio MCP 并行调用',
+    summary: '手机操作期间用新工具代答交互、选设备、停止、置顶与归档；并以 stdio MCP 复验',
+    expected: '新工具回执与桌面状态一致（pending 清空/canStop 变化/action 通道记录）；手机页面不受破坏；不回退 direct',
+    stackOptions: { channelsFactory: withTasks() },
+    async fn(t) {
+      const { page } = t;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('J 组任务');
+
+      // 1) 交互代答（手机页可见卡片；Codex 侧读 pending 并 resolve）
+      t.stack.state.setPhase('sess_jjgroup1', 'running');
+      t.stack.state.addInteraction('sess_jjgroup1', {
+        interactionId: 'it-j09', kind: 'userInput', anchorRowId: null, createdAt: Date.now(),
+        payload: { kind: 'userInput', prompt: 'QA_J09：是否继续？', freeText: false,
+          options: [{ optionId: 'continue', label: '继续' }, { optionId: 'cancel', label: '取消' }] },
+      });
+      await page.getByText('QA_J09：是否继续？', { exact: false }).first().waitFor({ timeout: 15_000 });
+      const state = await t.codex('/v1/sessions/sess_jjgroup1/state', {});
+      t.ev.observe('j09.statePending', state.pending?.map(row => row.interactionId));
+      if (state.ok !== true || state.pending?.[0]?.interactionId !== 'it-j09') throw new Error(`state 未读到 pending：${JSON.stringify(state).slice(0, 200)}`);
+      const resolved = await t.codex('/v1/sessions/sess_jjgroup1/interaction', { interaction_id: 'it-j09', option_id: 'continue' });
+      t.ev.observe('j09.resolveOk', resolved.ok === true);
+      if (resolved.ok !== true) throw new Error(`resolve 失败：${JSON.stringify(resolved).slice(0, 200)}`);
+      const after = await t.codex('/v1/sessions/sess_jjgroup1/state', {});
+      t.ev.observe('j09.pendingCleared', after.pending?.length === 0);
+      await page.waitForTimeout(800);
+      t.ev.observe('j09.cardGone', (await page.getByText('QA_J09：是否继续？', { exact: false }).count()) === 0);
+
+      // 2) 停止（手机页运行中）
+      const stopped = await t.codex('/v1/sessions/sess_jjgroup1/stop', {});
+      t.ev.observe('j09.stopOk', stopped.ok === true);
+      if (stopped.ok !== true) throw new Error(`stop 失败：${JSON.stringify(stopped).slice(0, 200)}`);
+      const afterStop = await t.codex('/v1/sessions/sess_jjgroup1/state', {});
+      t.ev.observe('j09.canStopFalse', afterStop.canStop === false);
+
+      // 3) 设备选择（列表 is_default + status?device）
+      const devices = await t.codex('/v1/devices');
+      t.ev.observe('j09.devices', devices.devices?.map(row => [row.device_mid, row.is_default]));
+      if (!devices.devices?.find(row => row.device_mid === t.stack.mid && row.is_default === true)) throw new Error('默认设备标记缺失');
+      const status = await t.codex(`/v1/status?device=${encodeURIComponent(t.stack.mid)}`);
+      t.ev.observe('j09.statusDevice', status.device?.deviceMid);
+      if (status.device?.deviceMid !== t.stack.mid) throw new Error('status?device 未命中设备');
+
+      // 4) 置顶与归档（action 通道）
+      const pinned = await t.codex('/v1/sessions/pin', { session_id: 'sess_jjgroup1', pinned: true });
+      t.ev.observe('j09.pinOk', pinned.ok === true);
+      if (pinned.ok !== true) throw new Error(`pin 失败：${JSON.stringify(pinned).slice(0, 200)}`);
+      const archived = await t.codex('/v1/sessions/archive', { session_ids: ['sess_jjgroup1'], archived: true });
+      t.ev.observe('j09.archiveOk', archived.ok === true);
+      if (archived.ok !== true) throw new Error(`archive 失败：${JSON.stringify(archived).slice(0, 200)}`);
+      const requests = t.stack.relay.state.actionRequests ?? [];
+      t.ev.observe('j09.actionRequests', requests.slice(-2).map(row => [row.kind, row.taskId, row.value]));
+      if (!requests.some(row => row.kind === 'pin' && row.value === true) ||
+          !requests.some(row => row.kind === 'archive' && row.value === true)) throw new Error('桌面未收到 action 请求');
+      await t.codex('/v1/sessions/pin', { session_id: 'sess_jjgroup1', pinned: false });
+      await t.codex('/v1/sessions/archive', { session_ids: ['sess_jjgroup1'], archived: false });
+
+      // 5) stdio MCP 路径（真实子进程）
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-j09-mcp-'));
+      const child = spawn(process.execPath, [MCP_BIN, 'mcp', '--transport', 'hub'], {
+        cwd: path.resolve(path.dirname(MCP_BIN), '..'),
+        env: { ...process.env, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: t.stack.baseUrl,
+          ZCODE_HUB_TOKEN: t.stack.tokens.codex, ZCODE_TRANSPORT: '', ZCODE_HUB_DEVICE: '' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      try {
+        const call = mcpSession(child);
+        const init = await call('initialize', { protocolVersion: '2025-06-18' });
+        const list = await call('tools/list');
+        t.ev.observe('j09.mcpTools', list.result?.tools?.length);
+        if (list.result?.tools?.length !== 11) throw new Error(`stdio tools/list 数量 ${list.result?.tools?.length}`);
+        const listed = JSON.parse((await call('tools/call', { name: 'zcode_list_devices', arguments: {} })).result.content[0].text);
+        t.ev.observe('j09.mcpDevicesOk', listed.ok === true && listed.devices?.length >= 1);
+        if (listed.ok !== true) throw new Error('stdio zcode_list_devices 失败');
+        t.ev.observe('j09.mcpInitialize', init.result?.serverInfo?.version);
+      } finally {
+        child.stdin.end(); child.kill('SIGKILL');
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+
+      // 手机页面仍可用（会话视图与输入框未受影响）
+      if (!(await t.composer().count())) throw new Error('手机输入框消失');
+      await t.shot('j09-after-cli-tools');
     },
   },
   {

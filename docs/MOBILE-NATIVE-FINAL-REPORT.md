@@ -71,3 +71,18 @@
    - 修复后全流程实测 PASS：打开链接→设备列表 10.6s（首访含 JS 下载；二次访问命中 immutable 缓存免下载）→ 选设备→任务列表 3.6s → 打开会话→输入框 2.2s；令牌 URL 清除 ✓；73 请求传输 3.7MB（解压 13.2MB）、无 >10KB 未压缩响应、无 pageerror
 6. **J01 目标偏差（过程项，2026-12-05 监督会话核实）**：真实附件链路测试误以监督会话 sess_378d28d9 为目标（tools/j01-live.mjs 旧版按标题「继续执行 sess_c93f6c07 会话」打开会话），带附件消息真实送达并触发一次非 ake 模型回合，违反"真实模型回合只用精确 ake 模型和专用 QA 会话"约束。功能证据有效（接收侧确认附件完整送达、关联正确），结论不变；**不重测**——重开独占窗口为结论不变的用例重新引入桌面/生产切换风险，成本不成比例；两脚本已加守卫（硬性拒绝监督/执行会话标题）并改指向专用 QA 会话（QA_J01_live / QA_J03_live，可经 argv 覆盖），如需按约束重测走 runbook §3 窗口即可
 7. **QA 资源残留与清理（2026-12-05）**：① **监督会话残留一条 J01 测试消息**（j01-attachment.txt 附件+一条回复），无法删除，如见此消息为测试残留；② 测试进程泄漏已清理：受控 hub（PID 81025，:20716，临时数据目录）与 4 个周五起卡死的 ws2-bounds 测试进程；清理时误杀一个 Codex stdio MCP 服务进程（mcp/server.mjs，由 Codex Desktop 按 config.toml 自行重启，无持久影响）
+
+## 七、MCP/CLI 能力扩展（0.4.0，2026-12-07）
+
+在既有 6 工具之上补齐手机页与 hub 已具备的四类能力，Codex 不再只能干等：
+
+| 能力 | 工具 / CLI | 通道 |
+| --- | --- | --- |
+| 交互回答 | `zcode_resolve_interaction` / `resolve --session --interaction (--option\|--text\|--action)`；`read include_state` / `history --state`；发送撞 pending 返回 `awaiting-input`+`pending` | `POST /v1/sessions/:id/state`、`/interaction`（官方 resolveInteraction；noop→already-resolved） |
+| 多设备 | `zcode_list_devices` / `devices`；所有会话工具的 `device` / `--device`（`ZCODE_HUB_DEVICE` 默认） | `?device=<mid\|sid>`（已登记命中；账号内未登记自动登记；账号外 404 不落默认）；`is_default` 标注默认设备 |
+| 停止 | `zcode_stop_session` / `stop --session` | `POST /v1/sessions/:id/stop`（canStop+foregroundExecutionId 门控，与官方 Stop 同语义） |
+| 归档/置顶 | `zcode_archive_sessions` / `archive --session … [--unarchive]`；`zcode_pin_session` / `pin --session [--unpin]` | `POST /v1/sessions/archive`、`/pin`（复用 DEF-018 官方 action 通道；direct 明确 `transport-unsupported`） |
+
+- 版本 0.4.0（hub / CLI / stdio serverInfo / package.json 一致，防漂移测试守护）；`/v1/status` 声明 capabilities；旧 hub 对新工具返回 404 → `hub-upgrade-required`，不回退 direct。
+- 验收（受控）：`npm test 93/93`（含 8 条新增行为回归与 stdio MCP 端到端 11 工具全走通）；**PW-J09（controlled）PASS**——手机页操作期间经 codex token 代答交互、停止、选设备、置顶/归档，并用真实 stdio 子进程复验，观察项全部为 true（`.local/mobile-native/pwc-20261204T103-vzyn/PW-J09/attempt-01/`）。
+- 真实窗口验证与生产部署按计划 S6/S7 执行（runbook §8）。

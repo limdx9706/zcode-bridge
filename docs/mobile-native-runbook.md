@@ -181,3 +181,29 @@ node tools/native-probe.mjs resolve --workspace <路径> --session sess_xxx --in
 ```
 
 `.local/` 已 gitignore；截图与 trace 保留本地，公开台账只写摘要与索引。
+
+## 8. MCP 扩展真实验证（S6，0.4.0 新工具）
+
+前置：按 §3 独占切换已执行（生产容器停、本地候选 hub 起于 18791、桌面凭据已推）。
+只用精确 ake 模型 + 新建专用 QA 会话（§5 固定提示词），不触碰执行/监督会话。
+
+```sh
+# 1) 设备（≥2 台；is_default 为不带 device 时的默认）
+zcode-bridge devices --transport hub
+# 2) 新建 QA——在桌面用精确 ake 新建会话并让它只调用 AskUserQuestion（继续/取消）
+# 3) 读状态与代答
+zcode-bridge history --session <QA_sess> --state
+zcode-bridge resolve --session <QA_sess> --interaction <id> --option <继续对应 optionId>
+# 4) 停止：发一条长任务后
+zcode-bridge stop --session <QA_sess>
+# 5) 选另一台设备（只读）
+zcode-bridge list --device <另一台 device_mid>
+# 6) 置顶/取消、归档清理 QA
+zcode-bridge pin --session <QA_sess>
+zcode-bridge archive --session <QA_sess>
+# 7) stdio 真实进程复验（Codex 路径）
+node bin/zcode-remote.mjs mcp --transport hub   # tools/list 应为 11
+```
+
+验收：每步回执 `ok:true` 且桌面侧可见对应变化（pending 清空 / 运行中断 / 置顶态 / 会话归档）；
+失败项如实记录，任一 P1 失败不部署。完成后按 §3 恢复生产并验证 healthy。
