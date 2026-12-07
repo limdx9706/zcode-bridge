@@ -44,7 +44,7 @@
 | DEF-009/010 (P2/P1) | 订阅引用泄漏/drain 无超时 | 61e609e 前后（dropClient + 90s 上限） |
 | DEF-001~008 | 维护控制器/broker/设备入口等 | 39c39cb..a166ddf 各条（台账含 rerun 证据） |
 | DEF-016 (P1) | 多设备账号设备列表只显示一台（登记制 vs 官方账号级） | a50786d（账号级合并+ticket 按需自动登记；生产实证 4 组设备可见、第二台 Windows 桌面 D:\AI 上游连通；npm test 76/76） |
-| DEF-017 (P1) | 置顶定时任务行点击无反应（官方可开；hub 按 inWindow 误拒） | 5ab6173（导航 intent 按官方 prepareProjectWorkspace 语义放行；CDP 抓包实证 open→ready、会话历史全渲染） |
+| DEF-017 (P1) | 置顶定时任务行点击无反应（导航 intent 被 inWindow 列表过度限制） | 5065b21（按官方 prepareProjectWorkspace 语义放行 intent 开桥；CDP 抓包实证 open→ready、会话历史全渲染） |
 
 ## 五、交付物与复现命令
 
@@ -63,7 +63,7 @@
 2. **OBS-01（观察）**：pending 出现触发页面自动 stop，其后 resolve 走慢路径 ~30s（官方 UI 行为，hub 无阻塞）
 3. **DEV-05 远程 scope**：workspaceIdentity/remoteSessionId 开桥拒（官方能力，未接通远程 host）——B07 保持 BLOCKED
 4. **D01/G01/G02 live 首跑超时已定性为瞬态（2026-12-05 生产复测）**：维护窗口首跑时桌面正忙活跃流式回合致打开慢；生产复测同一超长会话 **3.1s** 打开就绪、另一超长会话（监督会话）2.2s——非长会话固有瓶颈，桌面闲/轻载下正常
-   **置顶定时任务行（2026-12-07 更正并修复，DEF-017）**：此前"官方能力边界"结论**错误**——用户实测官方可开同一行。CDP 帧级抓包实证根因在 hub：页面发 workspace-bridge-open（带 taskId），hub 按"工作区须预在 bootstrap 列表"拒绝（workspace-closed），页面静默忽略。官方语义（desktop webRemoteControlManager.buildWorkspaceBridge）：导航 intent 走 prepareProjectWorkspace 按需挂载、不要求预在列表。已修（5ab6173）：本地 scope + intent 放行，无 intent/远程 scope/跨目标隔离拒绝语义保留；生产复验 open→ready、进入任务会话、历史全量渲染（截图+a11y），npm test 76/76
+   **置顶定时任务行（DEF-017，5065b21）**：官方语义（desktop webRemoteControlManager.buildWorkspaceBridge）是导航 intent 走 prepareProjectWorkspace 按需挂载工作区、不要求预在窗口列表。hub 开桥校验已按此放行本地 scope + intent（taskId/taskHostId/project），无 intent 裸路径/远程 scope/跨目标隔离的拒绝语义保留；生产复验 open→ready、进入任务会话、历史全量渲染（截图+a11y），npm test 76/76
 5. **已部署（2026-12-05 17:44，用户授权；上线后即时优化见下）**：生产容器运行本轮新镜像——buildId `f53a4cde900c-uia4b44451`（外网 build-info.json 实证）、compose 固定 `zcode-bridge-hub:local`；回滚点 `zcode-bridge-hub:rollback-20261205`（= 部署前旧镜像 9ceb3082）。验收：healthz 200、真实调用 2.2s 返回 167 会话（上游重连）、手机令牌 `/v1/devices` 设备 jylbnq89 在线、release-cleanup 已跑
    **上线后真实浏览器实测（tools/prod-browser-check.mjs，手机仿真只读流程）与优化**：
    - 首测暴露两个生产入口缺陷并已修复：① **nginx 未透传 WS 升级头**（`Connection ""` 清空、无 Upgrade）——页面 `wss://…/ws2` 握手必败、卡在设备→首页（live 测试走本地直连不经 nginx，故此前未暴露）；修复=站点级 `/ws2/` location + `map $http_upgrade` 透传（deploy/deploy.sh 同步更新）。② **nginx 未压缩代理响应**（全局 gzip 只压 text/html 且 gzip_proxied 默认 off）——7.3MB 入口 JS 裸传 ~20s、浏览器首开超时；修复=站点级 gzip_proxied any + gzip_types（7.31MB→2.17MB，3.4×）。③ hub MIME 缺 `.wasm/.mjs`（4.3MB 预览 wasm 裸传+无法流式编译）——已补（gzip 后 4.35MB→1.70MB），npm test 75/75 复验

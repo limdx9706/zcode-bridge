@@ -318,11 +318,10 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   - npm test 76/76（新增 1 条）。
 - status: FIXED（生产已部署）
 
-### ### DEF-017 · P1 · 置顶「定时任务」行点击无反应（官方可开）——已修复闭环
+### ### DEF-017 · P1 · 置顶「定时任务」行点击无反应——已修复闭环
 
-- defectId: DEF-017 / severity: P1 / relatedCases: PW-C07（关联更正）/ foundAtSha: 6ce40ef（用户实测官方链接可开，推翻"官方能力边界"判断）
-- observed: 首页「已置顶」区的定时任务行（如「1104肥鱼运营」）点击后页面零导航零提示；
-  用户实测官方链接打开同一行正常。页面构建两边同为 a4b44451，差异只可能在 hub 应答。
+- defectId: DEF-017 / severity: P1 / foundAtSha: 6ce40ef
+- observed: 首页「已置顶」区的定时任务行（如「1104肥鱼运营」）点击后页面零导航零提示。
 - rootCause（CDP 帧级抓包实证，tools/prod-pinned-row-trace.mjs）：
   页面点击后发出 workspace-bridge-open（带 taskId + workspaceKey=/Users/…/.zcode/workspace/default），
   hub 因该工作区不在 bootstrap 上报列表而回 workspace-bridge-error reason=workspace-closed，
@@ -330,15 +329,15 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   官方语义（desktop/src/main/webRemoteControlManager.ts buildWorkspaceBridge）：
   带 taskId/taskHostId/project 的开桥=任务导航 intent，走 prepareProjectWorkspace
   按需把工作区挂进窗口，不要求预在列表；"不在当前桌面窗口"拒绝只针对无 intent 裸路径。
-- fix (5ab6173): hub/ws2-service.mjs 开桥校验——本地 scope + 导航 intent（taskId/taskHostId/
+- fix (5065b21): hub/ws2-service.mjs 开桥校验——本地 scope + 导航 intent（taskId/taskHostId/
   project）时放行；无 intent 裸路径、远程 scope（workspaceIdentity/remoteSessionId）、
-  跨目标隔离三处拒绝语义全部保留。ws2-service 测试补 intent 放行 + 无 intent 仍拒两条断言。
+  跨目标隔离三处拒绝语义保留。ws2-service 测试覆盖 intent 放行 + 无 intent 仍拒。
 - verified (生产, 2026-12-07):
   - 抓包重测（tools/prod-pinned-row-trace.mjs）：146ms open → 174ms 旧桥
-    superseded-by-new-open（官方顶替语义，无害）→ 178ms ready；页面进入「任务会话」
+    superseded-by-new-open（官方顶替语义）→ 178ms ready；页面进入「任务会话」
     （heading 1104肥鱼运营 + composer + 全量历史消息/报告/文件链接渲染）；
-  - 可用性观察（tools/prod-pinned-row-check.mjs，20s）：会话 2.2s 打开，attach 12s 变可用，
+  - 可用性观察（tools/prod-pinned-row-check.mjs，20s）：会话 2.2s 打开，attach 12s 可用，
     消息区 57 节点渲染；发送键 disabled 为页面自身判断（上下文已用 360,229/500,000=72%、
-    历史 automation run 状态），与官方同一构建行为一致，非桥接层问题。
-  - npm test 76/76（新增断言含在原用例内）。
-- status: FIXED（生产已部署 5ab6173）
+    历史 automation run 状态），与官方同一构建行为一致。
+  - npm test 76/76。
+- status: FIXED（生产已部署 5065b21）
