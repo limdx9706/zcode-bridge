@@ -191,19 +191,27 @@ node tools/native-probe.mjs resolve --workspace <路径> --session sess_xxx --in
 # 1) 设备（≥2 台；is_default 为不带 device 时的默认）
 zcode-bridge devices --transport hub
 # 2) 新建 QA——在桌面用精确 ake 新建会话并让它只调用 AskUserQuestion（继续/取消）
-# 3) 读状态与代答
+# 3) 读状态与代答（permission 用 optionId；表单题用选项 value；多选题/多题表单重复 --option，多题间值重复时写 题号:选项）
 zcode-bridge history --session <QA_sess> --state
-zcode-bridge resolve --session <QA_sess> --interaction <id> --option <继续对应 optionId>
+zcode-bridge resolve --session <QA_sess> --interaction <id> --option <value>
+# 3b) 选项不在可选项内 → invalid-option，桌面无变化（回执 interaction 列出可选项）
 # 4) 停止：发一条长任务后
 zcode-bridge stop --session <QA_sess>
-# 5) 选另一台设备（只读）
+# 5) 选另一台设备（只读；按 device_mid 取该设备当前在线的窗口）
 zcode-bridge list --device <另一台 device_mid>
+zcode-bridge status --device <另一台 device_mid>   # 回执 device 标注所选设备，并预热首连
 # 6) 置顶/取消、归档清理 QA
 zcode-bridge pin --session <QA_sess>
 zcode-bridge archive --session <QA_sess>
-# 7) stdio 真实进程复验（Codex 路径）
+# 7) stdio 真实进程复验（Codex 路径；--device 作为该进程的默认设备）
 node bin/zcode-remote.mjs mcp --transport hub   # tools/list 应为 11
 ```
 
 验收：每步回执 `ok:true` 且桌面侧可见对应变化（pending 清空 / 运行中断 / 置顶态 / 会话归档）；
 失败项如实记录，任一 P1 失败不部署。完成后按 §3 恢复生产并验证 healthy。
+
+0.4.1 评审修复在受控栈全绿；下列行为真实桌面尚未验证，下一窗口按上面步骤顺带补验：
+
+- 多选题与多题表单的回执（`options` 形态，`answer_N` 为数组）、单题表单 `text` 自定义回答——真实桌面只验过单题单选；
+- permission 类代答（受控栈已验；真实桌面的权限弹窗未验）；
+- 设备换窗口后按 `device_mid` 选设备（受控栈已验）。

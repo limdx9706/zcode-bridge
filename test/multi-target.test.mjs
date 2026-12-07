@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startControlledStack } from './fixtures/controlled-stack.mjs';
+import { createFakeDesktopRelay } from './fixtures/fake-desktop-relay.mjs';
 import { createFixtureChannels } from './fixtures/fixture-services.mjs';
 import { createWs2Client } from './helpers/ws2-client.mjs';
 import { createTargetStore, validateCredentials, identityOfCredentials } from '../hub/target-store.mjs';
@@ -209,6 +210,44 @@ test('设备选择（S2）：?device=<mid|sid> 直接选目标；未登记自动
     assert.equal(ghost.body.error, 'device-not-found');
   } finally {
     await stack.stop();
+  }
+});
+
+test('设备换窗口（SID）后按 mid 选设备：取账号行的在线窗口并自动登记，不卡在离线的旧登记上', async () => {
+  // B 的旧窗口仍登记着但已离线；账号行显示 B 换了新窗口（在线）
+  const fresh = createFakeDesktopRelay({ sid: 'dev-b-sid-new', mid: 'dev-b-mid', name: '夹具桌面 B（新窗口）', workspacePath: '/tmp/proj-b',
+    channelsFactory: ({ state }) => createFixtureChannels({ state, overrides: { tasks: [
+      { taskId: 'sess_bbbbbbbb-2222', title: 'B 新窗口的任务', workspacePath: '/tmp/proj-b', pinned: false, updatedAt: Date.now() },
+    ] } }) });
+  const { httpOrigin } = await fresh.listen();
+  const stack = await startControlledStack({ devices: [
+    { ...deviceA, extraDeviceRows: [{ device_sid: 'dev-b-sid-new', device_mid: 'dev-b-mid', online: true, name: '夹具桌面 B（新窗口）' }] },
+    { ...deviceB, sid: 'dev-b-sid-old', name: '夹具桌面 B（旧窗口）', online: false },
+  ] });
+  try {
+    const [a] = stack.devices;
+    // hub 启动时未知新窗口：登记其夹具源（仅夹具模式存在的管理端点）
+    await stack.admin('/v1/admin/fixture-origin', { method: 'PUT', body: { sid: 'dev-b-sid-new', origin: httpOrigin } });
+    const rowB = (await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices')).body.devices.find(d => d.device_mid === 'dev-b-mid');
+    assert.deepEqual([rowB.device_sid, rowB.online], ['dev-b-sid-new', true]);
+
+    // 按 mid：命中在线的新窗口（自动登记），取到的是新窗口的会话
+    const byMid = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/sessions?limit=10&device=dev-b-mid');
+    assert.equal(byMid.status, 200, JSON.stringify(byMid.body));
+    assert.deepEqual(byMid.body.sessions.map(s => s.sessionId), ['sess_bbbbbbbb-2222']);
+    const status = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/status?device=dev-b-mid');
+    assert.deepEqual([status.body.device.deviceSid, status.body.upstream.connected], ['dev-b-sid-new', true]);
+    assert.equal(status.body.device.isDefault, false);
+
+    // devices?device= 标注所选设备；账号外 404；不带 device 的 status 给出默认设备身份
+    const marked = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices?device=dev-b-mid');
+    assert.deepEqual(marked.body.device, { deviceMid: 'dev-b-mid', deviceSid: 'dev-b-sid-new', isDefault: false });
+    const ghost = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices?device=ghost-mid');
+    assert.equal(ghost.status, 404); assert.equal(ghost.body.error, 'device-not-found');
+    const plain = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/status');
+    assert.deepEqual(plain.body.device, { ref: a.ref, deviceMid: 'dev-a-mid', deviceSid: 'dev-a-sid', isDefault: true });
+  } finally {
+    await stack.stop(); fresh.close();
   }
 });
 

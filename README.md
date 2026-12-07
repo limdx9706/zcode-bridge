@@ -62,7 +62,7 @@ zcode-bridge login --push
 zcode-bridge mcp --transport hub
 ```
 
-也可在 MCP 客户端环境中配置 `ZCODE_HUB_URL` 和 `ZCODE_HUB_TOKEN`（工具 token）。已有 `hub.json` / `codex-token` 配对文件原样可用。新建对话与模型目录需要 hub 0.3.0；交互回答/设备选择/停止/归档置顶这五个新工具需要 hub 0.4.0（旧 hub 会明确报 `hub-upgrade-required`，不会回退 direct）。原四工具兼容更旧 hub。hub 部署源码、手机页和本机运维记录保留在源码仓库，npm 客户端包不含部署数据或手机页。
+也可在 MCP 客户端环境中配置 `ZCODE_HUB_URL` 和 `ZCODE_HUB_TOKEN`（工具 token）。已有 `hub.json` / `codex-token` 配对文件原样可用。新建对话与模型目录需要 hub 0.3.0；交互回答/设备选择/停止/归档置顶这五个新工具，以及既有工具的 `device`、`include_state` 参数，需要 hub 0.4.0（旧 hub 会明确报 `hub-upgrade-required`，不会回退 direct，也不会把带 `device` 的调用悄悄落到默认设备）。原四工具兼容更旧 hub。hub 部署源码、手机页和本机运维记录保留在源码仓库，npm 客户端包不含部署数据或手机页。
 
 ## 工具与命令
 
@@ -74,13 +74,15 @@ zcode-bridge mcp --transport hub
 | `zcode_send_message` | `send --session sess_ID --text 内容` | 追加消息，支持 send / queue / guide |
 | `zcode_list_models` | `models` | 当前可用模型的准确 provider/model ID 和思考等级 |
 | `zcode_create_session` | `create --workspace 路径 --model provider/model --text 首条消息` | 创建持久对话并立即启动首条回复 |
-| `zcode_resolve_interaction` | `resolve --session sess_ID --interaction 交互ID (--option ID \| --text 回答 \| --action accept\|decline\|cancel)` | 回答待处理的提问/审批（pendingInteractions） |
+| `zcode_resolve_interaction` | `resolve --session sess_ID --interaction 交互ID (--option ID [--option …] \| --text 回答 \| --action accept\|decline\|cancel)` | 回答待处理的提问/审批（pendingInteractions）；答案须在可选项内 |
 | `zcode_list_devices` | `devices` | 账号内设备（device_mid / 名称 / 在线 / is_default） |
 | `zcode_stop_session` | `stop --session sess_ID` | 停止正在跑的一轮前台执行（与手机页 Stop 同门控） |
 | `zcode_archive_sessions` | `archive --session sess_ID [--session …] [--unarchive]` | 批量归档/取消归档（需 hub） |
 | `zcode_pin_session` | `pin --session sess_ID [--unpin]` | 置顶/取消置顶（需 hub） |
 
-`zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。所有会话工具接受可选 `device`（CLI `--device`，环境变量 `ZCODE_HUB_DEVICE` 作默认），direct 下只能操作本机链接绑定那台。
+`zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。所有会话工具接受可选 `device`（CLI `--device`，环境变量 `ZCODE_HUB_DEVICE` 作默认；`mcp --device` 作为该 MCP 进程的默认设备），direct 下只能操作本机链接绑定那台；按 `device_mid` 选设备时取该设备当前在线的窗口。
+
+代答的选项必须在该交互的可选项内，否则返回 `invalid-option` 并附上可选项：permission 类用 `optionId`；表单题（AskUserQuestion）用选项 `value`，多选题或多题表单一次给多个选项（MCP `options`，CLI 重复 `--option`；多题间值重复时写 `题号:选项`，题号见 `pending[].questions[].index`），单题表单的 `text` 作为自定义回答。
 
 ```sh
 zcode-bridge models --transport direct

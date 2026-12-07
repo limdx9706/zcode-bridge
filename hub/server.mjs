@@ -17,7 +17,7 @@ import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vend
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -230,19 +230,27 @@ const listDevices = async () => {
   }).sort((a, b) => Number(b.online) - Number(a.online) || a.created_at - b.created_at);
 };
 
-/**
- * 未登记设备的按需登记（官方语义：账号内已配对设备无需预登记）。
- * 校验：默认目标 jwt 的账号级探测必须含该 sid+mid（绝不给账号外设备建目标）；
- * 凭据复用默认目标 jwt + 官方形状合成 link。返回登记后的目标，不可登记返回 null。
- */
-const autoRegisterDevice = async (sid, mid) => {
+/** 账号级设备行探测（默认目标 jwt）；探测失败按空列表处理。 */
+const probeAccountRows = async () => {
   const def = targetStore.get(targetStore.defaultRef());
-  if (!def || !sid || !mid) return null;
-  let row = null;
+  if (!def) return [];
   try {
     const rows = await probeRelayDevices({ jwt: def.creds.jwt }, relayDepsFor(def) ?? {});
-    row = (Array.isArray(rows) ? rows : []).find(item => item?.device_sid === sid && item?.device_mid === mid) ?? null;
-  } catch { return null; }
+    return Array.isArray(rows) ? rows : [];
+  } catch { return []; }
+};
+
+/**
+ * 未登记设备的按需登记（官方语义：账号内已配对设备无需预登记）。
+ * 校验：账号级探测必须含该 sid+mid（绝不给账号外设备建目标）；
+ * 凭据复用默认目标 jwt + 官方形状合成 link。返回登记后的目标，不可登记返回 null。
+ * rows：调用方已取得的账号行（避免同一请求内重复探测）。
+ */
+const autoRegisterDevice = async (sid, mid, rows = null) => {
+  const def = targetStore.get(targetStore.defaultRef());
+  if (!def || !sid || !mid) return null;
+  const list = rows ?? await probeAccountRows();
+  const row = list.find(item => item?.device_sid === sid && item?.device_mid === mid) ?? null;
   if (!row) return null;
   const name = (typeof row.name === 'string' && row.name.trim()) || `设备 ${String(mid).slice(0, 8)}`;
   const put = targetStore.put({
@@ -254,8 +262,36 @@ const autoRegisterDevice = async (sid, mid) => {
 };
 
 /**
+ * 设备标识（device_mid 或 device_sid）→ 目标。目标身份是 账号::MID::窗口SID，桌面端重开远控会换 SID：
+ * - 显式 SID 命中登记目标：窗口级身份，照用；未登记但账号行里有：登记它；
+ * - 同 MID 的登记目标里有在线连接的：沿用；
+ * - 否则查账号行的该 MID：在线行已登记则沿用、未登记（换了窗口）则登记；
+ *   没有在线行时沿用最近登记的目标（可能离线，由上游连接如实报错）；
+ * - 账号内查不到且无登记：null（调用方 404，绝不落默认）。
+ */
+const pickTarget = async device => {
+  const registered = targetStore.list();
+  const bySid = registered.find(target => target.deviceSid === device);
+  if (bySid) return bySid;
+  const sameMid = registered.filter(target => target.deviceMid === device);
+  const latest = list => list.reduce((newest, target) => ((target.creds.savedAt ?? 0) > (newest.creds.savedAt ?? 0) ? target : newest), list[0]) ?? null;
+  const connected = sameMid.find(target => contexts.get(target.ref)?.up.connected);
+  if (connected) return connected;
+  const rows = await probeAccountRows();
+  const asSid = rows.find(item => item?.device_sid === device);
+  if (asSid) return autoRegisterDevice(asSid.device_sid, asSid.device_mid, rows);
+  const midRows = rows.filter(item => item?.device_mid === device);
+  if (!midRows.length) return latest(sameMid);
+  const online = midRows.filter(item => item.online === true);
+  const hit = online.find(item => sameMid.some(target => target.deviceSid === item.device_sid));
+  if (hit) return sameMid.find(target => target.deviceSid === hit.device_sid);
+  if (online.length) return autoRegisterDevice(online[0].device_sid, online[0].device_mid, rows);
+  return sameMid.length ? latest(sameMid) : autoRegisterDevice(midRows[0].device_sid, midRows[0].device_mid, rows);
+};
+
+/**
  * 业务请求的目标上下文：显式 ?target=<ref>（或 body.target）优先，其次 ?device=<device_mid|sid>
- * （已登记按设备命中；账号内未登记走自动登记；账号外 404 不落默认），否则默认目标。
+ * （pickTarget：已登记/在线行命中；账号内未登记走自动登记；账号外 404 不落默认），否则默认目标。
  */
 const resolveContext = async (url, body = {}) => {
   const ref = url.searchParams.get('target') || body?.target || null;
@@ -263,15 +299,7 @@ const resolveContext = async (url, body = {}) => {
   const raw = url.searchParams.get('device') ?? (typeof body?.device === 'string' ? body.device : null);
   const device = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
   if (!device) return contextFor(null);
-  const known = targetStore.list().find(target => target.deviceMid === device || target.deviceSid === device);
-  if (known) return contextFor(known.ref);
-  const def = targetStore.get(targetStore.defaultRef());
-  let rows = [];
-  if (def) {
-    try { rows = await probeRelayDevices({ jwt: def.creds.jwt }, relayDepsFor(def) ?? {}); } catch { rows = []; }
-  }
-  const row = (Array.isArray(rows) ? rows : []).find(item => item?.device_mid === device || item?.device_sid === device);
-  const target = row ? await autoRegisterDevice(row.device_sid, row.device_mid) : null;
+  const target = await pickTarget(device);
   if (!target) throw Object.assign(new Error(`device-not-found: ${device}`), { code: 'device-not-found' });
   return contextFor(target.ref);
 };
@@ -293,8 +321,13 @@ const targetsSummary = () => targetStore.list().map(target => ({
 }));
 /** 新工具/新路由能力（S5 起随版本对外声明；旧客户端可据此判断 hub 是否支持）。 */
 const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: true });
+/** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
+const warmUpstream = ctx => {
+  const snap = ctx.up.snapshot();
+  if (!snap.connected && !snap.connecting) void ctx.up.connect().catch(() => { /* 结果由快照反映 */ });
+};
 const handleStatus = (ctx = null) => [200, {
-  ok: true, hub: { version: VERSION }, credentials: credsSummary(), capabilities: capabilities(),
+  ok: true, hub: { version: VERSION }, credentials: ctx ? credsSummaryOf(ctx.target) : credsSummary(), capabilities: capabilities(),
   ...(ctx ? { device: {
     ref: ctx.ref, deviceMid: ctx.target.deviceMid, deviceSid: ctx.target.deviceSid,
     isDefault: ctx.ref === targetStore.defaultRef(),
@@ -664,9 +697,13 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (route === 'GET /v1/status') {
-      // 带 target/device 时返回所选设备上下文；不带时维持旧形状（默认目标上游）
-      const explicit = url.searchParams.get('target') || url.searchParams.get('device');
-      return send(res, ...handleStatus(explicit ? await resolveContext(url) : null));
+      // 带 device 时返回所选设备上下文并预热首连（?target= 只查询，不触发连接）；不带时取默认目标上下文（无配对则维持无 device 的旧形状）
+      const byDevice = url.searchParams.get('device');
+      const explicit = byDevice || url.searchParams.get('target');
+      let ctx = null;
+      try { ctx = explicit ? await resolveContext(url) : contextFor(); } catch (error) { if (explicit) throw error; }
+      if (byDevice && ctx) warmUpstream(ctx);
+      return send(res, ...handleStatus(ctx));
     }
     if (route === 'GET /v1/ws-ticket') {
       // ticket 绑定目标（DEV-04）：页面带 sid/mid 则必须是已登记目标；不带则取默认目标。
@@ -685,9 +722,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === 'GET /v1/devices') {
       syncRegistryFromUpstream();
-      // ?device=<mid|sid>：先解析该设备（账号内未登记的按需登记；账号外 404），列表仍是账号级
+      // ?device=<mid|sid>：先解析该设备（账号内未登记的按需登记；账号外 404），回执标注所选设备；列表仍是账号级
+      let selected = null;
       if (url.searchParams.get('device')) {
-        try { await resolveContext(url); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
+        try {
+          const ctx = await resolveContext(url);
+          selected = { deviceMid: ctx.target.deviceMid, deviceSid: ctx.target.deviceSid, isDefault: ctx.ref === targetStore.defaultRef() };
+          warmUpstream(ctx);
+        } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
       }
       // 手机入口 devices() 端口：逐目标探测 relay（权威在线状态与设备名），不为此建立 ws 连接。
       // 默认目标后台预热首连（Codex 通道与首次开桥时延），不阻塞响应——列表为空不再取决于是否已连上（DEF-004）。
@@ -697,7 +739,7 @@ const server = http.createServer(async (req, res) => {
         if (!snap.connected && !snap.connecting) void primary.up.connect().catch(() => { /* 结果由快照反映 */ });
       } catch { /* 无配对：列表为空 */ }
       const devices = await listDevices();
-      return send(res, 200, { ok: true, devices, connected: devices.some(device => device.online) });
+      return send(res, 200, { ok: true, ...(selected ? { device: selected } : {}), devices, connected: devices.some(device => device.online) });
     }
     if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role, await resolveContext(url))));
     if (route === 'GET /v1/models') return send(res, 200, await callFor(role, await resolveContext(url))(environment => service.models(environment)));
@@ -710,6 +752,8 @@ const server = http.createServer(async (req, res) => {
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
+      // 回答待处理交互：参数校验与 MCP 工具同一套；先校验再解析目标——无效请求不触发设备自动登记
+      if (action === 'interaction') validateTool('zcode_resolve_interaction', { ...body, session_id: sessionId });
       const ctx = await resolveContext(url, body);
       if (action === 'state') {
         return send(res, 200, await callFor(role, ctx)(environment => service.state(environment, { session_id: sessionId })));
@@ -718,11 +762,9 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, await callFor(role, ctx)(environment => service.stop(environment, { session_id: sessionId })));
       }
       if (action === 'interaction') {
-        // 回答待处理交互：参数校验与 MCP 工具同一套（三种答案恰好其一）
-        validateTool('zcode_resolve_interaction', { ...body, session_id: sessionId });
         const result = await callFor(role, ctx)(environment => service.respond(environment, {
           session_id: sessionId, interaction_id: body.interaction_id,
-          option_id: body.option_id, text: body.text, action: body.action,
+          option_id: body.option_id, options: body.options, text: body.text, action: body.action,
         }));
         return send(res, 200, result);
       }

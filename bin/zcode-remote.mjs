@@ -7,7 +7,7 @@ import { login } from '../lib/login.mjs';
 import { createBridge, errorResult } from '../lib/bridge.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const HELP = {
   models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -20,9 +20,9 @@ const HELP = {
   archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
   pin: 'pin --session <sess_ID> [--unpin] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
   stop: 'stop --session <sess_ID> [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
-  resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项ID> | --text <回答> | --action accept|decline|cancel) [--transport auto|direct|hub]\n回答待处理的提问/审批；三种答案恰好提供一种。交互 ID 见 history --state 的 pending。',
-  mcp: 'mcp [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。',
-  'mcp-config': 'mcp-config [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
+  resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
+  mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
+  'mcp-config': 'mcp-config [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
   pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
   'phone-link': 'phone-link\n输出手机端私密登录链接。',
@@ -39,7 +39,7 @@ function parseArgs(argv) {
       const next = argv[++i];
       if (next === undefined || token !== '--text' && next.startsWith('--')) throw Object.assign(new Error(`缺少参数值：${token}`), { code: 'invalid-arguments' });
       const key = token.slice(2);
-      out[key] = key === 'session' && out[key] !== undefined ? [].concat(out[key], next) : next;
+      out[key] = ['session', 'option'].includes(key) && out[key] !== undefined ? [].concat(out[key], next) : next;
     } else if (boolean.has(token)) out[token === '-h' ? 'help' : token.slice(2)] = true;
     else if (token.startsWith('-') && token !== '-') throw Object.assign(new Error(`未知选项：${token}`), { code: 'invalid-arguments' });
     else out._.push(token);
@@ -123,16 +123,19 @@ async function main() {
     if (!token) reject('no-phone-token', 'hub 没有返回手机 token');
     emit({ ok: true, command, link: `${hub.url}/#token=${token}` }); return;
   }
-  const bridge = createBridge({ transport: args.transport });
+  // 设备选择：--device 对 mcp / mcp-config 写入桥的环境默认（ZCODE_HUB_DEVICE），其余业务命令在下方逐次传入参数
+  const bridgeEnv = args.device !== undefined ? { ...process.env, ZCODE_HUB_DEVICE: args.device } : process.env;
+  const bridge = createBridge({ transport: args.transport, env: bridgeEnv });
   // 启动前检查选择值；mcp 模式不向 stdout 输出 CLI 摘要。
   bridge.selectedTransport();
   if (command === 'mcp') { startMcpServer({ bridge }); return; }
   if (command === 'mcp-config') {
     const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto'];
-    const env = { ZCODE_REMOTE_HOME: home() };
+    const env = { ZCODE_REMOTE_HOME: home(), ...(args.device !== undefined ? { ZCODE_HUB_DEVICE: args.device } : {}) };
     if (args.format === 'toml') {
       const quoted = value => JSON.stringify(value);
-      process.stdout.write(`[mcp_servers.zcode_bridge]\ncommand = ${quoted(process.execPath)}\nargs = ${JSON.stringify(cliArgs)}\n[mcp_servers.zcode_bridge.env]\nZCODE_REMOTE_HOME = ${quoted(env.ZCODE_REMOTE_HOME)}\n`);
+      const envLines = Object.entries(env).map(([key, value]) => `${key} = ${quoted(value)}`).join('\n');
+      process.stdout.write(`[mcp_servers.zcode_bridge]\ncommand = ${quoted(process.execPath)}\nargs = ${JSON.stringify(cliArgs)}\n[mcp_servers.zcode_bridge.env]\n${envLines}\n`);
     } else {
       if (args.format && args.format !== 'json') reject('invalid-arguments', 'format 必须为 json / toml');
       emit({ mcpServers: { zcode_bridge: { command: process.execPath, args: cliArgs, env } } });
@@ -152,11 +155,15 @@ async function main() {
   if (command === 'stop') params = { session_id: args.session };
   if (command === 'archive') params = { session_ids: [].concat(args.session), ...(args.unarchive ? { archived: false } : {}) };
   if (command === 'pin') params = { session_id: args.session, ...(args.unpin ? { pinned: false } : {}) };
-  if (command === 'resolve') params = { session_id: args.session, interaction_id: args.interaction,
-    ...(args.option !== undefined ? { option_id: args.option } : {}),
-    ...(args.text !== undefined ? { text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text } : {}),
-    ...(args.action !== undefined ? { action: args.action } : {}) };
-  // 设备选择：--device 适用于除 devices 外的全部业务命令（devices 本身列账号全部设备）
+  if (command === 'resolve') {
+    // --option 可重复：一个即 option_id，多个即 options（多选题 / 多题表单）
+    const option = args.option === undefined ? [] : [].concat(args.option);
+    params = { session_id: args.session, interaction_id: args.interaction,
+      ...(option.length > 1 ? { options: option } : option.length ? { option_id: option[0] } : {}),
+      ...(args.text !== undefined ? { text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text } : {}),
+      ...(args.action !== undefined ? { action: args.action } : {}) };
+  }
+  // 设备选择：--device 随每次业务调用传给桥（devices 用它校验设备；mcp / mcp-config 已在上方写入环境默认）
   if (args.device !== undefined) params = { ...params, device: args.device };
   try {
     const result = await bridge.call(tool, params);

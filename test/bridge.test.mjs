@@ -21,6 +21,8 @@ async function hub(t, handle) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 function json(res, body, status = 200) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }
+/** 0.4.x hub 的能力声明（/v1/status）；假 hub 必须回它，否则客户端按旧 hub 处理。 */
+const CAPABILITIES = { interactions: true, deviceSelection: true, stop: true, taskActions: true };
 
 test('auto：新用户 direct；既有配对 hub；部分配对清晰失败而不直连', async () => {
   assert.equal(createBridge({ config: config(), env: {} }).selectedTransport(), 'direct');
@@ -45,6 +47,11 @@ test('校验非法工具参数和传输值，网络调用之前拒绝', async ()
     ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', option_id: 'a', text: 'b' }],
     ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', action: 'ok' }],
     ['zcode_resolve_interaction', { session_id: sid, option_id: 'a' }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', option_id: 'a', options: ['b'] }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', options: [] }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', options: ['a', 2] }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', options: ['a', 'b'], text: 'c' }],
+    ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', options: ['   '] }],
     ['zcode_read_session', { session_id: sid, include_state: 'yes' }],
     ['zcode_archive_sessions', { session_ids: [] }],
     ['zcode_archive_sessions', { session_ids: 'sess_12345678' }],
@@ -92,7 +99,7 @@ test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发�
     const chunks = []; for await (const part of req) chunks.push(part);
     requests.push({ method: req.method, path: req.url, auth: req.headers.authorization, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
     if (req.url === '/v1/status' && expired) return json(res, { error: 'upstream-login-required' }, 401);
-    json(res, { ok: true, total: 0, sessions: [], messages: [], ack: { status: 'accepted' } });
+    json(res, { ok: true, capabilities: CAPABILITIES, total: 0, sessions: [], messages: [], ack: { status: 'accepted' } });
   });
   const bridge = createBridge({ env: {}, config: config({ url }, 'fixture-token'), connect: () => { throw Error('direct forbidden'); } });
   const failed = await bridge.call('zcode_status'); assert.equal(failed.error, 'upstream-login-required'); assert.match(failed.hint, /login --push/);
@@ -107,6 +114,8 @@ test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发�
   await bridge.call('zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-hub-1', action: 'accept' });
   assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/interaction`);
   assert.deepEqual(requests.at(-1).body, { interaction_id: 'it-hub-1', action: 'accept' });
+  await bridge.call('zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-hub-2', options: ['pg', 'no'] });
+  assert.deepEqual(requests.at(-1).body, { interaction_id: 'it-hub-2', options: ['pg', 'no'] });
   await bridge.call('zcode_archive_sessions', { session_ids: [sid, 'sess_12345678'], archived: false });
   assert.equal(requests.at(-1).path, '/v1/sessions/archive');
   assert.deepEqual(requests.at(-1).body, { session_ids: [sid, 'sess_12345678'], archived: false });
@@ -229,12 +238,15 @@ test('交互状态：attach→detail→detach 归一化 pending 与 canStop', as
   assert.deepEqual(calls.map(call => call.action), ['target', 'attach', 'detail', 'detach']);
 });
 
-test('交互回答：三种答案形状与已解决映射；异常仍释放附着', async () => {
+test('交互回答：答案形状与已解决映射；选项不在可选项内不发命令；异常仍释放附着', async () => {
   const calls = [];
   let ack = { status: 'accepted' };
+  const choice = { interactionId: 'it-1', kind: 'userInput', anchorRowId: null, createdAt: 1,
+    payload: { kind: 'userInput', prompt: 'QA：是否继续？', freeText: true, options: [{ optionId: 'allow', label: '继续' }] } };
   const service = createSessionService({ request: async request => {
     calls.push(request);
     if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') return { snapshot: { control: { canStop: false, activeWorks: [] }, pendingInteractions: [choice] } };
     if (request.action === 'respond') {
       if (ack instanceof Error) throw ack;
       return ack;
@@ -242,24 +254,33 @@ test('交互回答：三种答案形状与已解决映射；异常仍释放附�
     return {};
   } });
   const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
-  assert.equal((await service.respond(env, { session_id: sid, interaction_id: 'it-1', option_id: 'allow' })).ok, true);
-  const first = calls.filter(call => call.action === 'respond').at(-1);
-  assert.deepEqual(first.body.answer, { optionId: 'allow' });
-  assert.equal(first.body.interactionId, 'it-1');
-  assert.ok(first.body.id);
+  const answer = args => service.respond(env, { session_id: sid, interaction_id: 'it-1', ...args });
+  const sent = () => calls.filter(call => call.action === 'respond');
+  assert.equal((await answer({ option_id: 'allow' })).ok, true);
+  assert.deepEqual(sent().at(-1).body.answer, { optionId: 'allow' });
+  assert.equal(sent().at(-1).body.interactionId, 'it-1');
+  assert.ok(sent().at(-1).body.id);
   assert.equal(calls.at(-1).action, 'detach'); assert.equal(calls.at(-2).action, 'respond');
-  assert.deepEqual((await service.respond(env, { session_id: sid, interaction_id: 'it-1', text: '继续' })).answer, { freeText: '继续' });
-  assert.deepEqual((await service.respond(env, { session_id: sid, interaction_id: 'it-1', action: 'decline' })).answer, { action: 'decline' });
+  assert.deepEqual((await answer({ text: '继续' })).answer, { freeText: '继续' });
+  assert.deepEqual((await answer({ action: 'decline' })).answer, { action: 'decline' });
+  // 普通选项类：选项不在可选项内 → 不发命令，回执附该交互摘要供改写
+  const bogus = await answer({ option_id: 'bogus' });
+  assert.equal(bogus.ok, false); assert.equal(bogus.error, 'invalid-option');
+  assert.deepEqual(bogus.interaction.options.map(option => option.optionId), ['allow']);
+  assert.equal(sent().length, 3, '非法选项不发命令');
   ack = { status: 'noop' };
-  const noop = await service.respond(env, { session_id: sid, interaction_id: 'it-1', option_id: 'allow' });
+  const noop = await answer({ option_id: 'allow' });
   assert.equal(noop.error, 'interaction-already-resolved');
+  ack = { status: 'stale', reasonCode: 'proto.stale' };
+  const stale = await answer({ option_id: 'allow' });
+  assert.equal(stale.ok, false); assert.equal(stale.error, 'interaction-not-resolved'); assert.equal(stale.ack.reasonCode, 'proto.stale');
   ack = Error('Native interaction has ended or changed');
-  const gone = await service.respond(env, { session_id: sid, interaction_id: 'it-1', option_id: 'allow' });
+  const gone = await answer({ option_id: 'allow' });
   assert.equal(gone.error, 'interaction-already-resolved');
   assert.equal(calls.at(-1).action, 'detach', '每次回答后都 detach');
 });
 
-test('交互回答（表单类）：option_id 命中 questions 选项时组官方 elicitation content', async () => {
+test('表单类答案：命中 questions 选项时组官方 elicitation content；未命中不发命令', async () => {
   const calls = [];
   const form = { interactionId: 'it-form', kind: 'userInput', anchorRowId: null, createdAt: 1,
     payload: { kind: 'userInput', prompt: 'Tool AskUserQuestion requires user interaction', freeText: true,
@@ -274,13 +295,97 @@ test('交互回答（表单类）：option_id 命中 questions 选项时组官�
   const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
   const result = await service.respond(env, { session_id: sid, interaction_id: 'it-form', option_id: '继续' });
   assert.equal(result.ok, true);
-  const call = calls.filter(row => row.action === 'respond').at(-1);
-  assert.deepEqual(call.body.answer, { action: 'accept',
+  assert.deepEqual(calls.filter(row => row.action === 'respond').at(-1).body.answer, { action: 'accept',
     content: { answers: { '是否继续？': 'yes' }, answer_0: 'yes', answer: 'yes' } });
-  // 顶层无选项、questions 有选项时不会退化成 optionId
-  const direct = await service.respond(env, { session_id: sid, interaction_id: 'it-form', option_id: 'unknown' });
-  assert.equal(direct.ok, true);
-  assert.deepEqual(calls.filter(row => row.action === 'respond').at(-1).body.answer, { optionId: 'unknown' });
+  // 顶层无选项、questions 有选项：未命中任何题的选项就不作答，回执带题干与可选项
+  const unknown = await service.respond(env, { session_id: sid, interaction_id: 'it-form', option_id: 'unknown' });
+  assert.equal(unknown.ok, false); assert.equal(unknown.error, 'invalid-option');
+  assert.deepEqual(unknown.interaction.questions[0].options.map(option => option.value), ['yes', 'no']);
+  assert.equal(unknown.interaction.questions[0].index, 0);
+  assert.equal(calls.filter(row => row.action === 'respond').length, 1, '未知选项不发命令');
+  assert.equal(calls.at(-1).action, 'detach');
+});
+
+test('表单类答案：多选发数组、多题每题一项、同值选项用「题号:选项」限定、单题 text 为自定义回答', async () => {
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const question = (text, entries, multiSelect = false) => ({ question: text, ...(multiSelect ? { multiSelect: true } : {}),
+    options: entries.map(([value, label]) => ({ value, label })) });
+  const build = async (questions, args) => {
+    const sent = [];
+    const service = createSessionService({ request: async request => {
+      if (request.action === 'target') return { workspace: '/actual' };
+      if (request.action === 'detail') return { snapshot: { control: {}, pendingInteractions: [{ interactionId: 'it-f', kind: 'userInput', anchorRowId: null, createdAt: 1,
+        payload: { kind: 'userInput', prompt: 'form', freeText: true, questions } }] } };
+      if (request.action === 'respond') { sent.push(request.body.answer); return { status: 'accepted' }; }
+      return {};
+    } });
+    return { result: await service.respond(env, { session_id: sid, interaction_id: 'it-f', ...args }), answer: sent.at(-1), sent };
+  };
+  // 多选题：answer_0 / answer 为数组，answers 按题干存逗号拼接文本（官方 buildElicitationResponseContent）
+  const multi = await build([question('启用哪些功能？', [['a', 'A'], ['b', 'B'], ['c', 'C']], true)], { options: ['a', 'c'] });
+  assert.equal(multi.result.ok, true);
+  assert.deepEqual(multi.answer, { action: 'accept', content: { answers: { '启用哪些功能？': 'a, c' }, answer_0: ['a', 'c'], answer: ['a', 'c'] } });
+  const multiOne = await build([question('启用哪些功能？', [['a', 'A'], ['b', 'B']], true)], { option_id: 'b' });
+  assert.deepEqual(multiOne.answer.content, { answers: { '启用哪些功能？': 'b' }, answer_0: ['b'], answer: ['b'] });
+  // 多题：每题一项；未提到的题不出现（官方契约：缺少 key 即跳过该题）
+  const two = await build([question('用哪个数据库？', [['pg', 'PostgreSQL'], ['mysql', 'MySQL']]), question('是否迁移？', [['yes', '迁移'], ['no', '不迁移']])], { options: ['pg', 'no'] });
+  assert.equal(two.result.ok, true);
+  assert.deepEqual(two.answer, { action: 'accept', content: { answers: { '用哪个数据库？': 'pg', '是否迁移？': 'no' }, answer_0: 'pg', answer_1: 'no' } });
+  // 多题间选项值重复：按 value 全局匹配不唯一 → 拒绝并提示「题号:选项」
+  const repeated = [question('是否迁移？', [['yes', '迁移'], ['no', '不迁移']]), question('是否备份？', [['yes', '备份'], ['no', '不备份']])];
+  const ambiguous = await build(repeated, { option_id: 'yes' });
+  assert.equal(ambiguous.result.error, 'invalid-option'); assert.match(ambiguous.result.message, /题号:选项/); assert.equal(ambiguous.sent.length, 0);
+  const qualified = await build(repeated, { options: ['0:yes', '1:no'] });
+  assert.equal(qualified.result.ok, true);
+  assert.deepEqual(qualified.answer, { action: 'accept', content: { answers: { '是否迁移？': 'yes', '是否备份？': 'no' }, answer_0: 'yes', answer_1: 'no' } });
+  // 单选题只能选一个；单题表单的 text 是该题的自定义回答；多题表单不接受 text
+  const single = await build([question('用哪个数据库？', [['pg', 'PostgreSQL'], ['mysql', 'MySQL']])], { options: ['pg', 'mysql'] });
+  assert.equal(single.result.error, 'invalid-option'); assert.match(single.result.message, /单选题/);
+  const custom = await build([question('是否继续？', [['yes', '继续']])], { text: '我的自定义回答' });
+  assert.equal(custom.result.ok, true);
+  assert.deepEqual(custom.answer, { action: 'accept', content: { answers: { '是否继续？': '我的自定义回答' }, answer_0: '我的自定义回答', answer: '我的自定义回答' } });
+  const multiText = await build([question('用哪个数据库？', [['pg', 'PostgreSQL']]), question('是否迁移？', [['yes', '迁移']])], { text: '随意' });
+  assert.equal(multiText.result.error, 'invalid-answer');
+});
+
+test('作答校验：读不到权威 pending 不作答；permission 只收 option_id 且须命中选项；不支持的 kind 明确拒绝', async () => {
+  const calls = [];
+  let pending = [];
+  let detailFails = false;
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') {
+      if (detailFails) throw Error('ZCode 原生会话连接尚未就绪，请在原 App 核对后重新连接');
+      return { snapshot: { control: {}, pendingInteractions: pending } };
+    }
+    if (request.action === 'respond') return { status: 'accepted' };
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const permission = { interactionId: 'it-p', kind: 'permission', anchorRowId: null, createdAt: 1, payload: { kind: 'permission', toolCallId: 'call-1', toolName: 'Bash', summary: '运行命令', detail: {},
+    options: [{ optionId: 'allow', label: '允许', kind: 'allowOnce' }, { optionId: 'deny', label: '拒绝', kind: 'deny' }] } };
+  pending = [permission];
+  const approve = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: '允许' });
+  assert.equal(approve.ok, true); assert.deepEqual(approve.answer, { optionId: 'allow' }, '按 label 选择也回 optionId');
+  const sent = calls.filter(call => call.action === 'respond').length;
+  // "批准"的直觉写法（action:accept）、选项外的 option_id、单独的说明文本、多选：都不发命令，回执带可选项
+  for (const [args, error] of [[{ action: 'accept' }, 'invalid-answer'], [{ option_id: 'always' }, 'invalid-option'],
+    [{ text: '备注' }, 'invalid-answer'], [{ options: ['allow', 'deny'] }, 'invalid-answer']]) {
+    const rejected = await service.respond(env, { session_id: sid, interaction_id: 'it-p', ...args });
+    assert.equal(rejected.ok, false); assert.equal(rejected.error, error, JSON.stringify(args));
+    assert.deepEqual(rejected.interaction.options.map(option => option.optionId), ['allow', 'deny']);
+  }
+  // workspaceHookReview / pluginInstall 只能在桌面处理
+  pending = [{ interactionId: 'it-h', kind: 'workspaceHookReview', anchorRowId: null, createdAt: 1, payload: { kind: 'workspaceHookReview' } }];
+  assert.equal((await service.respond(env, { session_id: sid, interaction_id: 'it-h', option_id: 'trust' })).error, 'interaction-kind-unsupported');
+  // 订阅未就绪（detail 读失败）：明确失败请重试
+  pending = [permission]; detailFails = true;
+  const unreadable = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: 'allow' });
+  assert.equal(unreadable.ok, false); assert.equal(unreadable.error, 'state-unavailable');
+  await assert.rejects(service.state(env, { session_id: sid }), error => error.code === 'state-unavailable');
+  assert.equal(calls.filter(call => call.action === 'respond').length, sent, '读不到 pending 不作答');
+  assert.equal(calls.at(-1).action, 'detach');
 });
 
 test('发送撞上待回答交互：返回 awaiting-input 与原 pending 列表', async () => {
@@ -306,7 +411,7 @@ test('设备选择：逐次 device 与环境默认进 hub 查询/请求体；dir
   const url = await hub(t, async (req, res) => {
     const chunks = []; for await (const part of req) chunks.push(part);
     requests.push({ url: req.url, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
-    json(res, { ok: true, sessions: [], messages: [], devices: [] });
+    json(res, { ok: true, capabilities: CAPABILITIES, sessions: [], messages: [], devices: [] });
   });
   const bridge = createBridge({ env: { ZCODE_HUB_DEVICE: 'env-mid' }, config: config({ url }, 'fixture-token') });
   await bridge.call('zcode_list_sessions', { limit: 1 });
@@ -317,6 +422,9 @@ test('设备选择：逐次 device 与环境默认进 hub 查询/请求体；dir
   assert.equal(requests.at(-1).body.device, 'env-mid', 'POST 进请求体');
   await bridge.call('zcode_list_devices');
   assert.equal(requests.at(-1).url, '/v1/devices?device=env-mid');
+  // 用到 device 的调用先核对 hub 能力；预检按桥实例缓存，不逐次重发
+  assert.equal(requests[0].url, '/v1/status');
+  assert.equal(requests.filter(row => row.url === '/v1/status').length, 1);
   bridge.close();
 
   // direct：本机链接即设备来源；指定其他设备要求 hub，不静默忽略
@@ -360,7 +468,35 @@ test('停止：canStop+执行ID 门控，executionId 传给桌面；不可停一
   assert.equal(calls.filter(call => call.action === 'stop').length, 1, '不可停时不发命令');
 });
 
-test('旧 hub 兼容：新工具 404 not-found 报 hub-upgrade-required，既有工具行为不变', async t => {
+test('停止 ack：noop 按已收口 → not-running；其余非 accepted → stop-not-accepted；执行已变化 → not-running', async () => {
+  const calls = [];
+  let ack = { status: 'noop' };
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') return { workspace: '/actual' };
+    if (request.action === 'detail') return { snapshot: { control: { canStop: true, activeWorks: [{ kind: 'primaryTurn', foregroundExecutionId: 'exec-1' }] }, pendingInteractions: [] } };
+    if (request.action === 'stop') { if (ack instanceof Error) throw ack; return ack; }
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const noop = await service.stop(env, { session_id: sid });
+  assert.equal(noop.ok, false); assert.equal(noop.error, 'not-running'); assert.equal(noop.ack.status, 'noop');
+  for (const status of ['stale', 'rejected', 'failed']) {
+    ack = { status };
+    const refused = await service.stop(env, { session_id: sid });
+    assert.equal(refused.ok, false); assert.equal(refused.error, 'stop-not-accepted'); assert.equal(refused.ack.status, status);
+  }
+  // detail 与 stop 之间执行已收尾（renderer 门控拒绝）：按"当前没有可停执行"返回
+  ack = Error('Observed native execution has ended or changed');
+  const raced = await service.stop(env, { session_id: sid });
+  assert.equal(raced.ok, false); assert.equal(raced.error, 'not-running');
+  ack = Object.assign(new Error('relay down'), { code: 'rpc-failed' });
+  await assert.rejects(service.stop(env, { session_id: sid }), error => error.code === 'rpc-failed');
+  assert.equal(calls.filter(call => call.action === 'stop').length, 6);
+  assert.equal(calls.at(-1).action, 'detach', '每条路径都 detach');
+});
+
+test('旧 hub 兼容：新工具 404 与新参数（device / include_state）都报 hub-upgrade-required，不落默认设备', async t => {
   const url = await hub(t, (_req, res) => json(res, { ok: false, error: 'not-found' }, 404));
   const bridge = createBridge({ env: {}, config: config({ url }, 'token') });
   const stopped = await bridge.call('zcode_stop_session', { session_id: sid });
@@ -369,6 +505,36 @@ test('旧 hub 兼容：新工具 404 not-found 报 hub-upgrade-required，既有
   assert.equal((await bridge.call('zcode_list_devices')).error, 'hub-upgrade-required');
   const status = await bridge.call('zcode_status');
   assert.equal(status.error, 'not-found', '既有工具维持原错误形状');
+
+  // 0.3.0 形状的旧 hub：不拒绝新参数，读操作会静默返回默认设备的数据——所以用到新参数先看 capabilities
+  const seen = [];
+  const old = await hub(t, (req, res) => {
+    seen.push(req.url);
+    json(res, { ok: true, ...(req.url === '/v1/status' ? { hub: { version: '0.3.0' } } : { sessions: ['default-device'], messages: [] }) });
+  });
+  const legacy = createBridge({ env: {}, config: config({ url: old }, 'token') });
+  const listed = await legacy.call('zcode_list_sessions', { device: 'other-mid' });
+  assert.equal(listed.error, 'hub-upgrade-required'); assert.match(listed.message, /device/);
+  assert.equal(seen.includes('/v1/sessions'), false, '带 device 的调用不发给旧 hub');
+  assert.equal((await legacy.call('zcode_read_session', { session_id: sid, include_state: true })).error, 'hub-upgrade-required');
+  assert.equal((await legacy.call('zcode_status', { device: 'other-mid' })).error, 'hub-upgrade-required');
+  const created = await legacy.call('zcode_create_session', { workspace: '/w', model: 'p/m', text: 'x', device: 'other-mid' });
+  assert.equal(created.error, 'hub-upgrade-required');
+  // 不用新参数的既有工具照常；不带 include_state 不触发预检
+  assert.equal((await legacy.call('zcode_list_sessions', { limit: 1 })).ok, true);
+  assert.equal((await legacy.call('zcode_read_session', { session_id: sid })).ok, true);
+  assert.equal(seen.filter(row => row === '/v1/status').length, 1, '预检结论按桥实例缓存');
+
+  // 预检拿不到结论（如登录失效 401）：不拦截，交给真正的调用去报；2xx 但缺 capabilities 即旧 hub
+  let expired = true;
+  const unsureUrl = await hub(t, (req, res) => {
+    if (req.url === '/v1/status' && expired) return json(res, { ok: false, error: 'unauthorized' }, 401);
+    json(res, { ok: true, sessions: [] });
+  });
+  const unsure = createBridge({ env: { ZCODE_HUB_DEVICE: 'some-mid' }, config: config({ url: unsureUrl }, 'token') });
+  assert.equal((await unsure.call('zcode_list_sessions', { limit: 1 })).ok, true);
+  expired = false;
+  assert.equal((await unsure.call('zcode_list_sessions', { limit: 1 })).error, 'hub-upgrade-required');
 });
 
 test('模型发现与原生创建使用准确模型ID；创建不确认时保留预期会话ID', async () => {

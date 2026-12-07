@@ -21,6 +21,35 @@ import {
 const neverEvent = () => listener => ({ dispose() { /* 永不触发 */ } });
 const FIXTURE_EPOCH = 'fixture-epoch-1'; // 订阅 ack 与快照共用同一 logEpoch（resume 判定依赖二者相等）
 
+/**
+ * resolveInteraction 的桌面侧答案形状校验（对齐官方契约；返回 null 表示合法）：
+ * - permission：optionId 必须是该审批的选项；
+ * - userInput：整体动作 action（accept 时可带 elicitation content——answers 为对象、answer_N / answer 为字符串
+ *   或字符串数组），或兼容路径 optionId ∈ 选项 / freeText；
+ * - 其余 kind 不支持远程代答。
+ * vendored renderer 已先拦掉 permission 的非法选项与不支持的 kind，这里兜住 userInput 的形状错误。
+ */
+function answerShapeError(interaction, answer) {
+  const payload = interaction?.payload ?? {};
+  const options = Array.isArray(payload.options) ? payload.options : [];
+  const offered = typeof answer?.optionId === 'string' && options.some(option => option?.optionId === answer.optionId);
+  if (interaction?.kind === 'permission') return offered ? null : 'invalid-option';
+  if (interaction?.kind !== 'userInput') return 'unsupported-interaction';
+  if (answer?.action !== undefined) {
+    if (!['accept', 'decline', 'cancel'].includes(answer.action)) return 'invalid-answer';
+    if (answer.action !== 'accept' || answer.content === undefined) return null;
+    const content = answer.content;
+    if (!content || typeof content !== 'object' || Array.isArray(content) || !content.answers || typeof content.answers !== 'object') return 'invalid-answer';
+    const isValues = value => typeof value === 'string' || (Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string'));
+    const malformed = Object.entries(content).some(([key, value]) => (key === 'answers'
+      ? Object.values(value).some(text => typeof text !== 'string')
+      : !(key === 'answer' || /^answer_\d+$/.test(key)) || !isValues(value)));
+    return malformed ? 'invalid-answer' : null;
+  }
+  if (typeof answer?.freeText === 'string') return null;
+  return offered ? null : 'invalid-option';
+}
+
 /** 夹具任务台账 → ZCodeTaskMeta（shared/validation.ts zcodeTaskMetaSchema；可选字段仅在有意义时出现）。 */
 const taskMetaOf = task => ({
   taskId: task.taskId,
@@ -635,10 +664,14 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           const ackInputId = 'input-' + randomUUID();
           if (envelope?.type === 'resolveInteraction') {
             // 官方 payload：{interactionId, answer:{optionId?, freeText?, action?, content?}}
-            // （ui/src/v4/V4InteractionDialogs.tsx:216-220）
+            // （ui/src/v4/V4InteractionDialogs.tsx:216-220）。桌面侧按交互类型校验答案形状：
+            // 选项必须在待答交互的可选项内、表单回执须是 action+content——形状不对回 failed，不静默吞掉。
             const interactionId = envelope.payload?.interactionId;
             const answer = envelope.payload?.answer ?? {};
-            const ok = state.removeInteraction?.(envelope.sessionId, interactionId);
+            const owner = tasks.find(t => t.taskId === envelope.sessionId && !t.deleted);
+            const interaction = owner?.pendingInteractions?.find(item => item.interactionId === interactionId) ?? null;
+            const reasonCode = !interaction ? 'interaction-not-found' : answerShapeError(interaction, answer);
+            const ok = !reasonCode && Boolean(state.removeInteraction?.(envelope.sessionId, interactionId));
             (state.resolvedInteractions ??= []).push({
               interactionId, sessionId: envelope.sessionId,
               optionId: answer.optionId ?? null,
@@ -646,10 +679,11 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
               content: answer.content ?? null,
               fullPayload: envelope.payload ?? null,
               clientId: envelope.clientId,
+              status: ok ? 'accepted' : 'failed',
             });
             return {
               commandId: envelope.commandId, status: ok ? 'accepted' : 'failed',
-              ...(ok ? {} : { reasonCode: 'interaction-not-found' }),
+              ...(ok ? {} : { reasonCode: reasonCode || 'interaction-not-found' }),
               revisionAtDecision: 1,
               result: { type: 'resolveInteraction', resolvedBy: { clientId: envelope.clientId, ...(envelope.payload?.optionId ? { optionId: envelope.payload.optionId } : {}) } },
             };

@@ -56,7 +56,7 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
     await stack.stop();
   });
   const call = mcpClient(child);
-  assert.equal((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo.version, '0.4.0');
+  assert.equal((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo.version, '0.4.1');
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
   assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_list_devices', 'zcode_list_models',
     'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_resolve_interaction',
@@ -86,6 +86,24 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   const resolved = await invoke('zcode_resolve_interaction', { session_id: 'sess_fixture-a', interaction_id: 'it-e2e-1', option_id: 'continue' });
   assert.equal(resolved.interactionId, 'it-e2e-1');
   assert.equal(stack.state.resolvedInteractions.at(-1).optionId, 'continue');
+
+  // 表单类：选项外的答案是 isError 且不发命令；多选经真实 stdio 进程按官方形状落到桌面
+  const raw = async (name, args) => {
+    const row = await call('tools/call', { name, arguments: args });
+    assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)} ${stderr.slice(-300)}`);
+    return { isError: row.result.isError === true, value: JSON.parse(row.result.content[0].text) };
+  };
+  stack.state.addInteraction('sess_fixture-a', {
+    interactionId: 'it-e2e-2', kind: 'userInput', anchorRowId: null, createdAt: Date.now(),
+    payload: { kind: 'userInput', prompt: 'QA_S5：多选', freeText: true, questions: [{ question: '启用哪些功能？', header: '功能', multiSelect: true,
+      options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }] },
+  });
+  const outside = await raw('zcode_resolve_interaction', { session_id: 'sess_fixture-a', interaction_id: 'it-e2e-2', option_id: 'zzz' });
+  assert.equal(outside.isError, true); assert.equal(outside.value.error, 'invalid-option');
+  assert.deepEqual(outside.value.interaction.questions[0].options.map(option => option.value), ['a', 'b']);
+  const multi = await raw('zcode_resolve_interaction', { session_id: 'sess_fixture-a', interaction_id: 'it-e2e-2', options: ['a', 'b'] });
+  assert.equal(multi.isError, false); assert.equal(multi.value.ok, true);
+  assert.deepEqual(stack.state.resolvedInteractions.at(-1).content, { answers: { '启用哪些功能？': 'a, b' }, answer_0: ['a', 'b'], answer: ['a', 'b'] });
 
   // 停止：running → 落桌面
   const stopped = await invoke('zcode_stop_session', { session_id: 'sess_fixture-a' });

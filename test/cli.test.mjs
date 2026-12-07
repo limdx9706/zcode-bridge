@@ -127,3 +127,43 @@ test('CLI archive：重复 --session 合并为 session_ids，--unarchive 传 arc
   assert.deepEqual(requests.at(-1).body, { session_ids: ['sess_aaaaaaaa-1111', 'sess_bbbbbbbb-2222'], archived: false });
   assert.equal(JSON.parse(stdout).ok, true);
 });
+
+test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --device 生效', { timeout: 20000 }, async t => {
+  const home = await setup(t); const requests = [];
+  const url = await server(t, async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    requests.push({ url: req.url, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(req.url === '/v1/status' ? { ok: true, capabilities: { interactions: true, deviceSelection: true, stop: true, taskActions: true } } : { ok: true }));
+  });
+  const env = { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token' };
+  // 假 hub 与用例同进程：必须异步等待子进程（spawnSync 会阻塞本进程事件循环，假 hub 永远无法应答）
+  const run = async args => {
+    const { child, stderr } = cli(t, args, env);
+    let stdout = ''; child.stdout.on('data', chunk => { stdout += chunk; });
+    const [code] = await once(child, 'exit');
+    return { code, stdout, stderr: stderr() };
+  };
+  const interactions = () => requests.filter(row => row.url.endsWith('/interaction'));
+  const resolve = await run(['resolve', '--session', 'sess_aaaaaaaa-1111', '--interaction', 'it-1', '--option', 'pg', '--option', 'no', '--transport', 'hub']);
+  assert.equal(resolve.code, 0, resolve.stderr);
+  assert.deepEqual(interactions().at(-1).body, { interaction_id: 'it-1', options: ['pg', 'no'] });
+  const single = await run(['resolve', '--session', 'sess_aaaaaaaa-1111', '--interaction', 'it-1', '--option', 'pg', '--transport', 'hub']);
+  assert.equal(single.code, 0, single.stderr);
+  assert.deepEqual(interactions().at(-1).body, { interaction_id: 'it-1', option_id: 'pg' });
+
+  // mcp --device：该进程的会话工具都带上此设备
+  const { child, stderr } = cli(t, ['mcp', '--transport', 'hub', '--device', 'dev-x'], env);
+  const call = rpc(child);
+  await call('initialize', { protocolVersion: '2025-06-18' });
+  const listed = await call('tools/call', { name: 'zcode_list_sessions', arguments: {} });
+  assert.equal(JSON.parse(listed.result.content[0].text).ok, true);
+  assert.equal(requests.at(-1).url, '/v1/sessions?device=dev-x');
+  child.stdin.end(); const [code] = await once(child, 'exit'); assert.equal(code, 0); assert.equal(stderr(), '');
+
+  // mcp-config --device：写进 MCP 环境块；不带 --device 时保持原输出
+  const config = await run(['mcp-config', '--transport', 'hub', '--device', 'dev-x']);
+  assert.equal(JSON.parse(config.stdout).mcpServers.zcode_bridge.env.ZCODE_HUB_DEVICE, 'dev-x');
+  assert.match((await run(['mcp-config', '--transport', 'hub', '--format', 'toml', '--device', 'dev-x'])).stdout, /ZCODE_HUB_DEVICE = "dev-x"/);
+  assert.equal((await run(['mcp-config', '--transport', 'hub', '--format', 'toml'])).stdout.includes('ZCODE_HUB_DEVICE'), false);
+});
