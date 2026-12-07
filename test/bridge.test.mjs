@@ -46,6 +46,10 @@ test('校验非法工具参数和传输值，网络调用之前拒绝', async ()
     ['zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-1', action: 'ok' }],
     ['zcode_resolve_interaction', { session_id: sid, option_id: 'a' }],
     ['zcode_read_session', { session_id: sid, include_state: 'yes' }],
+    ['zcode_archive_sessions', { session_ids: [] }],
+    ['zcode_archive_sessions', { session_ids: 'sess_12345678' }],
+    ['zcode_archive_sessions', { session_ids: [sid], archived: 'yes' }],
+    ['zcode_pin_session', { session_id: sid, pinned: 'yes' }],
   ]) assert.equal((await bridge.call(name, args)).ok, false);
   assert.equal(calls, 0);
   assert.equal((await createBridge({ transport: 'wrong', env: {}, config: config() }).call('zcode_status')).error, 'invalid-transport');
@@ -103,6 +107,15 @@ test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发�
   await bridge.call('zcode_resolve_interaction', { session_id: sid, interaction_id: 'it-hub-1', action: 'accept' });
   assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/interaction`);
   assert.deepEqual(requests.at(-1).body, { interaction_id: 'it-hub-1', action: 'accept' });
+  await bridge.call('zcode_archive_sessions', { session_ids: [sid, 'sess_12345678'], archived: false });
+  assert.equal(requests.at(-1).path, '/v1/sessions/archive');
+  assert.deepEqual(requests.at(-1).body, { session_ids: [sid, 'sess_12345678'], archived: false });
+  await bridge.call('zcode_pin_session', { session_id: sid, pinned: true });
+  assert.equal(requests.at(-1).path, '/v1/sessions/pin');
+  assert.deepEqual(requests.at(-1).body, { session_id: sid, pinned: true });
+  await bridge.call('zcode_stop_session', { session_id: sid });
+  assert.equal(requests.at(-1).path, `/v1/sessions/${sid}/stop`);
+  assert.equal(requests.at(-1).method, 'POST');
   await bridge.call('zcode_send_message', { session_id: sid, text: 'hello', mode: 'queue', wait_seconds: 0 });
   assert.equal(requests.filter(row => row.path.endsWith('/send')).length, 1); assert.equal(requests.at(-1).auth, 'Bearer fixture-token');
   assert.equal(requests.at(-1).body.mode, 'queue'); bridge.close();
@@ -291,6 +304,10 @@ test('设备选择：逐次 device 与环境默认进 hub 查询/请求体；dir
   assert.equal(listed.ok, true); assert.equal(listed.devices[0].device_mid, 'mid-bound'); assert.equal(listed.devices[0].is_default, true);
   const other = await direct.call('zcode_list_sessions', { device: 'mid-other' });
   assert.equal(other.error, 'device-requires-hub');
+  const arch = await direct.call('zcode_archive_sessions', { session_ids: [sid] });
+  assert.equal(arch.error, 'transport-unsupported', 'direct 明确不支持归档，不回退');
+  const pinned = await direct.call('zcode_pin_session', { session_id: sid });
+  assert.equal(pinned.error, 'transport-unsupported');
   const same = await direct.call('zcode_list_sessions', { device: 'mid-bound' });
   assert.equal(same.ok, true, '同一设备 ID 允许（不要求 hub）');
 });

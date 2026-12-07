@@ -99,6 +99,34 @@ export const TOOLS = [
     },
   },
   {
+    name: 'zcode_archive_sessions',
+    description: '归档或取消归档一批 ZCode 会话（桌面官方 action 通道）。清理测试会话、批量整理时使用；逐条返回成功与否。需要 hub 传输。',
+    inputSchema: {
+      type: 'object',
+      required: ['session_ids'],
+      properties: {
+        session_ids: { type: 'array', items: { type: 'string' }, description: '会话 ID 数组（1–200 个完整 sess_ ID）' },
+        archived: { type: 'boolean', description: '默认 true 归档；false 取消归档' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'zcode_pin_session',
+    description: '置顶或取消置顶一个 ZCode 会话（桌面官方 action 通道）。需要 hub 传输。',
+    inputSchema: {
+      type: 'object',
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
+        pinned: { type: 'boolean', description: '默认 true 置顶；false 取消置顶' },
+        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'zcode_list_devices',
     description: '列出账号内的配对设备（device_mid、名称、在线状态、is_default）。省略 device 参数的会话工具默认操作 is_default 那台；direct 传输下只返回本机链接绑定的设备。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },

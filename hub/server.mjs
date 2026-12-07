@@ -292,7 +292,7 @@ const targetsSummary = () => targetStore.list().map(target => ({
   provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
 }));
 /** 新工具/新路由能力（S5 起随版本对外声明；旧客户端可据此判断 hub 是否支持）。 */
-const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: false });
+const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: true });
 const handleStatus = (ctx = null) => [200, {
   ok: true, hub: { version: VERSION }, credentials: credsSummary(), capabilities: capabilities(),
   ...(ctx ? { device: {
@@ -302,8 +302,44 @@ const handleStatus = (ctx = null) => [200, {
   upstream: ctx ? ctx.up.info : defaultInfo(),
 }];
 
-const handleAdminStatus = async () => {
-  const base = { ok: true, hub: { version: VERSION }, credentials: credsSummary(), targets: targetsSummary(), defaultTarget: targetStore.defaultRef() };
+/** 上游未连时先连（admin 归档与 codex 归档共用同一语义）。 */
+const ensureUpstream = async ctx => {
+  if (ctx.up.connected) return true;
+  try { await ctx.up.connect(); return true; } catch { return false; }
+};
+
+/**
+ * 单个任务的官方 action 通道请求（DEF-018 / S4 共用）：
+ * task-archive-request → task-archive-response / task-pin-request → task-pin-response。
+ */
+const runTaskAction = async (ctx, { kind, taskId, workspacePath, value }) => {
+  const archive = kind === 'archive';
+  try {
+    const response = await ctx.up.appRequest({
+      zcode_type: archive ? 'task-archive-request' : 'task-pin-request',
+      taskId, workspacePath,
+      ...(archive ? { archived: value } : { pinned: value }),
+    }, archive ? 'task-archive-response' : 'task-pin-response');
+    const success = response?.success === true;
+    return {
+      success,
+      ...(archive ? { archived: response?.archived } : { pinned: response?.pinned }),
+      ...(success ? {} : { error: String(response?.error || `${kind} failed`).slice(0, 200) }),
+    };
+  } catch (error) {
+    return { success: false, error: String(error?.message || error).slice(0, 200) };
+  }
+};
+
+/** 队列内读一次任务树，得到 taskId → workspacePath（归档/置顶路由的入参解析）。 */
+const taskWorkspaces = async (ctx, role) => {
+  const tree = await callFor(role, ctx)(environment => environment.services.projectService.readTree({}));
+  return new Map((Array.isArray(tree?.tasks) ? tree.tasks : [])
+    .filter(row => row?.taskId && row?.workspacePath && !row.deleted)
+    .map(row => [row.taskId, row.workspacePath]));
+};
+
+const handleAdminStatus = async () => {  const base = { ok: true, hub: { version: VERSION }, credentials: credsSummary(), targets: targetsSummary(), defaultTarget: targetStore.defaultRef() };
   return [200, { ...base, upstream: defaultInfo() }];
 };
 
@@ -551,26 +587,50 @@ const server = http.createServer(async (req, res) => {
       if (!tasks || tasks.length === 0 || tasks.length > 200) return send(res, 400, { ok: false, error: 'invalid-tasks' });
       let ctx;
       try { ctx = await resolveContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
-      if (!ctx.up.connected) {
-        try { await ctx.up.connect(); } catch { return send(res, 502, { ok: false, error: 'upstream-connect-failed' }); }
-      }
+      if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
       const results = [];
       for (const item of tasks) {
         const taskId = typeof item?.taskId === 'string' ? item.taskId : null;
         const workspacePath = typeof item?.workspacePath === 'string' ? item.workspacePath : null;
         if (!taskId || !workspacePath) { results.push({ taskId, success: false, error: 'invalid-task' }); continue; }
-        try {
-          const response = await ctx.up.appRequest({
-            zcode_type: 'task-archive-request', taskId, workspacePath,
-            archived: item?.archived === undefined ? true : Boolean(item.archived),
-          }, 'task-archive-response');
-          results.push({ taskId, success: response?.success === true, archived: response?.archived, ...(response?.success === true ? {} : { error: String(response?.error || 'archive failed').slice(0, 200) }) });
-        } catch (error) {
-          results.push({ taskId, success: false, error: String(error?.message || error).slice(0, 200) });
-        }
+        const outcome = await runTaskAction(ctx, { kind: 'archive', taskId, workspacePath,
+          value: item?.archived === undefined ? true : Boolean(item.archived) });
+        results.push({ taskId, ...outcome });
       }
       observer.event('task-archive-batch', { count: tasks.length, ok: results.filter(r => r.success).length });
       return send(res, 200, { ok: true, results });
+    }
+    if (route === 'POST /v1/sessions/archive') {
+      // Codex 角色批量归档（S4）：一次 readTree 建 taskId→workspace 映射，逐条走官方 action 通道。
+      const ids = Array.isArray(body?.session_ids) ? body.session_ids : null;
+      if (!ids || ids.length === 0 || ids.length > 200 || ids.some(id => typeof id !== 'string' || !SESSION_ID.test(id))) {
+        return send(res, 400, { ok: false, error: 'invalid-sessions' });
+      }
+      const ctx = await resolveContext(url, body);
+      if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
+      const workspaces = await taskWorkspaces(ctx, role);
+      const archived = body?.archived === undefined ? true : Boolean(body.archived);
+      const results = [];
+      for (const sessionId of ids) {
+        const workspacePath = workspaces.get(sessionId) ?? null;
+        if (!workspacePath) { results.push({ session_id: sessionId, success: false, error: 'session-not-found' }); continue; }
+        const outcome = await runTaskAction(ctx, { kind: 'archive', taskId: sessionId, workspacePath, value: archived });
+        results.push({ session_id: sessionId, ...outcome });
+      }
+      observer.event('task-archive-request', { role, count: ids.length, ok: results.filter(r => r.success).length });
+      return send(res, 200, { ok: results.every(result => result.success), results });
+    }
+    if (route === 'POST /v1/sessions/pin') {
+      const sessionId = typeof body?.session_id === 'string' ? body.session_id : null;
+      if (!sessionId || !SESSION_ID.test(sessionId)) return send(res, 400, { ok: false, error: 'invalid-session' });
+      const ctx = await resolveContext(url, body);
+      if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
+      const workspacePath = (await taskWorkspaces(ctx, role)).get(sessionId) ?? null;
+      if (!workspacePath) return send(res, 404, { ok: false, error: 'session-not-found', session_id: sessionId });
+      const pinned = body?.pinned === undefined ? true : Boolean(body.pinned);
+      const outcome = await runTaskAction(ctx, { kind: 'pin', taskId: sessionId, workspacePath, value: pinned });
+      observer.event('task-pin-request', { role, sessionId, ok: outcome.success });
+      return send(res, 200, { ok: outcome.success, session_id: sessionId, ...outcome });
     }
     if (route === 'POST /v1/admin/probe' && role === 'admin') {
       // 原生服务探针（FIX-03）：探针经候选 hub 的同一受管上游执行 nativeRequest，
