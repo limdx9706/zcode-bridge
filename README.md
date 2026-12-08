@@ -114,7 +114,13 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 `mode=guide` 的句柄语义：guide 是对当前回合插话（steer），其句柄等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复用 send/queue。完成/取消/失败分别以 `status: completed / cancelled / failed`（失败附 `last_error`）返回，不再把用户中断误报为完成；桌面失联（连续读取失败）返回 `status: unknown + error: upstream-unreachable`，恢复后同句柄续等。
 
-只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行；调用方断开（MCP EOF / HTTP abort）即取消本次等待，执行不受影响。句柄按传输侧保存：hub 句柄落盘 `DATA_DIR/operations.json`（hub 重启后可按原句柄续等；发送回执未确认的句柄载入为 `unknown`，此时人工核对会话，不自动重发），direct 句柄落盘本机凭据目录（MCP 常驻进程内跨调用有效）。本版等待为服务端有界退避的轻量状态查询（摘要级，非 full 历史轮询）；完成判据 = 本次 inputId 边界内助手消息静默且工具收尾 + 权威快照无 pending、无进行中工具。普通单轮回复不冒充开发 Goal 完成（Goal 范围不在本期）。
+只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行；调用方断开（MCP EOF / HTTP abort）即取消本次等待，执行不受影响。
+
+### 原生 Tasks（SEP-2663 `io.modelcontextprotocol/tasks`，实验性）
+
+MCP 客户端以协议 `2026-07-28` 握手并在 `capabilities.extensions` 声明 `io.modelcontextprotocol/tasks` 后，服务端宣告该扩展；此时 `zcode_send_message` 的 `tools/call` 请求在 `_meta` 中带同一扩展 id 即按任务形态执行——返回扁平 `CreateTaskResult`（`resultType: 'task'`、`taskId`（= operation_id）、`status`、`ttlMs`、`pollIntervalMs`），随后 `tasks/get` / `tasks/cancel`（同样带 `_meta` 声明）轮询与取消；completed 任务的 `result` 内联最终工具结果（content + structuredContent 同源）。未声明扩展或旧协议日期的客户端零变化：同一调用照常内联返回。`tasks/update` 不支持（会话输入用 `zcode_resolve_interaction` 作答后重新 `tasks/get`）。`tasks/cancel` 只取消任务跟踪，不停止底层执行。
+
+完成事件（W08）：创建请求 `_meta.progressToken` 存在时，任务被观察到终态即推送 `notifications/progress`（progressToken 回带，可恢复引用 = taskId）。**分层声明**：这是服务端可发的通知；「宿主在回合结束后自动唤醒 agent」取决于各 harness 是否消费该通知——本仓只对自带 stdio e2e 客户端实测（通知可达、tasks/get 可取结果），未对任何第三方 harness 实测自动唤醒，不对此做出承诺。参考实现 FastMCP 的客户端本身也是轮询驱动（fastmcp 789e88 client.py:249），不是自动唤醒的证据。句柄按传输侧保存：hub 句柄落盘 `DATA_DIR/operations.json`（hub 重启后可按原句柄续等；发送回执未确认的句柄载入为 `unknown`，此时人工核对会话，不自动重发），direct 句柄落盘本机凭据目录（MCP 常驻进程内跨调用有效）。本版等待为服务端有界退避的轻量状态查询（摘要级，非 full 历史轮询）；完成判据 = 本次 inputId 边界内助手消息静默且工具收尾 + 权威快照无 pending、无进行中工具。普通单轮回复不冒充开发 Goal 完成（Goal 范围不在本期）。
 
 创建前先查 `models`，不模糊猜测模型 ID。`create` 可给 `--request-id <UUID>` 确定预期 `sess_<UUID>`；连接中断、结果未确认时，先按返回的会话 ID 查询，不直接重试创建。切换模型通过新建时指定准确 ID 完成，不修改其他对话的默认模型。
 
