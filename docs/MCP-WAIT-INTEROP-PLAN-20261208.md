@@ -184,3 +184,29 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 ### 8.4 结论
 
 第一阶段 **未通过**。R1–R7 修复后重新验收，通过后再进入第二阶段（W07/W08）。
+
+
+### 8.5 复验记录（第二轮，提交 `53f488e` / `53fa27c`）
+
+独立重跑 `npm test` 152/152 通过。R1–R7 定向复现结果：
+
+| # | 复现结果 | 判定 |
+|---|---|---|
+| R1 | phase=completedInterrupted → `cancelled`；phase=error → `failed` + `last_error` | 通过 |
+| R2 | 旧句柄 + 新任务 running → `completed`，返回旧结果 | 通过 |
+| R3 | 连续读失败 → `unknown` + `error: upstream-unreachable` | 通过 |
+| R4 | 结果 TTL 过期 → `result: null` + `result_expired: true` | 通过 |
+| R5 | abort → `aborted: true`，驱动者停止轮询 | 通过 |
+| R6 | 双 waiter 合并，history 读 2 次（单驱动） | 通过 |
+| R7 | guide 语义在工具描述/schema/README 中英均写明 | 通过 |
+
+### 8.6 第二轮残留缺陷（阻断进入第二阶段）
+
+| # | 清单项 | 缺陷 | 复现证据 | 修复要求 |
+|---|---|---|---|---|
+| R8 | W03 | **非驱动 waiter 的 abort 不即时生效**。R6 合并逻辑中，`drive` 只接收首个 waiter 的 `signal`；后续挂起 waiter 被 abort 时，要等驱动者的预算耗尽才能返回。清单要求“取消等待只释放自身订阅”。 | 脚本 R6b：挂起 waiter B abort 后 1869ms 才返回（预算 2000ms） | 每个 waiter 的 `signal` 独立监听：挂起 waiter 被 abort 时立刻返回 `aborted: true`，不影响驱动者与其他 waiter；驱动者被 abort 时按现有逻辑交接 |
+| R9 | W04 | **turnClosed 跳过 phase 检查，丢失取消信号**。`classify` 在 `turnClosed=true` 时跳过 phase 映射。若旧任务被用户停止后又在同会话发新任务，旧句柄会被判 `completed` 而非 `cancelled`。 | 脚本 R2b：旧任务 stopped + 新任务 → `completed` | 边界切片内的回合头（turnHeader 行）带有 `state`（completedSuccess/completedInterrupted/error）。从历史行里取本回合的终结状态，不依赖会话级 `phase`；会话级 phase 仅在无回合头信息时作兜底。若摘要行不含回合头，扩展 `summarizeMessage` 保留该字段 |
+
+### 8.7 第二轮结论
+
+R1–R7 修复有效。R8、R9 修复后重新验收，通过后进入第二阶段（W07/W08）。
