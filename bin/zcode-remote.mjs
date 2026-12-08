@@ -117,7 +117,9 @@ async function main() {
     const { token: toolToken } = await hubRequest(url, token, '/v1/admin/codex-token');
     if (!toolToken) reject('no-codex-token', 'hub 没有返回工具 token');
     saveHub({ url, adminToken: token }); saveCodexToken(toolToken);
-    emit({ ok: true, command, url, codexTokenSaved: true }); return;
+    // P6：收尾提示——agent 看到即执行的接入命令（幂等，可重复跑）
+    emit({ ok: true, command, url, codexTokenSaved: true,
+      hint: '接入 MCP：zcode-bridge mcp-config --client codex --apply（--client 可选 codex / claude-code / cursor / gemini-cli；幂等可重跑，详见该命令 --help）' }); return;
   }
   if (command === 'push') { emit({ ok: true, command, ...(await pushToHub()) }); return; }
   if (command === 'phone-link') {

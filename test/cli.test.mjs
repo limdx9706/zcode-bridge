@@ -234,3 +234,30 @@ test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路�
     assert.equal(JSON.parse(bad.stderr).ok, false);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('P6 pair：成功回执带 MCP 接入提示（agent 看到即执行）', { timeout: 15000 }, async t => {
+  const requests = [];
+  const url = await server(t, async (req, res) => {
+    for await (const chunk of req) void chunk; // 排干请求体
+    requests.push(req.url);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(req.url === '/v1/admin/codex-token'
+      ? { ok: true, token: 'codex-token-'.repeat(4) } : { ok: true }));
+  });
+  const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-pair-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { ...baseEnv, ZCODE_REMOTE_HOME: path.join(home, 'creds') };
+  // 假 hub 与用例同进程：必须异步等待子进程（spawnSync 会阻塞本进程事件循环，假 hub 永远无法应答）
+  const { child, stderr } = cli(t, ['pair', '--hub', url], env);
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stdin.end('a'.repeat(40)); // 管理 token 从标准输入读
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0, stderr());
+  assert.deepEqual(requests, ['/v1/admin/status', '/v1/admin/codex-token']);
+  const out = JSON.parse(stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.codexTokenSaved, true);
+  assert.match(out.hint, /mcp-config --client codex --apply/, '回执带接入命令');
+  assert.match(out.hint, /codex \/ claude-code \/ cursor \/ gemini-cli/);
+});
