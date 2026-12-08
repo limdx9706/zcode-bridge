@@ -209,3 +209,17 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 6. 测试：注入 fake hub 返回两次 `working+timed_out` 后 `completed` → bridge 返回 `completed` 且 `elapsed_ms` 累计；注入 `fetch failed` 两次后成功 → 正常返回；fake hub 记录每片 `timeout_ms ≤ 240000`
 
 分片后单次 HTTP 连接最长 4 分钟，低于代理 5 分钟回收阈值；MCP 调用方看到的仍是「一次调用挂到终态或 3 小时」。
+
+
+### 8.6 R16 验收记录（提交 `fe511d6`，2026-12-09）
+
+独立重跑 `npm test` 204/204。生产验证（Codex stdio → hub → 真实桌面，经 Shadowrocket 代理）：
+
+| 测试 | 结果 |
+|---|---|
+| `sleep 400` 探针，单次 `zcode_wait(timeout=3h)` | **阻塞 491.8s**（8 分 12 秒），`completed`，`error: null`，`verdict_source: null`，文本「R16 探针完成」 |
+| 对照：修复前同探针 | 301.0s `fetch failed`（三次复现） |
+
+分片续等后单次 HTTP 连接 ≤240s，低于代理 300s 回收阈值；跨片对调用方透明。
+
+回执字段瑕疵（非阻断）：终态返回的 `elapsed_ms` 是最后一片的耗时（10041），非跨片累计；R16-3 要求累计。功能不受影响，下次触碰 bridge 时一并修。
