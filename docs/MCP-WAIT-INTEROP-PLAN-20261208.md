@@ -210,3 +210,20 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 ### 8.7 第二轮结论
 
 R1–R7 修复有效。R8、R9 修复后重新验收，通过后进入第二阶段（W07/W08）。
+
+
+### 8.8 第三轮复验记录（提交 `af6d14a`）
+
+独立重跑 `npm test` 156/156 通过。定向复现：
+
+| # | 场景 | 结果 | 判定 |
+|---|---|---|---|
+| R8 | 挂起 waiter B abort → 立即返回 `aborted: true`（0ms），驱动者 A 不受影响、按自身预算结算 | 通过 |
+| R9 | 旧任务 stopped（回合头 completedInterrupted）+ 新任务 running → `cancelled` | 通过 |
+| R9b | 回合头 completedSuccess → `completed` | 通过 |
+| R9c | 回合头 running、未收口 → `working` + 超时（阶段性文本不结算） | 通过 |
+| everSucceeded | 残留未声明变量已删除；R3 失联判定恢复正常 | 通过 |
+
+### 8.9 第一阶段结论
+
+**第一阶段（W01–W06）验收通过。** 提交范围 `13a67d9`…`af6d14a`。可进入第二阶段（W07/W08）。
