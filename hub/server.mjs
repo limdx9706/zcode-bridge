@@ -17,6 +17,7 @@ import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vend
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 import { createExecutionWait, isOperationId } from '../lib/execution-wait.mjs';
+import { createHubWaitEngine } from './hub-wait-engine.mjs';
 
 const VERSION = '0.7.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
@@ -456,21 +457,12 @@ const handleDeleteTarget = url => {
 // 不占调度独占位、不做 full 历史轮询。句柄落盘 DATA_DIR/operations.json——hub 重启后按原句柄续等
 // （发送回执未确认的句柄载入为 unknown，绝不自动重发）。等待时机在 HTTP 处理层（队列外）。
 const waitEngine = createExecutionWait({ file: path.join(DATA_DIR, 'operations.json') });
-const hubEngine = {
-  register: fields => waitEngine.register(fields),
-  get: operationId => waitEngine.get(operationId),
-  wait: async (_binder, operationId, options = {}) => {
-    const entry = waitEngine.get(operationId);
-    if (!entry) throw Object.assign(new Error(`等待句柄不存在：${operationId}`), { code: 'operation-unknown' });
-    const targetCtx = contextFor(entry.target);
-    return waitEngine.wait({
-      readHistory: op => targetCtx.up.callRead(`hist-summ:${op.session_id}`, 20,
-        environment => service.history(environment, { session_id: op.session_id, limit: 60 })),
-      readState: op => targetCtx.up.call(10,
-        environment => service.inspect(environment, { session_id: op.session_id })),
-    }, operationId, options);
-  },
-};
+const hubEngine = createHubWaitEngine({
+  waitEngine,
+  // service 此时尚未定义：经闭包惰性引用（首次调用发生在初始化完成之后）
+  service: { history: (env, args) => service.history(env, args), inspect: (env, args) => service.inspect(env, args) },
+  getContextByRef: ref => contextFor(ref),
+});
 const service = createSessionService({ engine: hubEngine });
 const phoneReadCall = (ctx, key, task) => ctx.up.callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
 const listTask = query => async environment => [200, await service.list(environment, {
