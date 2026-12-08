@@ -510,7 +510,7 @@ test('R11 inspectOnly：detail 挂起时预算内抛 wait-budget-exhausted，det
 });
 
 test('R12 回退结算走回合头映射：running 头 + readState 永不返回 → 继续等待不误结算（S6）', async () => {
-  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60 });
   const handle = engine.register({ session_id: 'sess_r12run', input_id: 'c-r12', confirmed: true });
   const readers = {
     readHistory: async () => ({ ok: true, messages: [
@@ -527,7 +527,7 @@ test('R12 回退结算走回合头映射：running 头 + readState 永不返回 
 });
 
 test('R12 completedInterrupted 头 + readState 永不返回 → cancelled（S7，历史行判据不依赖权威读取）', async () => {
-  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60 });
   const handle = engine.register({ session_id: 'sess_r12stop', input_id: 'c-r12s', confirmed: true });
   const readers = {
     readHistory: async () => ({ ok: true, messages: [
@@ -543,7 +543,7 @@ test('R12 completedInterrupted 头 + readState 永不返回 → cancelled（S7�
 });
 
 test('R12 completedSuccess 头 + readState 永不返回 → completed（同源映射）', async () => {
-  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60 });
   const handle = engine.register({ session_id: 'sess_r12ok', input_id: 'c-r12o', confirmed: true });
   const readers = {
     readHistory: async () => ({ ok: true, messages: [
@@ -559,7 +559,7 @@ test('R12 completedSuccess 头 + readState 永不返回 → completed（同源�
 });
 
 test('R12 无回合头时静默兜底仍可用，且标注 verdict_source=quiescence-fallback（弱判据可识别）', async () => {
-  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60 });
   const handle = engine.register({ session_id: 'sess_r12fb', input_id: 'c-r12f', confirmed: true });
   const readers = {
     readHistory: async () => ({ ok: true, messages: [
@@ -612,4 +612,33 @@ test('P3 workingOperationIds：只列 working+confirmed；inflight（正在被 w
   await longWait; // 预算耗尽 → inflight 释放
   assert.deepEqual(engine.workingOperationIds(), [driven.operation_id, idle.operation_id],
     '驱动者结束后句柄交还扫描面');
+});
+
+test('R13 classifyCap 自适应：readState 3s（真实桌面时延）→ cap 翻倍后拿到权威判据，不落 quiescence-fallback', async () => {
+  const engine = withRegistry([], { pollStartMs: 100, pollMaxMs: 300 });
+  const handle = engine.register({ session_id: 'sess_r13', input_id: 'c-r13', confirmed: true });
+  let stateReads = 0;
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r13' }),
+      row('a', 'assistant', '完成的结果', { completed: 2 })] }),
+    // 模拟真实桌面 attach→detail→detach：固定 3s（> 起步 cap 2000，< 翻倍后 4000）
+    readState: async (_entry, { budgetMs } = {}) => { stateReads += 1; await sleep(3000); void budgetMs;
+      return { running: false, phase: null, lastError: null, pending: [] }; },
+  };
+  const startedAt = Date.now();
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 20000 });
+  const elapsed = Date.now() - startedAt;
+  assert.equal(out.status, 'completed', `自适应 cap 应拿到权威判据并结算：${JSON.stringify(out).slice(0, 200)}`);
+  assert.equal(out.result.text, '完成的结果');
+  assert.equal(out.verdict_source, undefined,
+    '权威判据结算不得带 quiescence-fallback 标注（修复前固定 cap 1500 < 3s，生产全走弱判据）');
+  assert.ok(stateReads >= 2, `起步 cap 超时一次后翻倍重试（实际读取 ${stateReads} 次）`);
+  assert.ok(elapsed < 15000, `两次分类（2000 超时 + 3000 成功）+ 轮询应在 15s 内（实际 ${elapsed}ms）`);
+  // cap 翻倍被记在句柄上：同句柄续等（另一轮 wait）直接用大 cap，一次分类即成
+  engine._operations.get(handle.operation_id).state = 'working';
+  engine._operations.get(handle.operation_id).result = null;
+  const again = await engine.wait(readers, handle.operation_id, { budgetMs: 20000 });
+  assert.equal(again.status, 'completed');
+  assert.equal(again.verdict_source, undefined);
 });
