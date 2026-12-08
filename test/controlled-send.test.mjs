@@ -67,6 +67,8 @@ for (const [role, pick] of [['codex', s => s.tokens.codex], ['phone', s => s.tok
       assert.equal(send.ok, true, `send 失败：${JSON.stringify(send)}`);
       assert.equal(send.ack?.status, 'accepted');
       assert.ok(send.ack?.result?.inputId, 'ack 带 result.inputId（4.1.2 实测形状）');
+      assert.equal(send.inputId, send.ack.result.inputId, 'R10：hub 面 send 返回值带 inputId（与 direct 面和 operation.input_id 对齐）');
+      assert.match(send.operation_id, /^op_[0-9a-f]{24}$/);
       assert.ok(elapsed < 30_000, `有界时间内完成（实际 ${elapsed}ms；自锁时 ≥90s）`);
       assert.equal(send.reply?.status, 'replied', `回复未对账：${JSON.stringify(send.reply)}`);
       assert.equal(send.reply?.text, '夹具回复：已收到并处理。');

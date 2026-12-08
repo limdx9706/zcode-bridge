@@ -520,7 +520,7 @@ const handleSend = (sessionId, body, role, ctx) => {
         : { status: 'timeout', ...(outcome.wait_timed_out ? { waitedMs: outcome.elapsed_ms } : {}) };
     }
     return [200, { ok: true, session: submitted.session, mode: submitted.mode, ack: submitted.ack,
-      reply, operation_id: submitted.operation_id }];
+      reply, inputId: submitted.inputId, operation_id: submitted.operation_id }];
   })();
 };
 
