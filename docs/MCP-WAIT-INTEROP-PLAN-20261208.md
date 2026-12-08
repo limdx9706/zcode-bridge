@@ -338,3 +338,34 @@ e2e 全链路（真实 stdio MCP 子进程 → 真实 hub）：2026-07-28 握手
 1. `classifyCapMs` 从固定 1500 改为按实测自适应：首次分类用较小 cap（如 2000）探测，超时则下一轮翻倍（上限 = min(剩余预算, 15000)）；或直接改为 `min(剩余预算, 10000)`——目标是在真实桌面 2.5–4s 的 readState 下**能拿到权威判据**。
 2. sweeper `chunkMs` 默认从 2500 提到 ≥ 8000（覆盖一次 readHistory + 一次 readState），间隔保持 5s；或改为"上一轮结束即开始下一轮"的连续推进（无固定 interval），直到该条目终态。
 3. 真实链路验收标准加一条：`zcode_wait` 完成时 `verdict_source` **不得**是 `quiescence-fallback`（正常路径必须走回合头/权威判据）；sweeper 推进后 wait 应 ≤500ms 返回缓存。
+
+
+### 8.19 R14 验收记录（提交 `8ca180a` / `eb378a9`，2026-12-09）
+
+独立重跑 `npm test` 195/195。ZCode 找到的根因：R11 引入的 `inspectOnly bounded` 里 `setTimeout` 的 delay 被写成 `reject()` 的第二参——`setTimeout` 缺 delay **恒立即触发**，`readState` 每次 ~1ms 就抛 `wait-budget-exhausted`。权威判据自 R11 起在生产上从未生效；单测全绿是因为引擎单测直接注入 `readState`，绕过了 session-service 这层。同时 R14 把静默兜底门控改为 cap 翻到顶（15000）后再超时 2 次。
+
+部署后真实链路（Codex stdio → hub 0.8.0 → 真实桌面）：
+
+| 测试 | 结果 |
+|---|---|
+| T1 单次 `zcode_wait(timeout=3h)` 阻塞等真实任务（读 3 文件 + 汇总） | **31.1s 阻塞到完成**，`completed`，`verdict_source: null`（权威判据），结果正确；`cap: 4000` 一次命中 |
+| T2 sweeper 推进后 wait 秒回 | 清理僵尸后：**40s 推进到 completed，wait 71ms 秒回**，`verdict_source: null` |
+
+「一次调用阻塞到任务完成再退出」已成立。
+
+### 8.20 实测暴露：R15 僵尸 working 条目拖死 sweeper
+
+生产 `operations.json` 里有 4 个 3–5 小时前的 `working` 条目（对应任务的 inputId 早已滚出 60 条历史窗口）。`sliceFresh` 找不到 inputId 行 → `inputFound=false` → `fresh=[]` → `stamp=null` → 永不触发 classify → 每个 30s chunk 耗尽后 `persist()` 写回 `working`。
+
+sweeper 按 Map 插入顺序串行处理，每轮 4×30s=120s+ 全耗在僵尸上，新 op 排在后面永远轮不到。实测：有僵尸时新 op **180s 未推进**；清掉僵尸（停 hub → 改盘 → 起 hub）后新 op **40s 推进完成**。
+
+这是生产故障模式：任何会话累积超过 60 条消息后，旧 op 全部变僵尸，sweeper 逐渐失效。
+
+修复要求（R15）：
+1. **边界滚出判定**：`inputFound=false` 且 `after_message_id` 也不在当前窗口内（历史窗口里找不到边界消息）→ 原执行已无法追踪，标 `unknown` + `unknown_reason: 'boundary-scrolled-out'`，从 working 列表移除。附 message 引导用 `zcode_read_session` 人工核对。
+2. **无进展降级**：sweeper 对同一 op 连续 N 个 chunk（建议 3）没有任何状态推进（`_classifyTimeouts`、`stableCount`、`_classifyCapMs` 都未变化）→ 标 unknown，不无限重试。计数挂 entry 上。
+3. **sweeper 调度**：按 `created_at` 倒序处理（新 op 优先），或每轮对单条目只给一个 chunk 后轮转，避免一条卡死拖住全部。
+4. **load() 恢复**：磁盘上 `state: unknown` 的条目加载后不得回到 working。
+5. 测试：构造 inputId 不在 60 条窗口内的 op → 断言一个 chunk 内变 unknown；构造 1 个僵尸 + 1 个新 op → 断言新 op 在 2 个 chunk 内推进到终态。
+
+R14 本身通过；R15 修复后复验 sweeper 的「推进后秒回」在不清理僵尸的情况下也成立。
