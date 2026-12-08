@@ -187,3 +187,25 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 - 多客户端配置接入（P4）：`test/mcp-config.test.mjs`
 - nginx 读超时（P2）：`test/deploy-script.test.mjs`
 - 生产体检：`tools/prod-browser-check.mjs`（页面链路）、Codex stdio 直连生产 hub 实测
+
+
+### 8.5 R16：长等待在 300s 被 HTTP 连接层掐断（2026-12-09）
+
+**现象**：`zcode_wait(timeout_ms=10800000)` 挂到 301s 返回 `fetch failed`（bridge 侧）／`working + wait_timed_out`（早期版本，未暴露 error）。两次复现：16:27 R15 等待 301.4s；16:49 `sleep 360` 探针 301.0s。
+
+**定位**（三层证据）：
+- Nginx access log：`POST /v1/operations/wait → 499`（客户端主动断开），Nginx 未超时（`proxy_read_timeout 11000s`）
+- DNS：`zcode-bridge.ldx9706.cloud → 198.18.0.104`（fake-IP 段），流量经 Shadowrocket TUN
+- 系统代理 `127.0.0.1:1082`；300s 是代理层的 TCP 空闲回收，与 bridge/hub 的预算无关
+
+**根因**：`zcode_wait` 的 hub 路径是一次 HTTP 长连接挂满整个预算。HTTP 长连接在 5 分钟无字节流动时会被中间层（代理/NAT/LB）回收——这是传输层特性，任何单次长 HTTP 都绕不过。
+
+**修复要求（R16）**：bridge 侧分片续等，对调用方透明。
+1. `lib/bridge.mjs` hub 路径的 `zcode_wait`：把调用方预算切成 ≤ 240s 的分片（`ZCODE_WAIT_SLICE_MS`，默认 240000），循环调 `POST /v1/operations/wait`，每片 `timeout_ms = min(剩余预算, 240000)`
+2. 每片返回 `working + wait_timed_out` → 用同句柄继续下一片；返回终态 → 立即返回；`unknown/aborted/error` → 立即返回
+3. 跨片累计 `elapsed_ms`，最终回执的 `wait_timed_out` 只在调用方总预算耗尽时为 true
+4. 片间失败（`fetch failed` 等网络错误）：若是 `fetch failed` 且未到总预算，视为连接层断开，重试下一片（同句柄，hub 侧状态不丢）；连续 3 次失败才返回 `unknown + upstream-unreachable`
+5. 调用方 `signal`（MCP EOF）贯穿整个循环，abort 立即返回
+6. 测试：注入 fake hub 返回两次 `working+timed_out` 后 `completed` → bridge 返回 `completed` 且 `elapsed_ms` 累计；注入 `fetch failed` 两次后成功 → 正常返回；fake hub 记录每片 `timeout_ms ≤ 240000`
+
+分片后单次 HTTP 连接最长 4 分钟，低于代理 5 分钟回收阈值；MCP 调用方看到的仍是「一次调用挂到终态或 3 小时」。
