@@ -686,3 +686,70 @@ test('R13 classifyCap 自适应：readState 3s（真实桌面时延）→ cap �
   assert.equal(again.status, 'completed');
   assert.equal(again.verdict_source, undefined);
 });
+
+test('R15 边界滚出：inputId 与 afterId 都不在窗口 → 一个预算内转 unknown（boundary-scrolled-out）', async () => {
+  const persisted = [];
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, boundaryMissLimit: 2, persist: e => persisted.push(e) });
+  const handle = registerSend(engine, { inputId: 'cmd-old', afterId: 'old-row' });
+  // 历史窗口已滚过本次输入行与 afterId 基准行：只剩两条无关消息
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u-x', 'user', '别人的新任务', { sourceCommandId: 'cmd-x' }),
+      row('a-x', 'assistant', '别人的回复', { completed: 2 })] }),
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'unknown', `边界滚出应转 unknown：${JSON.stringify(out).slice(0, 200)}`);
+  assert.equal(out.unknown_reason, 'boundary-scrolled-out');
+  assert.match(out.message, /zcode_read_session/);
+  assert.match(out.message, /不要重新发送/);
+  const entry = engine.get(handle.operation_id);
+  assert.equal(entry.state, 'unknown');
+  const persistedEntry = persisted.flat().find(e => e.operation_id === handle.operation_id);
+  assert.equal(persistedEntry?.state, 'unknown', '终态性 unknown 必须落盘');
+});
+
+test('R15 输入行只是迟到（afterId 仍在窗口）→ 保持 working 可追踪，不误标 unknown', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, boundaryMissLimit: 2 });
+  const handle = registerSend(engine, { inputId: 'cmd-late', afterId: 'old-row' });
+  let running = true;
+  const readers = {
+    // inputId 行不在窗口，但 afterId 基准行在 → fallback 边界切片仍可追踪
+    readHistory: async () => ({ ok: true, messages: [
+      row('old-row', 'assistant', '上一次回复', { completed: 1 }),
+      row('a1', 'assistant', '执行中', { completed: null, tools: [{ tool: 'Bash', status: 'running' }] })] }),
+    readState: async () => ({ running, pending: [] }),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 600 });
+  assert.equal(out.status, 'working', 'afterId 在窗口＝仍可追踪，不得转 unknown');
+  assert.equal(out.wait_timed_out, true);
+  assert.equal(engine.get(handle.operation_id).unknown_reason, undefined);
+});
+
+test('R15 load 防御：磁盘 unknown（含 boundary-scrolled-out）载入后立即回执且不再驱动', async () => {
+  const preload = [{
+    operation_id: `op_${'b'.repeat(24)}`, session_id: 'sess_r15load', workspace: '/w',
+    input_id: 'cmd-gone', after_message_id: 'old-row', mode: 'send', confirmed: true,
+    state: 'unknown', unknown_reason: 'boundary-scrolled-out', created_at: Date.now(),
+  }];
+  const engine = withRegistry(preload, { pollStartMs: 5, pollMaxMs: 10 });
+  let reads = 0;
+  const readers = { readHistory: async () => { reads += 1; return { ok: true, messages: [] }; }, readState: async () => ({ running: true, pending: [] }) };
+  const out = await engine.wait(readers, preload[0].operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'unknown');
+  assert.equal(out.unknown_reason, 'boundary-scrolled-out');
+  assert.equal(reads, 0, '终态性 unknown 不得再触发任何读取/驱动');
+  // confirmed 且无 reason 的 unknown（R3 失联）不受影响：仍继续驱动等恢复
+  const preload2 = [{
+    operation_id: `op_${'c'.repeat(24)}`, session_id: 'sess_r15r3', workspace: '/w',
+    input_id: 'cmd-r3', after_message_id: 'old-row', mode: 'send', confirmed: true,
+    state: 'unknown', created_at: Date.now(),
+  }];
+  const engine2 = withRegistry(preload2, { pollStartMs: 5, pollMaxMs: 10, unreachableAfterReads: 2 });
+  let reads2 = 0;
+  const readers2 = { readHistory: async () => { reads2 += 1; throw new Error('down'); }, readState: async () => ({ running: true, pending: [] }) };
+  const out2 = await engine2.wait(readers2, preload2[0].operation_id, { budgetMs: 800 });
+  assert.equal(out2.status, 'unknown', 'R3 失联语义保持');
+  assert.equal(out2.error, 'upstream-unreachable');
+  assert.ok(reads2 >= 2, 'R3 unknown 继续轮询等恢复（不是终态）');
+});
