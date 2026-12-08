@@ -11,6 +11,19 @@ zcode-bridge login --link '<official desktop remote-control URL>'
 zcode-bridge mcp-config --transport direct
 ```
 
+### For AI agents
+
+One command wires this server into the machine's MCP client. It is idempotent (re-running with no changes writes nothing and creates no new backup) and prints which file changed, which keys, and the backup path:
+
+```sh
+zcode-bridge mcp-config --client codex --apply        # Codex CLI (~/.codex/config.toml; text-level TOML edit, comments kept)
+zcode-bridge mcp-config --client claude-code --apply  # Claude Code (~/.claude.json; timeout field in milliseconds)
+zcode-bridge mcp-config --client cursor --apply       # Cursor (~/.cursor/mcp.json)
+zcode-bridge mcp-config --client gemini-cli --apply   # Gemini CLI (~/.gemini/settings.json)
+```
+
+Without `--apply` it only previews the target file and the entry that would be written. The write touches only command/args/tool-timeout (timeout derives from the wait bound, default 3 h; the `timeout_ms` bound is `ZCODE_WAIT_MAX_MS`) and contains no auth token. An existing `zcode_bridge` entry keeps every other key; other servers and comments are untouched; a `<file>.bak-<timestamp>` backup is written first. The copy-paste route below remains as a fallback.
+
 Copy the generated configuration into your MCP client. For Codex TOML, add `--format toml`. The configuration uses absolute local paths. You can also run `node bin/zcode-remote.mjs` from this source checkout. The `zcode-remote` alias remains available.
 
 ```json

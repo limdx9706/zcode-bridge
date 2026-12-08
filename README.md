@@ -21,6 +21,19 @@ login 会打开专用 Chrome profile 完成官方登录并保存登录态，不�
 
 ## MCP 配置
 
+**写给 AI agent（For AI agents）**：一条命令把本服务器直接接入当前机器的 MCP 客户端。幂等可重跑（无变化不写、不产生新备份），输出改了哪个文件、哪些键、备份路径：
+
+```sh
+zcode-bridge mcp-config --client codex --apply        # Codex CLI（~/.codex/config.toml；TOML 文本级编辑，保留注释）
+zcode-bridge mcp-config --client claude-code --apply  # Claude Code（~/.claude.json；超时字段 timeout，毫秒）
+zcode-bridge mcp-config --client cursor --apply       # Cursor（~/.cursor/mcp.json）
+zcode-bridge mcp-config --client gemini-cli --apply   # Gemini CLI（~/.gemini/settings.json）
+```
+
+不带 `--apply` 只预览目标文件与将要写入的条目。写入内容只有 command/args/工具超时（超时与等待上限同源，默认 3 小时；`timeout_ms` 上限也由 `ZCODE_WAIT_MAX_MS` 控制），不含认证 token；已有 `zcode_bridge` 段只更新这几个字段，用户的其他配置与注释全部保留，写前自动备份 `<file>.bak-<时间戳>`。
+
+### 备选：手工复制配置
+
 输出当前安装位置的配置，复制到 MCP 客户端：
 
 ```sh
