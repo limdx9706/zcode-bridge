@@ -131,7 +131,10 @@ test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发�
   // zcode_wait：POST /v1/operations/wait，预算原样透传（0.6.0）
   await bridge.call('zcode_wait', { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 1000 });
   assert.equal(requests.at(-1).path, '/v1/operations/wait');
-  assert.deepEqual(requests.at(-1).body, { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 1000 });
+  // R16：预算按墙钟切分片，片 timeout_ms = min(剩余, slice)——±几毫秒属正常
+  assert.equal(requests.at(-1).body.operation_id, 'op_' + 'a'.repeat(24));
+  assert.ok(requests.at(-1).body.timeout_ms > 900 && requests.at(-1).body.timeout_ms <= 1000,
+    `片预算应≈剩余预算：${requests.at(-1).body.timeout_ms}`);
   bridge.close();
 });
 

@@ -88,7 +88,7 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
     ['zcode_resolve_interaction', { session_id: 'sess_12345678', interaction_id: 'it-fixture', option_id: 'continue' }],
     ['zcode_list_devices', {}], ['zcode_stop_session', { session_id: 'sess_12345678' }],
     ['zcode_archive_sessions', { session_ids: ['sess_12345678'] }], ['zcode_pin_session', { session_id: 'sess_12345678' }],
-    ['zcode_wait', { operation_id: 'op_' + 'a'.repeat(24) }],
+    ['zcode_wait', { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 300 }],
   ]) assert.equal(JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text).ok, true);
   const waitRequest = requests.find(req => req.url === '/v1/operations/wait');
   assert.equal(waitRequest.method, 'POST');
@@ -158,12 +158,18 @@ test('CLI wait：--operation/--timeout-ms 映射 zcode_wait；预算耗尽（wor
   assert.equal(value.command, 'wait');
   assert.equal(value.status, 'working');
   assert.equal(value.wait_timed_out, true);
-  assert.deepEqual(requests.at(-1).body, { operation_id: 'op_' + 'b'.repeat(24), timeout_ms: 1000 });
-  // 无效句柄形状：参数校验失败、退出码 1、不触网
+  // R16：预算被切成 ≤ slice 的分片循环——首片 ≈ 调用方预算，末片可能是耗尽前的毫秒尾巴
+  const waitBodies = requests.filter(req => req.url === '/v1/operations/wait').map(req => req.body);
+  assert.ok(waitBodies.length >= 1, '至少一个分片请求');
+  assert.equal(waitBodies[0].operation_id, 'op_' + 'b'.repeat(24));
+  assert.ok(waitBodies[0].timeout_ms > 900 && waitBodies[0].timeout_ms <= 1000,
+    `首片预算应≈调用方预算：${waitBodies[0].timeout_ms}`);
+  // 无效句柄形状：参数校验失败、退出码 1、不触网（R16 分片循环后请求数不恒为 1，对比前后计数）
+  const waitCountBefore = requests.filter(req => req.url === '/v1/operations/wait').length;
   const bad = await run(['wait', '--operation', 'not-an-op', '--transport', 'hub']);
   assert.equal(bad.code, 1);
   assert.match(bad.stdout, /operation_id/);
-  assert.equal(requests.filter(req => req.url === '/v1/operations/wait').length, 1, '校验失败不触网');
+  assert.equal(requests.filter(req => req.url === '/v1/operations/wait').length, waitCountBefore, '校验失败不触网');
 });
 
 test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --device 生效', { timeout: 20000 }, async t => {
