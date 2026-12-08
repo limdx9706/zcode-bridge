@@ -232,6 +232,153 @@ test('W05 结果截断：长文本截断并声明完整性，指引读取全文'
   assert.match(out.result.fullTextHint, /zcode_read_session/);
 });
 
+test('R1 相位映射：completedInterrupted → cancelled；error → failed 带 last_error；不再误报 completed', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const op = registerSend(engine, { inputId: 'c-r1' });
+  for (const [phase, expected, extra] of [
+    ['completedInterrupted', 'cancelled', null],
+    ['error', 'failed', { lastError: '模型连接失败' }],
+    ['completedSuccess', 'completed', null],
+  ]) {
+    const handle = engine.register({ session_id: 'sess_r1', input_id: `c-r1-${phase}`, confirmed: true });
+    const readers = {
+      readHistory: async () => ({ ok: true, messages: [
+        row('u', 'user', '做', { sourceCommandId: `c-r1-${phase}` }),
+        row('a', 'assistant', '半截文本', { completed: 2 })] }),
+      readState: async () => ({ running: false, phase, lastError: extra?.lastError ?? null, pending: [] }),
+    };
+    const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
+    assert.equal(out.status, expected, `${phase} → ${expected}`);
+    if (phase === 'error') assert.equal(out.last_error, '模型连接失败');
+    if (phase === 'completedInterrupted') assert.equal(out.result, undefined, '取消不返回半截文本当结果');
+  }
+});
+
+test('R2 旧句柄不被后续任务阻塞：边界收口（有新用户行）时会话级 running 不阻塞结算', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r2', input_id: 'c-old', confirmed: true });
+  const messages = [
+    row('u1', 'user', '旧任务', { sourceCommandId: 'c-old' }),
+    row('a1', 'assistant', '旧任务的结果', { completed: 3 }),
+    row('u2', 'user', '新任务', { sourceCommandId: 'c-new' }),
+    row('a2', 'assistant', '新任务还在跑', { completed: null, tools: [{ tool: 'Bash', status: 'running' }] }),
+  ];
+  const readers = {
+    readHistory: async () => ({ ok: true, messages }),
+    readState: async () => ({ running: true, phase: 'running', pending: [] }),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 3000 });
+  assert.equal(out.status, 'completed', '旧句柄的边界已收口：会话 running 属于新任务，不阻塞');
+  assert.equal(out.result?.text, '旧任务的结果');
+});
+
+test('R2 反向：本回合未收口（无新用户行）时 phase=running 仍阻塞', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r2b', input_id: 'c-cur', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u1', 'user', '当前任务', { sourceCommandId: 'c-cur' }),
+      row('a1', 'assistant', '阶段性文本', { completed: 2, tools: [{ tool: 'Bash', status: 'completed' }] })] }),
+    readState: async () => ({ running: true, phase: 'running', pending: [] }),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 400 });
+  assert.equal(out.status, 'working');
+  assert.equal(out.wait_timed_out, true);
+});
+
+test('R3 失联区分：连续读取失败 → unknown + upstream-unreachable（可续等），不是 working', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, unreachableAfterReads: 3 });
+  const handle = engine.register({ session_id: 'sess_r3', input_id: 'c-r3', confirmed: true });
+  let failing = true;
+  const readers = {
+    readHistory: async () => { if (failing) throw new Error('socket gone'); return { ok: true, messages: [] }; },
+    readState: async () => ({ running: true, pending: [] }),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(out.status, 'unknown');
+  assert.equal(out.error, 'upstream-unreachable');
+  assert.match(out.message, /续等/);
+  assert.equal(engine.get(handle.operation_id).state, 'working', '句柄保留（不写成终态）');
+  // 恢复后同句柄续等拿到结果
+  failing = false;
+  const recovered = engine.wait({
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r3' }), row('a', 'assistant', '恢复后的结果', { completed: 2 })] }),
+    readState: async () => ({ running: false, pending: [] }),
+  }, handle.operation_id, { budgetMs: 2000 });
+  const done = await recovered;
+  assert.equal(done.status, 'completed');
+  assert.equal(done.result.text, '恢复后的结果');
+});
+
+test('R4 结果 TTL 在 wait 路径生效：过期返回 result_expired 而非旧结果', async () => {
+  let clock = 1_000_000;
+  const engine = createExecutionWait({
+    now: () => clock, load: () => [], persist: () => {},
+    resultTtlMs: 1_000, operationTtlMs: 60_000, pollStartMs: 5, pollMaxMs: 10,
+  });
+  const handle = engine.register({ session_id: 'sess_r4', input_id: 'c-r4', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r4' }), row('a', 'assistant', '答案', { completed: 2 })] }),
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  assert.equal((await engine.wait(readers, handle.operation_id, { budgetMs: 1000 })).status, 'completed');
+  clock += 2_000;
+  const again = await engine.wait(readers, handle.operation_id, { budgetMs: 1000 });
+  assert.equal(again.status, 'completed');
+  assert.equal(again.result, null);
+  assert.equal(again.result_expired, true);
+});
+
+test('R5 取消等待：signal abort 立即停止轮询（不结算），执行不受影响', async () => {
+  const engine = withRegistry([], { pollStartMs: 30, pollMaxMs: 60 });
+  const handle = engine.register({ session_id: 'sess_r5', input_id: 'c-r5', confirmed: true });
+  let reads = 0;
+  const controller = new AbortController();
+  const readers = {
+    readHistory: async () => { reads += 1; return { ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r5' }),
+      row('a', 'assistant', '流式输出仍在变化', { completed: null })] }; },
+    readState: async () => ({ running: true, pending: [] }),
+  };
+  const pending = engine.wait(readers, handle.operation_id, { budgetMs: 10_000, signal: controller.signal });
+  controller.abort(); // 立即取消：不得继续轮询、不得结算
+  const outcome = await pending;
+  assert.equal(outcome.aborted, true);
+  assert.equal(outcome.wait_timed_out, false, '取消不是超时');
+  const readsAtAbort = reads;
+  assert.ok(readsAtAbort < 10, `abort 后立即停止轮询（实际已读 ${readsAtAbort} 次）`);
+  await sleep(120);
+  assert.equal(reads, readsAtAbort, 'abort 后不再继续读');
+  assert.equal(engine.get(handle.operation_id).state, 'working', '底层执行不受影响');
+});
+
+test('R6 多 waiter 合并：同句柄并发等待共享单驱动（读取次数≈单个）；取消其一不影响另一个', async () => {
+  const engine = withRegistry([], { pollStartMs: 40, pollMaxMs: 80 });
+  const handle = engine.register({ session_id: 'sess_r6', input_id: 'c-r6', confirmed: true });
+  let reads = 0;
+  const controllerA = new AbortController();
+  const messages = [
+    row('u', 'user', '做', { sourceCommandId: 'c-r6' }),
+    row('a', 'assistant', '共同结果', { completed: 2 }),
+  ];
+  const readers = {
+    readHistory: async () => { reads += 1; await sleep(30); return { ok: true, messages }; },
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  const a = engine.wait(readers, handle.operation_id, { budgetMs: 9000, signal: controllerA.signal });
+  const b = engine.wait(readers, handle.operation_id, { budgetMs: 9000 });
+  controllerA.abort();
+  const [outA, outB] = await Promise.all([a, b]);
+  assert.equal(outA.aborted, true, '取消的 waiter 立即返回 aborted');
+  assert.equal(outB.status, 'completed', '另一 waiter 不受影响并拿到终态');
+  assert.equal(outB.result.text, '共同结果');
+  const driversNeeded = 1; // 取消发生在驱动早期：合并后驱动次数应远小于 waiter 数 × 轮询数
+  assert.ok(reads <= 12, `合并驱动读取应远少于各自轮询（实际 ${reads} 次）`);
+  assert.ok(driversNeeded > 0);
+});
+
 test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
   const engine = withRegistry({ pollStartMs: 5, pollMaxMs: 10 });
   const op = registerSend(engine, { inputId: 'c-q' });

@@ -526,15 +526,17 @@ const handleSend = (sessionId, body, role, ctx) => {
 
 // 独立等待路由（W02 服务端面）：codex/phone 令牌皆可用；只读等待（不改协作模式、不创建模型回合）。
 // HTTP 超时 = 等待预算 + 槽位余量；预算耗尽返回 ok:true + status=working + wait_timed_out=true（可续等）。
-const handleOperationWait = async body => {
+const handleOperationWait = async (body, abortSignal = null) => {
   const operationId = body?.operation_id;
   if (!isOperationId(operationId)) return [400, { ok: false, error: 'invalid-operation-id' }];
   const timeoutMs = Math.min(Math.max(Number(body?.timeout_ms) > 0 ? Number(body.timeout_ms) : 45_000, 250), 120_000);
   const entry = hubEngine.get(operationId);
   if (!entry) return [404, { ok: false, error: 'operation-unknown',
     message: '等待句柄不存在：句柄属于登记它的传输侧（hub 重启后可按落盘句柄续等；direct 句柄请走 direct）' }];
-  // 读取按句柄登记的目标路由（entry.target，见 hubEngine.wait）；不依赖调用方传 device
-  const outcome = await hubEngine.wait(null, operationId, { budgetMs: timeoutMs, requestedBudgetMs: Number(body?.timeout_ms) || null });
+  // 读取按句柄登记的目标路由（entry.target，见 hubEngine.wait）；不依赖调用方传 device。
+  // R5：调用方断开（res close 且未写完）→ abort 本次等待：引擎停止轮询不结算，底层执行不受影响。
+  const outcome = await hubEngine.wait(null, operationId, { budgetMs: timeoutMs,
+    requestedBudgetMs: Number(body?.timeout_ms) || null, signal: abortSignal });
   return [200, outcome];
 };
 
@@ -818,6 +820,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (route === 'POST /v1/operations/wait') {
+      // R5：连接断开即取消等待（引擎停止轮询、不结算；底层执行继续，可同句柄续等）
+      const waitAbort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) waitAbort.abort(); });
       // 显式 device 时先核对与句柄登记目标一致（设备/窗口隔离，W05）；不一致明确报错，不静默跨目标
       const opEntry = body?.operation_id && isOperationId(body.operation_id) ? hubEngine.get(body.operation_id) : null;
       if (opEntry && opEntry.target && (url.searchParams.get('device') || body?.device)) {
@@ -829,7 +834,7 @@ const server = http.createServer(async (req, res) => {
           }
         } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
       }
-      return send(res, ...(await handleOperationWait(body)));
+      return send(res, ...(await handleOperationWait(body, waitAbort.signal)));
     }
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop)$/);
     if (match && SESSION_ID.test(match[1])) {

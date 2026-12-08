@@ -184,13 +184,21 @@ function desktop() {
     zcodeAgentService: { ensureSessionReady: async target => events.push({ action: 'wake', ...target }) },
   } };
   let rejectSend = false;
+  // 等待引擎桩（0.6.0 起判据只此一份：不再注入 waitForReply 文字稳定回退）
+  const engineStub = {
+    register: fields => ({ ...fields, operation_id: 'op_test' }),
+    wait: async (_environment, _operationId, { budgetMs }) => {
+      events.push({ action: 'engine-wait', budgetMs });
+      return { status: 'timeout', wait_timed_out: true, elapsed_ms: budgetMs };
+    },
+  };
   const service = createSessionService({ request: async request => {
     events.push(request);
     if (request.action === 'target') return { workspace: '/actual' };
     if (request.action === 'history') return { session: { title: 'Bridge', status: 'idle' }, messages: [old] };
-    if (request.action === 'send') return { status: rejectSend ? 'rejected' : 'accepted' };
+    if (request.action === 'send') return { status: rejectSend ? 'rejected' : 'accepted', result: { inputId: 'input-uuid-1234' } };
     return {};
-  }, wait: async (_environment, target, seconds) => ({ status: 'timeout', target, seconds }) });
+  }, engine: engineStub });
   return { environment, service, events, reject: () => { rejectSend = true; } };
 }
 
@@ -205,13 +213,19 @@ test('共用桌面业务：全工作区过滤、按sid定位、唤醒、摘要�
   assert.equal((await service.history(environment, { session_id: sid, full: true })).messages[0].info.id, 'old');
 });
 
-test('共用发送：投递一次，拒绝也detach；等待带上旧消息边界', async () => {
+test('共用发送：投递一次，拒绝也detach；等待经引擎（预算透传、句柄返回）', async () => {
   const { environment, service, events, reject } = desktop();
   const sent = await service.send(environment, { session_id: sid, text: 'new', mode: 'queue', wait_seconds: 1 });
-  assert.equal(sent.ok, true); assert.equal(sent.reply.target.afterMessageId, 'old');
-  assert.equal(sent.reply.target.inputId.length, 36);
+  assert.equal(sent.ok, true);
+  assert.equal(sent.operation_id, 'op_test', 'send 返回稳定句柄（W01）');
+  assert.equal(sent.inputId, 'input-uuid-1234');
+  assert.equal(sent.reply.status, 'timeout');
+  const waitEvent = events.find(event => event.action === 'engine-wait');
+  assert.equal(waitEvent.budgetMs, 1000, '等待预算透传给引擎');
   assert.equal(events.filter(event => event.action === 'send').length, 1);
-  assert.equal(events.at(-1).action, 'detach');
+  // 等待在队列外（detach 之后）：事件顺序 … send → detach → engine-wait
+  assert.equal(events.at(-1).action, 'engine-wait');
+  assert.ok(events.findIndex(event => event.action === 'detach') < events.findIndex(event => event.action === 'engine-wait'));
   reject(); const failed = await service.send(environment, { session_id: sid, text: 'reject' });
   assert.equal(failed.ok, false); assert.equal(failed.ack.status, 'rejected'); assert.equal(events.at(-1).action, 'detach');
 });
