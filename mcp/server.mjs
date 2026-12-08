@@ -1,13 +1,34 @@
 #!/usr/bin/env node
 // 标准 stdio MCP 外壳。业务经统一桥接入口；帮助/导入不启动 stdin 监听。
+// 0.7.0：SEP-2663 原生 Tasks（io.modelcontextprotocol/tasks）协商与 tasks/* 方法（见 mcp/tasks-2663.mjs）——
+// 仅 modern era 协议日期 + 客户端声明扩展时启用；未协商客户端零变化（tools/call 照常内联返回）。
 import { pathToFileURL } from 'node:url';
 import { createBridge, validateTool } from '../lib/bridge.mjs';
 import { TOOLS } from './tools.mjs';
+import { negotiateTasks, serverCapability, missingCapabilityError, createTasksAdapter,
+  TASKS_EXTENSION_ID } from './tasks-2663.mjs';
 
-const SUPPORTED = ['2025-06-18', '2025-03-26', '2024-11-05'];
-const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+// modern era 协议日期（SEP-2663 tasks 扩展所在；参照固定源码 fastmcp 789e5b88
+// fastmcp_tasks/extension.py:79 _TASK_METHOD_VERSIONS = MODERN_PROTOCOL_VERSIONS）。
+// 旧日期继续支持且不宣告扩展——tools/call 一律普通返回，tasks/* 一律 method-not-found。
+const SUPPORTED = ['2026-07-28', '2025-06-18', '2025-03-26', '2024-11-05'];
+const rpcError = (id, code, message, data = undefined) => ({
+  jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined ? { data } : {}) },
+});
 
-export function createRpcHandler(bridge) {
+export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
+  let tasksNegotiated = false;
+  let tasksAdapter = null;
+  const ensureAdapter = () => (tasksAdapter ??= createTasksAdapter({
+    // direct=本地引擎（bridge.waitEngine）；hub=经 operationStatus 读句柄快照（句柄登记在 hub 侧）
+    engine: bridge.waitEngine,
+    getEntry: bridge.operationStatus?.bind(bridge),
+    call: (name, args) => bridge.call(name, args),
+    // 驱动块：tasks/get / 扫描对 working 任务推进 2.5s 等待分片（fire-and-forget；
+    // hub 侧统一引擎 inflight 合并并发驱动；取消等待不影响底层执行）
+    driveChunk: taskId => bridge.call('zcode_wait', { operation_id: taskId, timeout_ms: 2500 }),
+    emitNotification,
+  }));
   return async message => {
     if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0' ||
         typeof message.method !== 'string' || message.id !== undefined && message.id !== null &&
@@ -15,16 +36,55 @@ export function createRpcHandler(bridge) {
     if (message.id === undefined) return null;
     const { id, method, params } = message;
     let result;
-    if (method === 'initialize') result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.6.0' } };
+    if (method === 'initialize') {
+      result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
+        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.7.0' } };
+      // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions
+      // 声明扩展才启用；pre-2026 握手忽略扩展。服务端以 optional 模式宣告——
+      // 未逐请求 _meta opt-in 的 tools/call 照常内联返回（老客户端零变化）。
+      tasksNegotiated = negotiateTasks({ protocolVersion: params?.protocolVersion, clientCapabilities: params?.capabilities });
+      if (tasksNegotiated) result.capabilities = { tools: {}, ...serverCapability() };
+    }
     else if (method === 'ping') result = {};
     else if (method === 'tools/list') result = { tools: TOOLS };
     else if (method === 'resources/list') result = { resources: [] };
     else if (method === 'resources/templates/list') result = { resourceTemplates: [] };
     else if (method === 'prompts/list') result = { prompts: [] };
+    else if (method === 'tasks/get' || method === 'tasks/cancel' || method === 'tasks/update') {
+      // 逐请求 _meta 必须声明扩展（extension.py:180-197 的 MUST），否则 -32021 + requiredCapabilities
+      if (!tasksNegotiated || params?._meta?.[TASKS_EXTENSION_ID] === undefined) {
+        const missing = missingCapabilityError();
+        return rpcError(id, missing.code, missing.message, missing.data);
+      }
+      const adapter = ensureAdapter();
+      if (method === 'tasks/get') {
+        const outcome = await adapter.handleGet(params);
+        return outcome.error ? rpcError(id, outcome.error.code, outcome.error.message) : { jsonrpc: '2.0', id, result: outcome };
+      }
+      if (method === 'tasks/cancel') {
+        const outcome = adapter.handleCancel(params);
+        return outcome.error ? rpcError(id, outcome.error.code, outcome.error.message) : { jsonrpc: '2.0', id, result: outcome };
+      }
+      // tasks/update：本服务无服务端输入循环——作答走 zcode_resolve_interaction 后重新 tasks/get
+      const outcome = adapter.handleUpdate(params);
+      return rpcError(id, outcome.error.code, outcome.error.message);
+    }
     else if (method === 'tools/call') {
       try { validateTool(params?.name, params?.arguments); }
       catch (error) { return rpcError(id, -32602, error.message); }
+      // W07 optional 任务形态：协商完成 + 逐请求 _meta opt-in + 可任务工具（zcode_send_message）→
+      // 创建任务并返回扁平 CreateTaskResult（resultType:'task'）；否则普通内联返回。
+      if (tasksNegotiated && params?.name === 'zcode_send_message' && params?._meta?.[TASKS_EXTENSION_ID] !== undefined) {
+        try {
+          const adapter = ensureAdapter();
+          const created = await adapter.create({ args: params.arguments, meta: params?._meta });
+          if (created.tasked) return { jsonrpc: '2.0', id, result: created.createResult };
+          // 投递失败（受理未确认）：按普通工具错误返回（isError），不创建任务、不自动重发
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(created.receipt, null, 1) }], isError: true } };
+        } catch (error) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(error?.message || error) }], isError: true } };
+        }
+      }
       try {
         const outcome = await bridge.call(params.name, params.arguments);
         // 等待类回执带 structuredContent（2025-06-18 起协议字段；旧版本客户端忽略未知字段不受影响），
@@ -40,11 +100,13 @@ export function createRpcHandler(bridge) {
 }
 
 export function startMcpServer({ bridge = createBridge(), input = process.stdin, output = process.stdout, maxLine = 1024 * 1024 } = {}) {
-  const handle = createRpcHandler(bridge);
+  const write = message => { if (message && !closed) output.write(`${JSON.stringify(message)}\n`); };
+  // （W08）通知通道：tasks 终态的 notifications/progress 经同一 stdout 写出；
+  // 客户端是否消费通知由各 harness 自行决定（见 README「原生 Tasks」的限制声明）。
+  const handle = createRpcHandler(bridge, { emitNotification: write });
   let buffer = '';
   let oversized = false;
   let closed = false;
-  const write = message => { if (message && !closed) output.write(`${JSON.stringify(message)}\n`); };
   const line = text => {
     if (!text.trim()) return;
     let message;
@@ -81,7 +143,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (args.includes('--help') || args.includes('-h')) {
     process.stdout.write('用法：node mcp/server.mjs [--transport auto|direct|hub]\n或 zcode-bridge mcp [--transport auto|direct|hub]\n');
   } else if (args.length && (args.length !== 2 || args[0] !== '--transport' || !['auto', 'direct', 'hub'].includes(args[1]))) {
-    process.stderr.write('无效参数；使用 --help 查看用法\n'); process.exitCode = 1;
+    process.stderr.write(`${'无效参数；使用 --help 查看用法\n'}`); process.exitCode = 1;
   } else {
     const bridge = createBridge({ transport: args[1] });
     try { bridge.selectedTransport(); startMcpServer({ bridge }); }

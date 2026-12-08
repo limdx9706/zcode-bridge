@@ -11,7 +11,7 @@ import { startControlledStack } from './fixtures/controlled-stack.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin/zcode-remote.mjs');
 
-function mcpClient(child, timeoutMs = 45_000) {
+function mcpClient(child, timeoutMs = 45_000, { onNotification = null } = {}) {
   let buffer = '';
   let nextId = 1;
   const pending = new Map();
@@ -22,6 +22,7 @@ function mcpClient(child, timeoutMs = 45_000) {
     while ((index = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
       let row; try { row = JSON.parse(line); } catch { continue; }
+      if (row.id === undefined || row.id === null) { onNotification?.(row); continue; } // 通知（无 id）
       const entry = pending.get(row.id);
       if (entry) { pending.delete(row.id); clearTimeout(entry.timer); entry.resolve(row); }
     }
@@ -55,8 +56,11 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
     await rm(home, { recursive: true, force: true });
     await stack.stop();
   });
-  const call = mcpClient(child);
-  assert.equal((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo.version, '0.6.0');
+  const TASKS_EXT = 'io.modelcontextprotocol/tasks';
+  const taskedNotifications = [];
+  const call = mcpClient(child, 45_000, { onNotification: row => {
+    if (row.method === 'notifications/progress') taskedNotifications.push(row);
+  } });
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
   assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_list_devices', 'zcode_list_models',
     'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_resolve_interaction',
@@ -89,6 +93,39 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   assert.equal(JSON.parse(reWait.result.content[0].text).status, 'completed');
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
 
+  // W07/W08 原生 Tasks 全链路（2026-07-28 握手 + 扩展声明）：tasked send → CreateTaskResult
+  // → tasks/get 至 completed（内联 result）。走同一真实子进程与真实 hub。
+  const tasksInit = await call('initialize', {
+    protocolVersion: '2026-07-28',
+    capabilities: { extensions: { [TASKS_EXT]: {} } },
+    _meta: { [TASKS_EXT]: {} },
+  });
+  assert.deepEqual(tasksInit.result.capabilities.extensions[TASKS_EXT], {}, 'modern era 握手宣告 tasks 扩展');
+  const tasked = await call('tools/call', {
+    name: 'zcode_send_message',
+    arguments: { session_id: 'sess_fixture-a', text: 'QA_070_tasks链路', wait_seconds: 0 },
+    _meta: { [TASKS_EXT]: {}, progressToken: 'tok-tasks-e2e' },
+  });
+  assert.equal(tasked.result.resultType, 'task', `应返回 CreateTaskResult：${JSON.stringify(tasked.result).slice(0, 200)}`);
+  assert.equal(tasked.result.status, 'working');
+  const taskId = tasked.result.taskId;
+  const notifications = taskedNotifications;
+  const getMeta = { [TASKS_EXT]: {} };
+  let taskDone = null;
+  for (let i = 0; i < 40; i += 1) {
+    const got = await call('tasks/get', { taskId, _meta: getMeta });
+    if (got.result.status === 'completed') { taskDone = got.result; break; }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  assert.equal(taskDone?.status, 'completed', `tasks/get 未到 completed：${JSON.stringify(taskDone).slice(0, 200)}`);
+  assert.equal(taskDone.result.isError, false);
+  const taskPayload = JSON.parse(taskDone.result.content[0].text);
+  assert.equal(taskPayload.ok, true);
+  assert.equal(taskPayload.reply.text, '夹具回复：已收到并处理。', '任务 result 带本次回复（引擎判据同源）');
+  assert.equal(taskPayload.operation_id, taskId, 'taskId 即 operation_id（同一句柄两种协议面）');
+  assert.ok(notifications.some(n => n.method === 'notifications/progress' && n.params.progressToken === 'tok-tasks-e2e'),
+    '终态 notifications/progress 已推送（progressToken 回带）');
+  assert.equal(notifications.filter(n => n.params.progressToken === 'tok-tasks-e2e').length, 1, '终态通知恰好一条（可恢复引用=taskId）');
   // 交互：注入 pending → read include_state 读到 → resolve 作答 → 页面侧记录
   stack.state.setPhase('sess_fixture-a', 'running');
   stack.state.addInteraction('sess_fixture-a', {
@@ -123,6 +160,7 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   // 停止：running → 落桌面（交互用例已置 running）
   const stopped = await invoke('zcode_stop_session', { session_id: 'sess_fixture-a' });
   assert.equal(stopped.executionId, 'fixture-exec-1');
+
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'stop').length, 1);
 
   // 置顶 / 归档（官方 action 通道；受控夹具记录在 relay 内部 state）

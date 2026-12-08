@@ -18,7 +18,7 @@ import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 import { createExecutionWait, isOperationId } from '../lib/execution-wait.mjs';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -819,6 +819,18 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await callFor(role, await resolveContext(url, body))(environment => service.create(environment, body)));
     }
 
+    if (req.method === 'GET' && route.startsWith('GET /v1/operations/')) {
+      // 任务面状态读取（0.7.0，W07）：只读快照（不等待、不占执行位）；结果含 TTL 口径（R4 同源）
+      const operationId = decodeURIComponent(route.slice('GET /v1/operations/'.length));
+      if (!isOperationId(operationId)) return send(res, 400, { ok: false, error: 'invalid-operation-id' });
+      const entry = hubEngine.get(operationId);
+      if (!entry) return send(res, 404, { ok: false, error: 'operation-unknown' });
+      return send(res, 200, { ok: true, operation_id: entry.operation_id, state: entry.state,
+        result: entry.result_expired === true ? null : entry.result,
+        result_expired: entry.result_expired === true || undefined,
+        pending: entry.pending ?? null, last_error: entry.last_error ?? null,
+        created_at: entry.created_at, confirmed: entry.confirmed });
+    }
     if (route === 'POST /v1/operations/wait') {
       // R5：连接断开即取消等待（引擎停止轮询、不结算；底层执行继续，可同句柄续等）
       const waitAbort = new AbortController();
