@@ -196,3 +196,100 @@ test('P3 waitSweepIntervalMs：默认 5000；ZCODE_WAIT_SWEEP_MS 整数生效；
     if (previous === undefined) delete process.env.ZCODE_WAIT_SWEEP_MS; else process.env.ZCODE_WAIT_SWEEP_MS = previous;
   }
 });
+
+test('R15 sweeper：1 僵尸 + 1 新 op → 新 op 优先 2 个 chunk 内到终态，僵尸一个 chunk 内转 unknown', async () => {
+  const persisted = [];
+  const engine = createExecutionWait({
+    load: () => [], persist: entries => persisted.push(entries),
+    pollStartMs: 20, pollMaxMs: 40, boundaryMissLimit: 2 });
+  const fakeEnv = {};
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async (_env, args) => {
+        if (args.session_id.startsWith('sess_zombie')) {
+          await sleep(150); // 慢：若 sweeper 先处理僵尸，新 op 会排在后面拖过 2 个 chunk
+          return { ok: true, messages: [
+            row('u-x', 'user', '别人的新任务', { sourceCommandId: 'cmd-x' }),
+            row('a-x', 'assistant', '别人的回复', { completed: 2 })], session: { sessionId: args.session_id } };
+        }
+        return { ok: true, messages: [
+          row('u-n', 'user', '做', { sourceCommandId: 'cmd-new' }),
+          row('a-n', 'assistant', '新 op 的结果', { completed: 2 })], session: { sessionId: args.session_id } };
+      },
+      inspect: async () => ({ running: false, phase: null, lastError: null, pending: [] }),
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task) => task(fakeEnv),
+      call: async (_priority, task) => task(fakeEnv),
+    } }),
+  });
+  // 僵尸先注册（created_at 更早、Map 插入序在前）；inputId/afterId 都不在其窗口 → 边界滚出。
+  // 3 个僵尸各吃满一个 chunk（hist 250ms + 轮询 ≈ chunk 300ms）：旧插入序下新 op 要等 ≥900ms
+  // 才轮到，倒序下新 op 先行 ~100ms 到终态——deadline 700ms 使该断言能区分两种顺序。
+  const zombies = ['z1', 'z2', 'z3'].map(tag =>
+    hubEngine.register({ session_id: `sess_zombie_${tag}`, workspace: '/w', input_id: `cmd-old-${tag}`, after_message_id: 'old-row', confirmed: true }));
+  const fresh = hubEngine.register({ session_id: 'sess_new', workspace: '/w', input_id: 'cmd-new', confirmed: true });
+  const stop = hubEngine.startSweeper({ intervalMs: 30, chunkMs: 300 });
+  try {
+    // 新 op：倒序先行，~100ms 到终态（旧顺序下 3 僵尸×300ms 会把它压过 700ms）
+    const deadline = Date.now() + 700;
+    let freshEntry = null;
+    while (Date.now() < deadline) {
+      freshEntry = engine.get(fresh.operation_id);
+      if (freshEntry.state !== 'working') break;
+      await sleep(20);
+    }
+    assert.equal(freshEntry.state, 'completed', `新 op 应优先（倒序）在 2 个 chunk 内推进到终态：${JSON.stringify(freshEntry).slice(0, 150)}`);
+    assert.equal(freshEntry.result.text, '新 op 的结果');
+    // 僵尸：boundaryMissLimit=2，各在两个 chunk 内转 unknown
+    const zDeadline = Date.now() + 4000;
+    let unknownCount = 0;
+    while (Date.now() < zDeadline) {
+      unknownCount = zombies.filter(z => engine.get(z.operation_id).state === 'unknown').length;
+      if (unknownCount === zombies.length) break;
+      await sleep(30);
+    }
+    assert.equal(unknownCount, zombies.length, '全部僵尸应转 unknown 停止空转');
+    for (const z of zombies) {
+      const zombieEntry = engine.get(z.operation_id);
+      assert.equal(zombieEntry.unknown_reason, 'boundary-scrolled-out');
+    }
+    const persistedUnknown = persisted.flat().filter(e => e.state === 'unknown' && e.unknown_reason === 'boundary-scrolled-out');
+    assert.ok(persistedUnknown.length >= zombies.length, '僵尸终态落盘（不再每 chunk 写回 working）');
+  } finally { stop(); }
+});
+
+test('R15 无进展降级：连续 3 个 chunk 指纹无变化 → unknown（no-progress），不无限重试', async () => {
+  const engine = createExecutionWait({
+    load: () => [], persist: () => {}, pollStartMs: 20, pollMaxMs: 40 });
+  const fakeEnv = {};
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async (_env, args) => ({ ok: true, messages: [
+        row('u', 'user', '做', { sourceCommandId: 'cmd-np' }),
+        row('a', 'assistant', '安静的静态回复', { completed: 2 })], session: { sessionId: args.session_id } }),
+      // 权威分类恒 running → classify 'blocked' → 条目永远 working 且指纹不变
+      inspect: async () => ({ running: true, phase: null, lastError: null, pending: [] }),
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task) => task(fakeEnv),
+      call: async (_priority, task) => task(fakeEnv),
+    } }),
+  });
+  const op = hubEngine.register({ session_id: 'sess_np', workspace: '/w', input_id: 'cmd-np', confirmed: true });
+  const stop = hubEngine.startSweeper({ intervalMs: 25, chunkMs: 150 });
+  try {
+    const deadline = Date.now() + 6000;
+    let entry = null;
+    while (Date.now() < deadline) {
+      entry = engine.get(op.operation_id);
+      if (entry.state !== 'working') break;
+      await sleep(30);
+    }
+    assert.equal(entry.state, 'unknown', `3 个 chunk 无进展应降级 unknown：${JSON.stringify(entry).slice(0, 150)}`);
+    assert.equal(entry.unknown_reason, 'no-progress');
+    assert.ok(entry._classifyTimeouts !== undefined || entry._stableCount !== undefined, '指纹字段已落 entry');
+  } finally { stop(); }
+});

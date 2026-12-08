@@ -17,16 +17,42 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
   };
   let sweeperTimer = null;
   let sweeping = false;
+  // R15：无进展指纹——同一 op 连续 3 个 chunk 这些字段全无变化 → 标 unknown（no-progress），
+  // 不无限重试。仅对「没有 waiter 在驱动」的孤儿条目计数（workingOperationIds 已排除 inflight），
+  // 客户端正在挂等（inflight 驱动中）的条目永不进入此逻辑。
+  const NO_PROGRESS_CHUNKS = 3;
+  const noProgressCounts = new Map();
+  const progressFingerprint = entry =>
+    `${entry.state}|${entry._classifyTimeouts ?? ''}|${entry._classifyCapMs ?? ''}|${entry._stableCount ?? ''}|${entry.verdict_source ?? ''}`;
   const sweepOnce = async ({ chunkMs }) => {
     if (sweeping) return; // 上轮未结束不重入（大量长任务时防止 tick 堆积）
     sweeping = true;
     try {
-      // workingOperationIds 已排除正在被 waiter 驱动（inflight）的条目；单条失败不阻断其余
-      for (const operationId of waitEngine.workingOperationIds()) {
+      // workingOperationIds 已排除正在被 waiter 驱动（inflight）的条目；单条失败不阻断其余。
+      // R15：按注册先后倒序（新 op 优先，created_seq 决胜同毫秒）——旧僵尸条目不再排在新 op 前面拖死整轮推进。
+      const ordered = waitEngine.workingOperationIds()
+        .map(id => waitEngine.get(id))
+        .filter(Boolean)
+        .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0) || (b.created_seq ?? 0) - (a.created_seq ?? 0))
+        .map(entry => entry.operation_id);
+      for (const operationId of ordered) {
         const entry = waitEngine.get(operationId);
         if (!entry) continue;
+        const fingerprint = progressFingerprint(entry);
         try { await waitEngine.wait(readersFor(entry), operationId, { budgetMs: chunkMs }); }
         catch { /* 读取失败下轮再试 */ }
+        const after = waitEngine.get(operationId);
+        if (!after || after.state !== 'working') { noProgressCounts.delete(operationId); continue; }
+        if (progressFingerprint(after) === fingerprint) {
+          const count = (noProgressCounts.get(operationId) ?? 0) + 1;
+          noProgressCounts.set(operationId, count);
+          if (count >= NO_PROGRESS_CHUNKS) {
+            waitEngine.markUntracked(operationId, 'no-progress');
+            noProgressCounts.delete(operationId);
+          }
+        } else {
+          noProgressCounts.delete(operationId);
+        }
       }
     } finally { sweeping = false; }
   };
