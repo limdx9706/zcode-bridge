@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { createSessionService } from '../lib/session-service.mjs';
 import { summarizeMessage } from '../lib/terminal.mjs';
-import { Upstream } from './upstream.mjs';
+import { Upstream, PRIORITY } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
 import { attachWs2Service } from './ws2-service.mjs';
 import { createSubscriptionBroker } from './subscription-broker.mjs';
@@ -17,7 +17,7 @@ import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vend
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 
-const VERSION = '0.4.5';
+const VERSION = '0.5.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -125,8 +125,9 @@ const contextFor = (ref = null) => {
   const broker = createSubscriptionBroker({
     getClient: () => (entry.up && !entry.up.closed && entry.up.connected ? entry.up.getClient() : null),
     upstreamClientId: getV4ClientId(),
-    // DEV-08/10：命令提交与手机网关共用同一优先级队列；交互回答的优先级继承由 broker 判定
-    enqueue: (task, { priority } = {}) => entry.up.call(priority ?? 10, task),
+    // DEV-08/10：命令提交与手机网关共用同一优先级队列；交互回答的优先级继承由 broker 判定。
+    // 页面命令是单条无状态 RPC，按并发形态派发（不再排在页面的读取后面）。
+    enqueue: (task, { priority } = {}) => entry.up.call(priority ?? PRIORITY.PHONE, task, { concurrent: true, label: 'zcode-agent.sendConversationCommandV4' }),
   });
   entry.broker = broker;
   upstream.channelWrapper = broker.wrappedAgentChannel();
@@ -637,6 +638,7 @@ const server = http.createServer(async (req, res) => {
       const primary = entries.find(entry => entry.ref === targetStore.defaultRef()) ?? entries[0] ?? null;
       // 队列观察：各目标各自一条上游队列；汇总 + 按目标分列
       const perTarget = Object.fromEntries(entries.map(entry => [entry.ref, entry.up.queueStats()]));
+      const primaryEntry = entries.find(entry => entry.ref === targetStore.defaultRef()) ?? entries[0] ?? null;
       const merged = entries.reduce((acc, entry) => {
         const stats = entry.up.queueStats();
         acc.queued += stats.queued;
@@ -649,7 +651,8 @@ const server = http.createServer(async (req, res) => {
         upstreams: entries.map(entry => ({ target: entry.ref, snapshot: entry.up.snapshot(), info: entry.up.info })),
         broker: primary?.broker ?? null,
         bridges: () => ws2Service?.bridgesSnapshot?.() ?? [],
-        queueStats: { ...merged, byTarget: perTarget },
+        // timing：默认目标上游的调度时延采样（waitedMs=hub 引入的排队等待；ranMs=上游往返）
+        queueStats: { ...merged, byTarget: perTarget, timing: primaryEntry?.up.queueStats().timing ?? null },
         observer,
       }));
     }
@@ -867,7 +870,8 @@ ws2Service = attachWs2Service({
         workspaces: up.workspaces, // 该窗口可开桥的本地工作区（DEV-05）
         getClient: () => (lease.valid ? lease.client : null),
         broker: ctx.broker,
-        schedule: task => up.call(10, task), // PRIORITY.PHONE
+        // 页面 RPC / 其他白名单通道：PRIORITY.PHONE，并发形态（无状态透传；见 upstream.mjs 文件头）
+        schedule: (task, meta) => up.call(PRIORITY.PHONE, task, { concurrent: true, ...meta }),
         // 平台方法代理（DEV-11）：lease 失效即拒绝，不跨代转发
         appRequest: (payload, responseType) => (lease.valid
           ? up.appRequest(payload, responseType)

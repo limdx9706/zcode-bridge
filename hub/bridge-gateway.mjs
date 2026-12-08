@@ -78,7 +78,7 @@ const featureDisabledError = method => {
  *   session:     ws2 会话（push(payload) 下发；measureDataFrame(payload) 计量最终序列化）
  *   target:      {workspacePath, taskId?} 桥绑定目标
  *   broker:      订阅 broker（hub 进程级单例）
- *   schedule(task): 统一调度入口（与 Codex 同一队列；默认直接执行）
+ *   schedule(task, { label }): 统一调度入口（页面 RPC 以并发形态入队——见 upstream.mjs 文件头；默认直接执行）
  *   generation / recoveryId / bridgeSessionId: 桥身份三元组（与页面适配器严格一致）
  * 返回 {bridgeSessionId, bridge, acceptPayload, activate, degraded, dispose}
  */
@@ -87,7 +87,7 @@ export function createBridgeGateway({
   session,
   target,
   broker,
-  schedule = async task => task(),
+  schedule = async (task, _meta) => task(),
   generation = 1,
   recoveryId = 'rec-' + randomUUID(),
   bridgeSessionId = randomUUID(),
@@ -238,12 +238,13 @@ export function createBridgeGateway({
       }
       return broker.resync(family, arg0 ?? {}, pageConnectionId, workspaceRef);
     }
-    // 其余方法：统一调度后转发上游（REV-05：与 Codex 同一队列）。args 保持原 wire 形状。
+    // 其余方法：统一调度后转发上游（REV-05：与 Codex 同一调度队列；无状态透传按并发形态派发）。
+    // args 保持原 wire 形状。
     return schedule(async () => {
       const lease = getLease();
       if (!lease?.valid) throw new Error('upstream disconnected');
       return leaseChannel(ServiceChannels.ZCodeAgent).call(command, args);
-    });
+    }, { label: `${ServiceChannels.ZCodeAgent}.${command}` });
   };
 
   const frameEventByFamily = {
@@ -280,7 +281,7 @@ export function createBridgeGateway({
       call: (ctx, command, args, token) => schedule(async () => {
         if (allowedMethods && !allowedMethods.has(command)) throw featureDisabledError(`${name}.${command}`);
         return leaseChannel(name).call(command, args, token);
-      }),
+      }, { label: `${name}.${command}` }),
       listen: (ctx, event, arg) => {
         // listen 必须同步返回订阅函数（ChannelServer 立刻向其注册 sink）。
         // 官方只按方法注册这些通道（ProxyChannel.fromService 无事件面）：

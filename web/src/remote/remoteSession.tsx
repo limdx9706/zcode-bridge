@@ -732,7 +732,14 @@ async function bootstrapExternalRelayWebRemoteControl(
         return;
       }
       bootstrapping = true;
-      void bootstrapPairedSession()
+      // 带上当前查看的 workspace / task（OBS-05）：后台恢复（recoverConnection 超窗后转
+      // recoverInBackground）回到 paired 走的是这里；不带目标会按 desktop 的 mobileViewState
+      // 落在首页草稿视图，而不是回到离线前所在的会话。首次配对没有目标，行为不变。
+      void bootstrapPairedSession(
+        currentWorkspaceKey
+          ? { preferredWorkspaceKey: currentWorkspaceKey, preferredTaskId: currentTaskId }
+          : undefined,
+      )
         .catch(error => {
           renderBootstrapError(error);
         })

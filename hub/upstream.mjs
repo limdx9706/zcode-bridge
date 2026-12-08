@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRelay } from '../vendor/codex-mobile-bridge/zcode-official/runtime.mjs';
 import { nativeRequest } from '../vendor/codex-mobile-bridge/renderer.mjs';
 import { ProxyChannel, ServiceChannels, SessionDataLayer, createAgentConversationTransport } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import { createRpcTiming } from './rpc-timing.mjs';
 
 const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`);
 
@@ -15,11 +16,23 @@ export const PRIORITY = { CODEX: 0, PHONE: 10, PHONE_BACKGROUND: 20 };
 const taskTimeoutError = () => Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout', retryable: true });
 const MAX_QUEUE = 128; // 计划 4.5/PW-F07 默认：待调度业务队列上限，超限拒绝（可重试）
 const BACKGROUND_RECONNECT_DELAY_MS = 10_000; // 后台重连单轮预算耗尽后的退避（DEF-021）
+const positiveInt = (name, fallback) => { const value = Number(process.env[name]); return Number.isInteger(value) && value > 0 ? value : fallback; };
+
+// 调度的两种执行形态（0.5.0）。优先级只决定"下一个派发谁"：
+//   exclusive（默认）：HTTP / CLI / MCP 的多步临界区（attach→…→detach、target→wake→…），彼此互斥——
+//       它们共享 environment.contexts 与上游的单一会话绑定，交错会串会话。开始前等在途任务让出，
+//       最多等 exclusiveGraceMs（页面的某个 RPC 卡死也不拖住 CLI / MCP；到点与它并行开始）。
+//   concurrent：页面网关的无状态透传 RPC 与页面命令。官方页面本来就在一条连接上并发发几十个 RPC，
+//       桌面按请求 id 多路复用；0.4.x 把它们排进单执行位逐个执行，页面的每个依赖层从 max(往返)
+//       变成 Σ(往返)——列表 / 会话 / 发送都慢的主因。并发任务之间不互斥（在途上限 maxConcurrent），
+//       与执行中的独占任务互不阻塞（独占任务只在彼此之间严格先后；开始前等在途的并发任务让出，见下）。
+export const DEFAULT_RPC_CONCURRENCY = 32;
+export const DEFAULT_EXCLUSIVE_GRACE_MS = 2_000;
 
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
-  constructor({ jwt, link, timeoutMs = 60_000, taskTimeoutMs = 90_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null, onLost = null, keepReconnecting = null }) {
+  constructor({ jwt, link, timeoutMs = 60_000, taskTimeoutMs = 90_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null, onLost = null, keepReconnecting = null, maxConcurrent = null, exclusiveGraceMs = null }) {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
@@ -41,6 +54,9 @@ export class Upstream {
     this.onGenerationChanged = onGenerationChanged;
     // channelWrapper(name, rawChannel)：环境服务经它包装（broker 拦截订阅/命令面，FIX-06/07）。
     this.channelWrapper = channelWrapper;
+    this.maxConcurrent = maxConcurrent ?? positiveInt('ZCODE_HUB_RPC_CONCURRENCY', DEFAULT_RPC_CONCURRENCY);
+    this.exclusiveGraceMs = exclusiveGraceMs ?? positiveInt('ZCODE_HUB_EXCLUSIVE_GRACE_MS', DEFAULT_EXCLUSIVE_GRACE_MS);
+    this.timing = createRpcTiming();
     // 受控夹具注入点（计划 4.4）：{fetcher, createSocket} 透传 createRelay→connectProtocol；
     // 生产为 null（默认真实 zcode 端点）。测试夹具只替换桌面/relay 边界。
     this.relayDeps = relayDeps;
@@ -50,7 +66,11 @@ export class Upstream {
     this.background = null;
     this.generation = 0;
     this.queue = [];
-    this.draining = false;
+    this.draining = false; // 派发循环进行中（任务在途不算）
+    this.running = 0; // 在途任务数（两类合计）
+    this.runningConcurrent = 0;
+    this.runningExclusive = 0;
+    this.graceTimer = null;
     this.closed = false;
     this.state = { connected: false, connecting: false, desktopAppVersion: null, bridgeWorkspace: null, error: null };
   }
@@ -214,10 +234,11 @@ export class Upstream {
   }
 
   // 所有调用都经这里进入：先确保连接，再在共享桥上执行。
-  // priority 数值小的先执行；相同优先级按到达顺序。
-  call(priority, task) {
+  // priority 数值小的先派发；相同优先级按到达顺序。
+  // options.concurrent：无状态透传（页面 RPC / 页面命令），见文件头；options.label：观测用标签（通道.方法）。
+  call(priority, task, { concurrent = false, label = null } = {}) {
     if (this.closed) return Promise.reject(Object.assign(new Error('upstream-closed'), { code: 'upstream-closed' }));
-    // 重入（DEF-011）：已在执行槽内 → 同一工作单元，内联执行（沿用外层优先级与同一代 environment）。
+    // 重入（DEF-011）：已在任务内 → 同一工作单元，内联执行（沿用外层优先级与同一代 environment）。
     const parent = this.taskContext.getStore();
     if (parent?.state === 'active') {
       return Promise.resolve().then(() => task(parent.environment));
@@ -231,7 +252,7 @@ export class Upstream {
       return Promise.reject(Object.assign(new Error('queue-full'), { code: 'queue-full', retryable: true }));
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ priority, seq: Upstream.#seq++, task, resolve, reject });
+      this.queue.push({ priority, seq: Upstream.#seq++, task, resolve, reject, concurrent, label, enqueuedAt: Date.now() });
       this.queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       void this.#drain();
     });
@@ -269,49 +290,107 @@ export class Upstream {
       else if (job.priority <= PRIORITY.PHONE) byPriority.phone += 1;
       else byPriority.phoneBackground += 1;
     }
-    return { queued: this.queue.length, draining: this.draining, byPriority, maxQueue: MAX_QUEUE };
+    return {
+      queued: this.queue.length, draining: this.draining, byPriority, maxQueue: MAX_QUEUE,
+      running: this.running, runningConcurrent: this.runningConcurrent, runningExclusive: this.runningExclusive, maxConcurrent: this.maxConcurrent,
+      // 调度时延采样（最近 256 个任务）：waitedMs 是 hub 引入的排队等待，ranMs 是上游往返
+      timing: this.timing.snapshot(),
+    };
   }
 
   static #seq = 0;
   #clearDataLayers = null;
 
-  async #drain() {
+  /** 任务此刻能否派发。waitMs=null 表示等在途任务的完成事件；数值表示最晚等这么久（宽限计时）。 */
+  #admission(job) {
+    if (job.concurrent) {
+      // 并发任务与任何任务都不互斥：只看在途并发上限
+      return this.runningConcurrent < this.maxConcurrent ? { ok: true } : { ok: false, waitMs: null };
+    }
+    if (this.running === 0) return { ok: true };
+    if (this.runningExclusive > 0) return { ok: false, waitMs: null }; // 另一个独占任务在跑：等它结束
+    // 只剩并发任务在途：等它们让出，最多等到宽限到期（到点照常开始——透传 RPC 没有共享状态）
+    const waitMs = this.exclusiveGraceMs - (Date.now() - job.enqueuedAt);
+    return waitMs > 0 ? { ok: false, waitMs } : { ok: true };
+  }
+
+  /** 派发循环：按优先级顺序扫队列，能派发的就派发（不等完成），暂时不能的留在原位等下一次事件。
+   *  独占任务之间保持严格先后。排在某个独占任务后面的并发任务，要等那个独占任务开始之后才能开始——
+   *  后到的页面 RPC 不延长 Codex / CLI 的等待（它的等待只取决于它入队时已在途的任务，且最多一个宽限期）；
+   *  独占任务一旦开始，后续并发任务照常派发（两者不互斥）。 */
+  #drain() {
     if (this.draining) return;
     this.draining = true;
+    let graceWait = null;
+    let holdConcurrent = false;
     try {
-      while (this.queue.length) {
-        const job = this.queue.shift();
-        try {
-          const environment = await this.connect();
-          // 单任务超时（DEF-010）：队列里只该有短任务（submitSend/history/list），
-          // 上游 RPC 无响应时不得堵死整个 drain（一次挂死=全队列停摆）。
-          const slot = { state: 'active', environment };
-          let timer;
-          try {
-            const result = await new Promise((resolveTask, rejectTask) => {
-              timer = setTimeout(() => { slot.state = 'timedOut'; rejectTask(taskTimeoutError()); }, this.taskTimeoutMs);
-              this.taskContext.run(slot, () => Promise.resolve().then(() => job.task(environment)).then(resolveTask, rejectTask));
-            });
-            if (slot.state === 'active') slot.state = 'settled';
-            job.resolve(result);
-          } catch (error) {
-            if (slot.state === 'active') slot.state = 'settled';
-            throw error;
-          } finally {
-            clearTimeout(timer);
-          }
-        } catch (error) {
-          job.reject(error);
-          // 连接失败：把断掉的这一代清掉，下一次调用会重建
-          if (this.relay && !this.relay.connected) this.#teardown();
-          if (['upstream-superseded', 'upstream-closed', 'auth-required'].includes(error?.code)) {
-            // 连接级失败：把队列里剩余的全部拒绝，避免挂在半断的连接上
-            while (this.queue.length) this.queue.shift().reject(error);
-          }
+      for (let index = 0; index < this.queue.length;) {
+        const job = this.queue[index];
+        if (holdConcurrent && job.concurrent) { index += 1; continue; }
+        const verdict = this.#admission(job);
+        if (verdict.ok) {
+          this.queue.splice(index, 1);
+          void this.#run(job);
+          continue; // 不前进：下一个任务补到了当前位置
         }
+        if (!job.concurrent) holdConcurrent = true;
+        if (verdict.waitMs !== null) graceWait = Math.min(graceWait ?? Infinity, verdict.waitMs);
+        index += 1;
       }
     } finally {
       this.draining = false;
+    }
+    if (graceWait === null) {
+      if (this.graceTimer) { clearTimeout(this.graceTimer); this.graceTimer = null; }
+      return;
+    }
+    // 独占任务在等在途的并发任务让出：到宽限到期时再来一次（期间有任务完成也会触发 #drain）
+    if (!this.graceTimer) {
+      this.graceTimer = setTimeout(() => { this.graceTimer = null; this.#drain(); }, graceWait);
+      this.graceTimer.unref?.();
+    }
+  }
+
+  /** 执行一个任务（独占任务由 #drain 语义保证此刻没有其他任务在途；并发任务与其他并发任务并行）。 */
+  async #run(job) {
+    const startedAt = Date.now();
+    this.running += 1;
+    if (job.concurrent) this.runningConcurrent += 1; else this.runningExclusive += 1;
+    let ok = false;
+    try {
+      const environment = await this.connect();
+      // 单任务超时（DEF-010）：队列里只该有短任务（submitSend/history/list/透传 RPC），
+      // 上游 RPC 无响应时不得堵死其他任务（一次挂死=全队列停摆）。
+      const slot = { state: 'active', environment };
+      let timer;
+      try {
+        const result = await new Promise((resolveTask, rejectTask) => {
+          timer = setTimeout(() => { slot.state = 'timedOut'; rejectTask(taskTimeoutError()); }, this.taskTimeoutMs);
+          this.taskContext.run(slot, () => Promise.resolve().then(() => job.task(environment)).then(resolveTask, rejectTask));
+        });
+        if (slot.state === 'active') slot.state = 'settled';
+        ok = true;
+        job.resolve(result);
+      } catch (error) {
+        if (slot.state === 'active') slot.state = 'settled';
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (error) {
+      job.reject(error);
+      // 连接失败：把断掉的这一代清掉，下一次调用会重建
+      if (this.relay && !this.relay.connected) this.#teardown();
+      if (['upstream-superseded', 'upstream-closed', 'auth-required'].includes(error?.code)) {
+        // 连接级失败：把队列里剩余的全部拒绝，避免挂在半断的连接上
+        while (this.queue.length) this.queue.shift().reject(error);
+      }
+    } finally {
+      this.running -= 1;
+      if (job.concurrent) this.runningConcurrent -= 1; else this.runningExclusive -= 1;
+      this.timing.record({ at: startedAt, label: job.label, priority: job.priority, concurrent: job.concurrent,
+        waitedMs: startedAt - job.enqueuedAt, ranMs: Date.now() - startedAt, ok });
+      this.#drain();
     }
   }
 
@@ -428,6 +507,7 @@ export class Upstream {
 
   close() {
     this.closed = true;
+    clearTimeout(this.graceTimer); this.graceTimer = null;
     this.#teardown();
     while (this.queue.length) this.queue.shift().reject(Object.assign(new Error('upstream-closed'), { code: 'upstream-closed' }));
   }
