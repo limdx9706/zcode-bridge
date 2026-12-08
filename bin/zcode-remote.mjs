@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { loadAuth, loadLink, localLink, loadHub, saveHub, saveCodexToken, home } from '../lib/auth.mjs';
 import { login } from '../lib/login.mjs';
 import { createBridge, errorResult } from '../lib/bridge.mjs';
+import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
+import { applyMcpConfig, previewMcpConfig, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
 const VERSION = '0.7.0';
@@ -23,7 +25,7 @@ const HELP = {
   wait: 'wait --operation <op_句柄> [--timeout-ms 250..10800000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。timeout_ms 默认 45000，上限默认 10800000（3 小时，环境变量 ZCODE_WAIT_MAX_MS 可调）——长任务单次等待挂满全程。需要输入时返回 pending，用 resolve 作答后续等。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
   mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
-  'mcp-config': 'mcp-config [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
+  'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/工具超时），保留其他配置与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
   pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
   'phone-link': 'phone-link\n输出手机端私密登录链接。',
@@ -31,8 +33,8 @@ const HELP = {
 const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n兼容入口：zcode-remote；原凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
 
 function parseArgs(argv) {
-  const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--operation', '--timeout-ms']);
+  const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--operation', '--timeout-ms', '--client']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -93,7 +95,7 @@ async function main() {
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
     wait: ['operation', 'timeout-ms'],
-    devices: ['device'], mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
+    devices: ['device'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [],
   };
   const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin', 'wait'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
@@ -134,6 +136,20 @@ async function main() {
   if (command === 'mcp-config') {
     const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto'];
     const env = { ZCODE_REMOTE_HOME: home(), ...(args.device !== undefined ? { ZCODE_HUB_DEVICE: args.device } : {}) };
+    // P4：--client 指定客户端（可加 --apply 直接写入）；不带 --client 保持原有 --format 打印模式
+    if (args.client !== undefined || args.apply) {
+      const client = args.client;
+      if (!client || !CLIENTS.includes(client)) {
+        reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一${args.apply ? '（--apply 需要指定客户端）' : ''}`);
+      }
+      const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs() };
+      if (args.apply) {
+        emit({ command, ...applyMcpConfig(fields), env });
+      } else {
+        emit({ command, ...previewMcpConfig(fields), env });
+      }
+      return;
+    }
     if (args.format === 'toml') {
       const quoted = value => JSON.stringify(value);
       const envLines = Object.entries(env).map(([key, value]) => `${key} = ${quoted(value)}`).join('\n');

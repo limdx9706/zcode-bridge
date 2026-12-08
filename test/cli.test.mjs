@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -203,4 +204,33 @@ test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --d
   assert.equal(JSON.parse(config.stdout).mcpServers.zcode_bridge.env.ZCODE_HUB_DEVICE, 'dev-x');
   assert.match((await run(['mcp-config', '--transport', 'hub', '--format', 'toml', '--device', 'dev-x'])).stdout, /ZCODE_HUB_DEVICE = "dev-x"/);
   assert.equal((await run(['mcp-config', '--transport', 'hub', '--format', 'toml'])).stdout.includes('ZCODE_HUB_DEVICE'), false);
+});
+
+test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路径回显、幂等重跑不写）；--client 预览不落盘', () => {
+  const { mkdtempSync, existsSync, readFileSync, rmSync } = fsSync;
+  const home = mkdtempSync(path.join(os.tmpdir(), 'zcode-mcp-cli-'));
+  try {
+    const env = { ...baseEnv, HOME: home, ZCODE_REMOTE_HOME: path.join(home, 'creds') };
+    const preview = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
+    assert.equal(preview.status, 0, preview.stderr);
+    const previewOut = JSON.parse(preview.stdout);
+    assert.equal(previewOut.client, 'codex');
+    assert.match(previewOut.file, /\.codex[/\\]config\.toml$/);
+    assert.equal(previewOut.existed, false);
+    assert.equal(existsSync(previewOut.file), false, '预览不写文件');
+    assert.equal(previewOut.entry.command, process.execPath, '预览给出将要写入的条目');
+
+    const applied = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
+    assert.equal(applied.status, 0, applied.stderr);
+    const out = JSON.parse(applied.stdout);
+    assert.equal(out.changed, true);
+    assert.equal(out.backup, null, '新文件无备份');
+    assert.match(readFileSync(out.file, 'utf8'), /tool_timeout_sec = 10800/, '超时与等待上限同源（毫秒→秒）');
+
+    const again = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
+    assert.equal(JSON.parse(again.stdout).changed, false, '幂等：无变化不写');
+    const bad = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'vscode', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
+    assert.equal(bad.status, 1);
+    assert.equal(JSON.parse(bad.stderr).ok, false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
