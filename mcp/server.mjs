@@ -16,7 +16,7 @@ export function createRpcHandler(bridge) {
     const { id, method, params } = message;
     let result;
     if (method === 'initialize') result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.5.0' } };
+      capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.6.0' } };
     else if (method === 'ping') result = {};
     else if (method === 'tools/list') result = { tools: TOOLS };
     else if (method === 'resources/list') result = { resources: [] };

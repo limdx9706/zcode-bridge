@@ -1,0 +1,223 @@
+// 统一执行等待引擎行为测试（0.6.0，验收矩阵见 docs/MCP-WAIT-INTEROP-PLAN-20261208.md 第 6 节）。
+// 读者全部注入假实现——不触真实桌面；时钟用可控 now 注入。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createExecutionWait, sliceFresh, quiescenceStamp, resultOf } from '../lib/execution-wait.mjs';
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** 摘要行构造（与 lib/terminal.mjs summarizeMessage 同形状）。 */
+const row = (id, role, text, { completed = 2, tools, sourceCommandId, parent } = {}) => ({
+  id, role, created: 1, completed, text, tools: tools ?? [], reasoningChars: 0,
+  ...(sourceCommandId ? { sourceCommandId } : {}), ...(parent ? { parentMessageId: parent } : {}),
+});
+const withRegistry = (entries = [], overrides = {}) => createExecutionWait({
+  load: () => entries,
+  persist: () => {},
+  ...overrides,
+});
+const registerSend = (engine, { sessionId = 'sess_a', inputId = 'cmd-1', afterId = 'old', mode = 'send' } = {}) =>
+  engine.register({ session_id: sessionId, workspace: '/w', input_id: inputId, after_message_id: afterId, mode, confirmed: true });
+
+test('W01 投递身份：注册幂等（同 session+inputId 同句柄）；unknown（回执未确认）不判成功', async () => {
+  const engine = withRegistry();
+  const a = registerSend(engine, { inputId: 'cmd-1' });
+  const b = registerSend(engine, { inputId: 'cmd-1' });
+  assert.equal(a.operation_id, b.operation_id, '同一次输入重复注册返回同一句柄');
+  assert.notEqual(a.operation_id, registerSend(engine, { inputId: 'cmd-2' }).operation_id);
+  const unconfirmed = engine.register({ session_id: 'sess_b', input_id: 'cmd-x' });
+  assert.equal(unconfirmed.state, 'unknown', '发送回执未确认 → unknown');
+  const outcome = await engine.wait({}, unconfirmed.operation_id, { budgetMs: 250 });
+  assert.equal(outcome.status, 'unknown');
+  assert.match(outcome.message, /不要重发/);
+});
+
+test('W04 真实终态：静默 + 工具收尾 + 权威分类才算完成；阶段性文本不算', async () => {
+  const engine = withRegistry();
+  const op = registerSend(engine, { inputId: 'cmd-1', afterId: 'old' });
+  let state = { running: true, pending: [] };
+  const history = [
+    row('old', 'assistant', '旧的回复'),
+    row('u1', 'user', '问题', { sourceCommandId: 'cmd-1' }),
+    // 阶段性文本：标记 completed 但还有工具在跑
+    row('a1', 'assistant', '先做了一半', { completed: 2, tools: [{ tool: 'Bash', status: 'running' }] }),
+  ];
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: history }),
+    readState: async () => {
+      const last = history.at(-1);
+      state = { running: last.tools.some(tool => tool.status === 'running'), pending: [] };
+      return state;
+    },
+  };
+  const mid = await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(mid.status, 'working', '阶段性文本（工具在跑）不得结算');
+  assert.equal(mid.wait_timed_out, true);
+
+  // 工具收尾 + 静默 → 权威分类运行中为 false → completed
+  history.push(row('a2', 'assistant', '全部完成', { completed: 3, tools: [{ tool: 'Bash', status: 'completed' }] }));
+  const done = await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(done.status, 'completed');
+  assert.equal(done.result.text, '全部完成');
+  assert.equal(done.wait_timed_out, false);
+});
+
+test('W04 pending 优先于完成：静默时有 pending → input_required 而非 completed', async () => {
+  const engine = withRegistry();
+  const op = registerSend(engine, { inputId: 'cmd-q' });
+  const pending = [{ interactionId: 'it-1', kind: 'userInput', prompt: '继续吗' }];
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u1', 'user', '做', { sourceCommandId: 'cmd-q' }),
+      row('a1', 'assistant', '要继续吗？', { completed: 3 }),
+    ] }),
+    readState: async () => ({ running: false, pending }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(out.status, 'input_required');
+  assert.equal(out.pending[0].interactionId, 'it-1');
+});
+
+test('W04 后续新任务不串旧句柄：边界止于下一条用户行', () => {
+  const messages = [
+    row('u1', 'user', '第一问', { sourceCommandId: 'cmd-1' }),
+    row('a1', 'assistant', '第一答', { completed: 3 }),
+    row('u2', 'user', '第二问', { sourceCommandId: 'cmd-2' }),
+    row('a2', 'assistant', '第二答', { completed: 4 }),
+  ];
+  const { fresh, inputFound } = sliceFresh(messages, { inputId: 'cmd-1' });
+  assert.equal(inputFound, true);
+  assert.deepEqual(fresh.map(m => m.id), ['a1'], '旧句柄只围住本次回合');
+  const stamp = quiescenceStamp(fresh);
+  assert.ok(stamp, '旧结果已静默可结算');
+  assert.equal(resultOf(fresh).text, '第一答');
+});
+
+test('W02 等待边界：预算耗尽仍 working + 可同句柄续等；结果可重复读取且不重投', async () => {
+  let history = [
+    row('u1', 'user', '做', { sourceCommandId: 'cmd-s' }),
+    row('a1', 'assistant', '进行中', { completed: 2, tools: [{ tool: 'Bash', status: 'running' }] }),
+  ];
+  let state = { running: true, pending: [] };
+  let historyReads = 0;
+  const engine = withRegistry();
+  const op = registerSend(engine, { inputId: 'cmd-s' });
+  const readers = {
+    readHistory: async () => { historyReads += 1; return { ok: true, messages: history }; },
+    readState: async () => state,
+  };
+  const first = await engine.wait(readers, op.operation_id, { budgetMs: 400 });
+  assert.equal(first.status, 'working');
+  assert.equal(first.wait_timed_out, true);
+  assert.match(first.message, /继续等待/);
+
+  // 底层任务完成（等待超时不停止执行）
+  history = [...history, row('a2', 'assistant', '完成了', { completed: 5 })];
+  state = { running: false, pending: [] };
+  const second = await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(second.status, 'completed');
+  assert.equal(second.result.text, '完成了');
+  const third = await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(third.status, 'completed');
+  assert.equal(third.result.text, '完成了', '重复等待返回缓存结果');
+  const readsBefore = historyReads;
+  await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(historyReads, readsBefore, '终态缓存后不再读上游（不重新执行）');
+});
+
+test('W03 inputId 迟到：边界静默多轮确认后接受（缺 sourceCommandId 的桌面行为不挂死）', async () => {
+  const engine = withRegistry();
+  const op = registerSend(engine, { inputId: 'cmd-x', afterId: 'old' });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('old', 'assistant', '旧消息'),
+      row('u1', 'user', '做'), // 无 sourceCommandId（迟到/缺标记）
+      row('a1', 'assistant', '结果', { completed: 3 }),
+    ] }),
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 5000 });
+  assert.equal(out.status, 'completed', 'inputId 缺失时按边界降级接受');
+  assert.equal(out.result.text, '结果');
+});
+
+test('W03 瞬态读取失败保留句柄：断连/换代不结算、预算兜底', async () => {
+  const engine = withRegistry();
+  const op = registerSend(engine, { inputId: 'cmd-t' });
+  let failing = true;
+  const readers = {
+    readHistory: async () => { if (failing) throw Object.assign(new Error('upstream disconnected'), { code: 'upstream-disconnected' }); return { ok: true, messages: [] }; },
+    readState: async () => ({ running: true, pending: [] }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 350 });
+  assert.equal(out.status, 'working');
+  assert.equal(out.wait_timed_out, true);
+  failing = false;
+  // 恢复后同句柄可继续
+  const recovered = engine.get(op.operation_id);
+  assert.ok(recovered, '瞬态失败不清句柄');
+});
+
+test('W05 预算分层：操作 TTL 过期报错；结果超结果 TTL 只声明过期不误配', async () => {
+  let clock = 1_000_000;
+  const persisted = [];
+  const engine = createExecutionWait({
+    now: () => clock,
+    persist: rows => { persisted.length = 0; persisted.push(...rows); },
+    operationTtlMs: 10_000,
+    resultTtlMs: 1_000,
+    pollStartMs: 5, pollMaxMs: 10,
+  });
+  const op = engine.register({ session_id: 'sess_ttl', input_id: 'c1', confirmed: true });
+  assert.ok(persisted.length >= 1, '注册即落盘');
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [row('u', 'user', '做', { sourceCommandId: 'c1' }), row('a', 'assistant', '答案', { completed: 2 })] }),
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  const done = await engine.wait(readers, op.operation_id, { budgetMs: 200 });
+  assert.equal(done.status, 'completed');
+  clock += 2_000; // 结果 TTL 过期、操作 TTL 未过
+  const expiredResult = engine.get(op.operation_id);
+  assert.equal(expiredResult.state, 'completed');
+  assert.equal(expiredResult.result, null);
+  assert.equal(expiredResult.result_expired, true);
+  clock += 20_000; // 操作 TTL 过期 → 句柄消失
+  assert.equal(engine.get(op.operation_id), null);
+  await assert.rejects(() => engine.wait(readers, op.operation_id, { budgetMs: 100 }), /operation-unknown|不存在/);
+});
+
+test('W05 结果截断：长文本截断并声明完整性，指引读取全文', async () => {
+  const engine = withRegistry([], { summaryMaxChars: 50, pollStartMs: 5, pollMaxMs: 10 });
+  const op = registerSend(engine, { inputId: 'c-long' });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-long' }),
+      row('a', 'assistant', 'x'.repeat(500), { completed: 2 }),
+    ] }),
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 2000 });
+  assert.equal(out.result.truncated, true);
+  assert.equal(out.result.text.length, 50);
+  assert.equal(out.result.totalChars, 500);
+  assert.match(out.result.fullTextHint, /zcode_read_session/);
+});
+
+test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
+  const engine = withRegistry({ pollStartMs: 5, pollMaxMs: 10 });
+  const op = registerSend(engine, { inputId: 'c-q' });
+  let versions = 0;
+  const readers = {
+    readHistory: async () => {
+      versions += 1;
+      // 每次轮询文本都变（仍在流式输出）：永远不静默
+      return { ok: true, messages: [
+        row('u', 'user', '做', { sourceCommandId: 'c-q' }),
+        row('a', 'assistant', `流式 ${versions}`, { completed: versions % 2 ? 2 : null }),
+      ] };
+    },
+    readState: async () => ({ running: true, pending: [] }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 400 });
+  assert.equal(out.status, 'working', '文本持续变化时不得结算');
+});

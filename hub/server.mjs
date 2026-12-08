@@ -16,8 +16,9 @@ import { createObserver, assembleObserveReport } from './observe.mjs';
 import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
+import { createExecutionWait, isOperationId } from '../lib/execution-wait.mjs';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -341,7 +342,8 @@ const targetsSummary = () => targetStore.list().map(target => ({
   provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
 }));
 /** 新工具/新路由能力（S5 起随版本对外声明；旧客户端可据此判断 hub 是否支持）。 */
-const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: true });
+/** wait（0.6.0）：POST /v1/operations/wait 的独立等待路由；旧客户端按 capabilities 判断。 */
+const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: true, wait: true });
 /** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
 const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
@@ -449,7 +451,27 @@ const handleDeleteTarget = url => {
   return [200, { ok: true, defaultTarget: targetStore.defaultRef(), targets: targetsSummary() }];
 };
 
-const service = createSessionService();
+// ---------- 统一执行等待引擎（0.6.0，W01/W03/W05） ----------
+// waiter 的读取走后台优先级 + 同 key 合并（DEV-09）：多个 waiter / 页面刷新共享一次上游读取，
+// 不占调度独占位、不做 full 历史轮询。句柄落盘 DATA_DIR/operations.json——hub 重启后按原句柄续等
+// （发送回执未确认的句柄载入为 unknown，绝不自动重发）。等待时机在 HTTP 处理层（队列外）。
+const waitEngine = createExecutionWait({ file: path.join(DATA_DIR, 'operations.json') });
+const hubEngine = {
+  register: fields => waitEngine.register(fields),
+  get: operationId => waitEngine.get(operationId),
+  wait: async (_binder, operationId, options = {}) => {
+    const entry = waitEngine.get(operationId);
+    if (!entry) throw Object.assign(new Error(`等待句柄不存在：${operationId}`), { code: 'operation-unknown' });
+    const targetCtx = contextFor(entry.target);
+    return waitEngine.wait({
+      readHistory: op => targetCtx.up.callRead(`hist-summ:${op.session_id}`, 20,
+        environment => service.history(environment, { session_id: op.session_id, limit: 60 })),
+      readState: op => targetCtx.up.call(10,
+        environment => service.inspect(environment, { session_id: op.session_id })),
+    }, operationId, options);
+  },
+};
+const service = createSessionService({ engine: hubEngine });
 const phoneReadCall = (ctx, key, task) => ctx.up.callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
 const listTask = query => async environment => [200, await service.list(environment, {
   workspace: query.get('workspace') || '', q: query.get('q') || '',
@@ -481,58 +503,38 @@ const handleSend = (sessionId, body, role, ctx) => {
   const text = String(body?.text ?? '');
   if (!text.trim() || text.length > 100000) return Promise.resolve([400, { ok: false, error: 'invalid-text' }]);
   const waitSeconds = Math.min(300, Math.max(0, Number(body?.wait_seconds ?? body?.waitSeconds) || 0));
-  // FIX-09（INV-04）：提交是队列里的短任务；模型回复等待在队列外轮询——
-  // 每次轮询是独立入队的短任务，Codex 请求可在轮询间隙插队，不占执行位。
+  // FIX-09（INV-04）：提交是队列里的短任务；回复等待在队列外——0.6.0 起经统一等待引擎
+  // （W03：轻量摘要读取 + 自适应退避 + 后台优先级合并；删除本函数里的 full-200 轮询副本）。
+  // 每次受理都注册稳定句柄：wait=0 也可稍后 POST /v1/operations/wait 续等（W01）。
   return (async () => {
     const submitted = await call(environment => service.submitSend(environment, {
       session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
-      wait_seconds: waitSeconds,
+      wait_seconds: 0, target: ctx.ref, // 句柄登记所属目标：续等时按原目标路由（设备/窗口隔离，W05）
     }));
     if (!submitted.ok) return [200, submitted];
     let reply = null;
     if (waitSeconds > 0) {
-      const poll = () => call(environment => service.history(environment, {
-        session_id: sessionId, limit: 200, full: true,
-      }));
-      const deadline = Date.now() + waitSeconds * 1000;
-      const started = Date.now();
-      let lastStable = null;
-      let sameCount = 0;
-      const inputId = submitted.inputId;
-      const afterMessageId = submitted.afterMessageId;
-      reply = { status: 'timeout' };
-      while (Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, Math.min(3000, Math.max(0, deadline - Date.now()))));
-        let value;
-        try {
-          value = await poll(); // service.history 结果（每次轮询独立入队，不占执行位）
-        } catch { continue; }
-        // 复用 waitForReply 的对账规则（以 inputId 关联本次输入，边界之后才算本次回复）
-        const messages = Array.isArray(value?.messages) ? value.messages : [];
-        let raw = messages;
-        if (inputId) {
-          const userIndex = raw.findIndex(message => message.info?.role === 'user' &&
-            [message.info?.metadata?.inputIntent?.sourceCommandId,
-              message.info?.metadata?.conversationInputIntent?.sourceCommandId].includes(inputId));
-          if (userIndex < 0) continue;
-          const userId = raw[userIndex].info.messageId ?? raw[userIndex].info.id;
-          const nextUser = raw.findIndex((message, index) => index > userIndex && message.info?.role === 'user');
-          raw = raw.slice(userIndex + 1, nextUser < 0 ? undefined : nextUser)
-            .filter(message => message.info?.parentMessageId === undefined || message.info.parentMessageId === userId);
-        }
-        const summarized = raw.map(summarizeMessage);
-        const boundary = afterMessageId ? summarized.findIndex(message => message.id === afterMessageId) : -1;
-        const fresh = boundary >= 0 ? summarized.slice(boundary + 1) : summarized;
-        const last = fresh.at(-1) ?? null;
-        const stamp = last && last.role === 'assistant' && last.text.trim() && last.completed ? `${last.id}:${last.text.length}` : null;
-        sameCount = stamp && stamp === lastStable ? sameCount + 1 : 0;
-        lastStable = stamp;
-        if (sameCount >= 1) { reply = { status: 'replied', ...last }; break; }
-      }
-      if (reply.status === 'timeout') reply.waitedMs = Date.now() - started;
+      const outcome = await hubEngine.wait(null, submitted.operation_id, { budgetMs: waitSeconds * 1000 });
+      reply = outcome.status === 'completed' && outcome.result
+        ? { status: 'replied', ...outcome.result }
+        : { status: 'timeout', ...(outcome.wait_timed_out ? { waitedMs: outcome.elapsed_ms } : {}) };
     }
-    return [200, { ok: true, session: submitted.session, mode: submitted.mode, ack: submitted.ack, reply }];
+    return [200, { ok: true, session: submitted.session, mode: submitted.mode, ack: submitted.ack,
+      reply, operation_id: submitted.operation_id }];
   })();
+};
+
+// 独立等待路由（W02 服务端面）：codex/phone 令牌皆可用；只读等待（不改协作模式、不创建模型回合）。
+// HTTP 超时 = 等待预算 + 槽位余量；预算耗尽返回 ok:true + status=working + wait_timed_out=true（可续等）。
+const handleOperationWait = async (body, ctx) => {
+  const operationId = body?.operation_id;
+  if (!isOperationId(operationId)) return [400, { ok: false, error: 'invalid-operation-id' }];
+  const timeoutMs = Math.min(Math.max(Number(body?.timeout_ms) > 0 ? Number(body.timeout_ms) : 45_000, 250), 120_000);
+  const entry = hubEngine.get(operationId);
+  if (!entry) return [404, { ok: false, error: 'operation-unknown',
+    message: '等待句柄不存在：句柄属于登记它的传输侧（hub 重启后可按落盘句柄续等；direct 句柄请走 direct）' }];
+  const outcome = await engine.wait(null, operationId, { budgetMs: timeoutMs, requestedBudgetMs: Number(body?.timeout_ms) || null });
+  return [200, outcome];
 };
 
 // ---------- HTTP ----------
@@ -814,6 +816,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await callFor(role, await resolveContext(url, body))(environment => service.create(environment, body)));
     }
 
+    if (route === 'POST /v1/operations/wait') {
+      const ctx = await resolveContext(url, body);
+      const result = await handleOperationWait(body, ctx);
+      return send(res, ...result);
+    }
     const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
