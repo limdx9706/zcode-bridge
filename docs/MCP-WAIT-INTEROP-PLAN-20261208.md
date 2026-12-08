@@ -227,3 +227,31 @@ R1–R7 修复有效。R8、R9 修复后重新验收，通过后进入第二阶�
 ### 8.9 第一阶段结论
 
 **第一阶段（W01–W06）验收通过。** 提交范围 `13a67d9`…`af6d14a`。可进入第二阶段（W07/W08）。
+
+
+### 8.10 第二阶段验收记录（提交 `df1ba4c` / `a607a2f`，0.7.0）
+
+独立重跑 `npm test` 164/164 通过。协议适配器定向复现 7 组：
+
+| # | 场景 | 结果 | 判定 |
+|---|---|---|---|
+| T1 | 协商门：modern+声明→true；modern 未声明→false；旧日期+声明→false | 通过 |
+| T2 | 逐请求门：send+_meta→task；send 无 _meta→内联；wait 工具→内联；未协商→内联 | 通过 |
+| T3 | create→`resultType:task`+pollIntervalMs 2000+ttlMs 24h；get(working)→`complete`+working；get(completed)→内联 result+structuredContent；cancel→跟踪取消；再 get→cancelled | 通过 |
+| T4 | 未知 taskId → -32001 | 通过 |
+| T5 | failed → error.message=last_error，无 result 字段 | 通过 |
+| T6 | input_required → inputRequests | 通过 |
+| T7 | 带 progressToken 的任务终态恰好发 1 条 notifications/progress（token 回带） | 通过 |
+
+审读中排除的疑点：`working` 时 `resultType: 'complete'` 符合 SEP-2663（参考 fastmcp models.py:113 “tasks/get 本身即 complete”）；`tasks/cancel` 只取消跟踪不停止执行，与 README 声明及 zcode_wait 取消语义一致。
+
+e2e 全链路（真实 stdio MCP 子进程 → 真实 hub）：2026-07-28 握手宣告扩展 → tasked send → CreateTaskResult → tasks/get 至 completed → 内联 reply → 终态 progress 通知恰好 1 条。
+
+### 8.11 第二阶段结论
+
+**第二阶段（W07/W08）验收通过。** 范围限制如实声明：可任务工具仅 `zcode_send_message`；`tasks/update` 不支持；W08 仅验证服务端通知可达，未对任何第三方 harness 实测自动唤醒。
+
+### 8.12 待用户决定
+
+- **部署**：生产 hub 仍为 0.5.0。0.6.0 + 0.7.0 共 8 个功能提交（`13a67d9`…`a607a2f`）未发布。部署/共享 hub 重启沿用原会话授权。
+- **真实 harness 矩阵**：Codex Desktop（zcode_bridge MCP）路径有配置、未实测；FastMCP 等第三方客户端未安装。若要声明跨 harness 兼容，需补实测。
