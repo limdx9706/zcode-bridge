@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createBridge } from '../lib/bridge.mjs';
+import { createBridge, validateTool } from '../lib/bridge.mjs';
 import { createSessionService } from '../lib/session-service.mjs';
 import { summarizeMessage, waitForReply } from '../lib/terminal.mjs';
 
@@ -150,13 +150,16 @@ test('旧 hub 的 zcode_wait：404 → hub-upgrade-required（0.6.0），不静�
 
 test('zcode_wait 参数校验：句柄形状、预算边界（校验失败返回 ok:false，不触网不落 direct）', async () => {
   const bridge = createBridge({ env: {}, config: config(), connect: () => { throw Error('must not connect'); } });
+  // P1：上限默认 10_800_000（ZCODE_WAIT_MAX_MS 可调）——旧的 120000 边界同步上移
   for (const args of [{ operation_id: 'nope' }, { operation_id: 'op_123' },
     { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 100 },
-    { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 200000 }]) {
+    { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 10_800_001 }]) {
     const failed = await bridge.call('zcode_wait', args);
     assert.equal(failed.ok, false, `应拒绝：${JSON.stringify(args)}`);
     assert.equal(failed.error, 'invalid-arguments');
   }
+  // 上限值本身必须通过校验（bridge.call 会继续走到传输层，这里直接断言校验函数不抛）
+  assert.doesNotThrow(() => validateTool('zcode_wait', { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 10_800_000 }));
 });
 
 test('hub 发送网络失败不重发、不切 direct；重定向/非JSON失败可辨认', async t => {
