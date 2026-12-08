@@ -509,10 +509,11 @@ P2（违反既定官方视觉/交互标准的非阻断问题）、ENV（环境/�
   之后传输层回到 paired 时走 `onStateChange` 的 `paired` 分支调用 `bootstrapPairedSession()` **不带 preferred target**
   （带目标的调用只在 `recoverVisibleSession` 的成功路径上），于是按 desktop 上报的 mobileViewState 落在首页。
   hub 侧行为符合官方契约：上游断开瞬间先送达 bridge-degraded 再同步 waiting，恢复后推 matched，页面全程无人工干预。
-- fixDirection: 页面侧——`paired` 转移处的 `bootstrapPairedSession()` 带上 `currentWorkspaceKey` / `currentTaskId`
-  作为 preferred target（hub 无需改动）。
-- evidence: PW-H10 attempt-09…11（landing=home-draft ×3，reconnectMs≈3010）；生产 DEF-021 验收的两次切断均在 15s 内恢复、回到原会话。
-- status: OPEN（待页面重建时修复）
+- fix（0.5.0 页面，5883534 + e901a41）: `paired` 转移处的 `bootstrapPairedSession()` 带上 `currentWorkspaceKey` /
+  `currentTaskId` 作为 preferred target（首次配对无目标时行为不变；hub 无需改动）。
+- evidence: PW-H10 attempt-09…11（修复前 landing=home-draft ×3）；全量回归用新页面复跑 H10 →
+  **landing=session**（reconnectMs≈3010），恢复后直接回到原会话并收到增量；生产 DEF-021 验收的两次切断均在 15s 内恢复、回到原会话。
+- status: FIXED（0.5.0，2026-12-08）
 
 ### ### 过程记录 · 2026-12-08 生产验收脚本打开了执行会话（只读）
 

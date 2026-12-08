@@ -12,7 +12,7 @@
 | pnpm | 全局 11.24.0；官方工作区按 packageManager 用 10.33.2 |
 | Chrome（独立 Playwright） | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`（158） |
 | Playwright 模块 | **已项目化锁定**（FIX-05，2026-12-04）：`package.json` devDependencies `playwright@1.65.2` + `package-lock.json`；`npm ci` 可复现，不再依赖 npx 缓存（旧缓存路径仅作历史参考） |
-| 官方 UI 检出（缓存） | `/private/tmp/zcode-web-build/repo` @ a4b44451（临时目录，DEV-01 会固定正式来源；注意其工作区有未提交改动：pnpm-lock.yaml 修改 + packages/bridge-mobile/ 未跟踪——重建来源校验见 FIX-05/RVT-09） |
+| 官方 UI 检出（缓存） | `/private/tmp/zcode-web-build/repo` = fork `limdx9706/ZCode@bridge-mobile`（/tmp 会被重启清空，`web/build-web.sh` 会自动重新克隆；构建产物回填 `hub/web-dist/` 并写入 build-info.json） |
 | 截图读取 | `node` 无关；`bin-derived/screenshot-reader`（由 `swiftc -O tools/screenshot-reader.swift -o bin-derived/screenshot-reader` 编译；重编译命令同左） |
 
 项目根目录：`/Users/lidongxin/Desktop/杂事/zcode-remote-bridge`（下称 `$ROOT`）。

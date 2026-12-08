@@ -194,7 +194,7 @@ try {
   cdp.on('Network.webSocketFrameReceived', onFrame('hub→page'));
   cdp.on('Network.requestWillBeSent', e => {
     const url = new URL(e.request.url);
-    if (!/\.(js|css|woff2?|png|svg|wasm|ttf|ico|webmanifest|map)$/.test(url.pathname) && !url.pathname.startsWith('/v1/assets/')) {
+    if (!/\.(js|css|woff2?|png|svg|wasm|ttf|ico|webmanifest|map)$/.test(url.pathname) && !url.pathname.startsWith('/v1/assets/') && url.pathname.startsWith('/') && !url.pathname.includes(',') && !url.pathname.includes('%3c')) {
       pendingHttp.set(e.requestId, { t: now(), path: url.pathname, host: url.hostname });
     }
   });
