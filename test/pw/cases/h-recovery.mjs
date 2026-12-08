@@ -255,6 +255,77 @@ export default [
     },
   },
   {
+    id: 'PW-H10', env: '受控；上游被动丢失且离线 20s', modes: ['controlled'], devId: 'DEV-06',
+    setup: '会话已打开；hub→桌面的上游被动断开，设备 20s 后才回到在线',
+    summary: '上游被动丢失（对应桌面关远控 / 断网）超过页面桥重建重试预算（1s+2s+5s）与单次等待窗口（15s）后恢复',
+    expected: 'hub 瞬间降级页面桥并同步 waiting；页面停在非终态等待——会话内容还在、不进失败页、不需要点"重新连接"；上游恢复后页面自动恢复到可用状态（回到原会话或首页，落点如实记录）并继续收到增量',
+    stackOptions: { channelsFactory: withTasks() },
+    timeoutMs: 180_000,
+    async fn(t) {
+      const { page } = t;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('H 组任务');
+      await t.seeText('夹具助手回复一');
+      const mark = t.stack.hubLog.length;
+      // 上游被动断开 + 设备离线 20s
+      t.stack.devices[0].relay.setOnline(false);
+      t.stack.devices[0].relay.kick();
+      await page.waitForTimeout(20_000);
+      const bodyDuring = (await t.bodyText()).replace(/\s+/g, ' ');
+      t.ev.observe('h10.bodyDuring', bodyDuring.slice(0, 240));
+      await t.shot('during-outage');
+      if ((await page.getByText('夹具助手回复一').count()) === 0) {
+        throw new Error(`离线期间会话内容消失（进了失败页/加载页）：${bodyDuring.slice(0, 160)}`);
+      }
+      // hub 对被动断连有感应：不靠任何页面/HTTP 触发就在后台重连
+      const logDuring = t.stack.hubLog.slice(mark).join('');
+      t.ev.observe('h10.hubSensedLoss', logDuring.includes('上游连接被动断开'));
+      if (!logDuring.includes('上游连接被动断开')) throw new Error('hub 未感知上游被动断开（DEF-021）');
+      if (logDuring.includes('后台重连停止')) throw new Error('离线期间后台重连停止');
+      // 设备回到在线 → hub 后台重连 → 页面自行重建桥（不刷新、不点"重新连接"、不进失败页）
+      const backOnlineAt = Date.now();
+      t.stack.devices[0].relay.setOnline(true); // 夹具按 1/2/4/8s 退避轮询设备在线
+      const sinceMark = () => t.stack.hubLog.slice(mark).join('');
+      let reconnected = false;
+      for (const deadline = Date.now() + 90_000; Date.now() < deadline;) {
+        const log = sinceMark();
+        const connected = log.lastIndexOf('已连接：desktop=');
+        if (connected >= 0 && log.lastIndexOf('bridge open for') > connected) { reconnected = true; break; }
+        await page.waitForTimeout(500);
+      }
+      if (!reconnected) throw new Error(`设备回到在线后 90s 内 hub 未重连或页面未重建桥：${sinceMark().slice(-400)}`);
+      t.ev.observe('h10.reconnectMs', Date.now() - backOnlineAt);
+      await t.shot('after-reconnect');
+      // 增量可见性。落点两种都合法并如实记录：回到原会话则直接可见；落在首页草稿视图——官方后台
+      // 恢复在超窗后调用 bootstrapPairedSession() 不带原目标（页面侧事实，记为 OBS-05）——则回到任务后可见。
+      t.stack.state.appendRows('sess_hhgroup1', [
+        { turnId: 'msg_h10_after', kind: 'assistantText', assistantResponseId: 'resp_h10_after', text: 'H10 恢复后增量', state: 'complete', actions: { canFork: true } },
+      ]);
+      const increment = page.getByText('H10 恢复后增量');
+      const homeList = page.getByText('任务列表', { exact: true });
+      const homeDraft = page.getByRole('button', { name: '返回任务首页' });
+      let landing = null;
+      for (const deadline = Date.now() + 60_000; Date.now() < deadline && landing === null;) {
+        if ((await page.getByRole('button', { name: '重新连接' }).count()) > 0) {
+          throw new Error(`长离线后页面停在失败态（出现"重新连接"按钮）：${(await t.bodyText()).replace(/\s+/g, ' ').slice(0, 160)}`);
+        }
+        if ((await increment.count()) > 0) landing = 'session';
+        else if ((await homeList.count()) > 0) landing = 'home-list';
+        else if ((await homeDraft.count()) > 0) landing = 'home-draft';
+        else await page.waitForTimeout(500);
+      }
+      if (landing === null) throw new Error('恢复后 60s 内既未收到增量也未落首页');
+      t.ev.observe('h10.landing', landing);
+      if (landing !== 'session') {
+        await backToTask(t, page, 'H 组任务');
+        await increment.waitFor({ timeout: 60_000 });
+      }
+      t.ev.observe('h10.recoveredWithoutReload', true); // 全程无刷新、未点"重新连接"
+      await t.shot('after-long-outage');
+    },
+  },
+  {
     id: 'PW-H05', env: '受控；重连始终失败', modes: ['controlled'], devId: 'DEV-16',
     setup: '会话已打开；恢复链路持续失败',
     summary: '等到配置的恢复预算耗尽，再点击重试',
@@ -435,13 +506,18 @@ export default [
       t.ev.observe('h09.baselineRefs', baselineRefs);
       // 关闭全部手机页面
       for (const wrap of pages) await wrap.page.close();
-      // ws2 关闭 → gateway dispose → broker.dropClient：引用摘除是同步记账，归零的订阅向上游退订
+      // ws2 关闭 → gateway dispose → broker.dropClient：引用摘除是同步记账，归零的订阅向上游退订。
+      // 数据层的引用（codex-*，OBS-04 起经 broker 托管）按官方语义在最后一次释放后保留 30s 空闲期，
+      // 期满随层销毁摘除——页面引用必须立即归零，总引用在空闲窗口内归零。
       let afterRefs = baselineRefs;
-      for (let waitRound = 0; waitRound < 6; waitRound += 1) {
+      let pageRefs = -1;
+      for (let waitRound = 0; waitRound < 15; waitRound += 1) {
         await t.sleep(3000);
         const after = await t.adminObserve();
         afterRefs = (after?.subscriptions ?? []).reduce((sum, sub) => sum + (sub.refs?.length ?? 0), 0);
+        pageRefs = (after?.subscriptions ?? []).reduce((sum, sub) => sum + (sub.refs ?? []).filter(ref => String(ref).startsWith('page-')).length, 0);
         t.ev.observe(`h09.refsAfter${(waitRound + 1) * 3}s`, afterRefs);
+        if (pageRefs !== 0) break;
         if (afterRefs === 0) break;
       }
       // Codex 仍可读写（核心断言：清理不停止其他用户目标）
@@ -449,8 +525,9 @@ export default [
       t.ev.observe('h09.codexStillOk', read.ok === true);
       if (!read.ok) throw new Error('清理手机页面后 Codex 读取失败');
       t.ev.observe('h09.refsReleased', afterRefs === 0);
-      // 全部手机页面关闭后订阅引用必须归零（页面断开即释放；归零的订阅向上游退订）
-      if (afterRefs !== 0) throw new Error(`关闭全部手机页面后订阅引用未归零：baseline=${baselineRefs} after=${afterRefs}`);
+      // 全部手机页面关闭后：页面引用立即归零（页面断开即释放）；数据层空闲期结束后总引用归零，归零的订阅向上游退订
+      if (pageRefs !== 0) throw new Error(`关闭全部手机页面后页面订阅引用未归零：pageRefs=${pageRefs}`);
+      if (afterRefs !== 0) throw new Error(`关闭全部手机页面后订阅引用未在数据层空闲窗口内归零：baseline=${baselineRefs} after=${afterRefs}`);
       t.ev.observe('h09.upstreamUnsubscribes', t.stack.state.unsubscribes?.length ?? 0);
       if (!(t.stack.state.unsubscribes?.length > 0)) throw new Error('订阅引用归零后上游未收到退订');
       await t.shot('cleanup-done');

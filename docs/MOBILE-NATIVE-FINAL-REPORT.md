@@ -1,6 +1,6 @@
 # 原生手机远控：最终交付报告（DEV-19）
 
-**生成时间**: 2026-12-05（2026-12-07 增补 MCP/CLI 扩展 0.4.0）
+**生成时间**: 2026-12-05（2026-12-07 增补 MCP/CLI 扩展 0.4.0；2026-12-08 增补 0.4.3–0.4.5：订阅生命周期、上游断连恢复、数据层订阅并存）
 **交付提交**: ce3ac57（代码与报告交付基线；文档/脚本更正提交见 git log，§六-6/7）
 **生产页面构建**: buildId `f53a4cde900c-uia4b44451`（bridgeGitSha f53a4cde900c）
 **起点提交**: 90cae03（本轮 32+ 个提交，2639 文件 +16800/−1938）
@@ -49,10 +49,13 @@
 | DEF-019 (P2) | 设备列表在线状态被仍连着的上游连接覆盖（中继已报离线仍显示在线） | 13654ff（listDevices：有明确探测答案以它为准，全部无结论才回退连接快照） |
 | DEF-020 (P2) | 同一台电脑多窗口时手机页不弹窗口选择层、直连首个窗口（窗口二进不去） | 13654ff（页面设备端口把合并行展开成官方逐连接记录；/v1/devices 接口不变） |
 | DEF-018 (P2) | 页面归档/置顶/建工作区请求被 hub 静默丢弃（unrouted） | f9e6422（官方 action 通道透传 + /v1/admin/task-archive 批量端点；10 条远控 QA 测试会话归档 10/10、零误伤） |
+| DEF-021 (P2) | 上游桥被动丢失后 hub 不主动重连、页面停在错误态不自动恢复 | 9eda4c3（0.4.5；hub 接上游断连回调——瞬间降级页面桥并同步 waiting、有页面等待时后台持续重连、恢复后推 matched） |
+| OBS-04 | Codex 数据层直连订阅与页面托管订阅在同一上游连接上互相顶掉 | 9eda4c3（0.4.5；数据层订阅并入 broker，与页面共用一条上游订阅） |
+| OBS-03 | 桌面繁忙时动作回执 30s 超时，调用方无法判断动作是否生效 | 9eda4c3（0.4.5；超时后按任务树读回对账，回执给确定结论） |
 
 ## 五、交付物与复现命令
 
-- **测试**：`npm test`（76/76；含 22 条行为回归）
+- **测试**：`npm test`（118/118；含 22 条行为回归）
 - **PW 受控套件**：`node test/pw/run.mjs --group A..J --mode controlled`（零重试，逐项证据 `.local/mobile-native/<run>/PW-*/attempt-*/record.json`）
 - **live 子场景**：`node test/pw/run.mjs --case PW-xxx --mode live-desktop`（需 runbook §3 维护窗口）
 - **真实帧捕获**：`node tools/capture-real-frame.mjs`（快照契约基准）
@@ -64,8 +67,9 @@
 ## 六、遗留与限制（全部如实记录，无隐瞒）
 
 1. **DEF-015 (P2) 已闭环（0.4.3，2026-12-08）**：页面 reload 重进同会话空白——根因在 hub 订阅生命周期（页面断开清理未执行、共享订阅强制快照失败时回成功 ack、订阅 owner 身份截短碰撞、夹具 resync 归属校验恒 notOwned），修复与验收见 §七
-   **DEF-021 (P2 OPEN)**：上游桥被动丢失后 hub 不主动重连（未接 relay 的 onState），页面停在"upstream disconnected"错误态、硬故障恢复偶发不自动重连——修复前即存在（PW-H04 修复前 4/5、现约五成），与 0.4.3 的订阅修复无关；修复方向见缺陷台账
+   **DEF-021 (P2) 已闭环（0.4.5，2026-12-08）**：上游桥被动丢失后 hub 不主动重连——hub 接上游断连回调后瞬间降级页面桥、后台持续重连、恢复后推 matched；PW-H04 5/5，生产切断连接两次 10s 内自动恢复，见 §七
 2. **OBS-01（观察）**：pending 出现触发页面自动 stop，其后 resolve 走慢路径 ~30s（官方 UI 行为，hub 无阻塞）
+   **OBS-05（观察，2026-12-08）**：离线超过页面单次等待窗口（15s）后，页面自动恢复到可用状态但不落回原会话，而是落在首页草稿视图（官方后台恢复在超窗后 bootstrapPairedSession() 不带原目标）；hub 侧行为符合官方契约，修复方向在页面侧——paired 转移处带上当前 workspace / task 作为 preferred target
 3. **DEV-05 远程 scope**：workspaceIdentity/remoteSessionId 开桥拒（官方能力，未接通远程 host）——B07 保持 BLOCKED
 4. **D01/G01/G02 live 首跑超时已定性为瞬态（2026-12-05 生产复测）**：维护窗口首跑时桌面正忙活跃流式回合致打开慢；生产复测同一超长会话 **3.1s** 打开就绪、另一超长会话（监督会话）2.2s——非长会话固有瓶颈，桌面闲/轻载下正常
    **置顶定时任务行（DEF-017，5065b21）**：官方语义（desktop webRemoteControlManager.buildWorkspaceBridge）是导航 intent 走 prepareProjectWorkspace 按需挂载工作区、不要求预在窗口列表。hub 开桥校验已按此放行本地 scope + intent（taskId/taskHostId/project），无 intent 裸路径/远程 scope/跨目标隔离的拒绝语义保留；生产复验 open→ready、进入任务会话、历史全量渲染（截图+a11y），npm test 77/77
@@ -95,4 +99,6 @@
 - **评审修复（0.4.1，2026-12-07；已部署）**：作答前对照权威 pending 校验（多选数组、多题一次答多题、选项外 `invalid-option`、读不到 pending 即 `state-unavailable`）；按 `device_mid` 选设备取在线窗口；客户端用到 `device`/`include_state` 先核对 hub `capabilities`（旧 hub → `hub-upgrade-required`）；`mcp --device` 生效；status/devices 回执标注所选设备；stop `noop` ack → `not-running`。`npm test` 101/101、PW-J06/J09 PASS；外网 0.4.1 验收全过，回滚点 `rollback-20261207-v040`=0.4.0。
 - **MCP 路径全程完全访问（0.4.2，2026-12-07）**：MCP 新建会话直接以 yolo 建立，操作既有会话时若不在 yolo 且空闲则自动切 yolo（进行中不切，下一空闲轮生效）——工具调用不审批、不弹窗；permission 类 pending 不进 `include_state`/`awaiting-input`、`resolve_interaction` 对其回 `interaction-kind-unsupported` 不发命令，MCP 调用方只看到 userInput（AskUserQuestion）类。`npm test` 102/102；真实桌面补验：wool 多选/自由文本代答成功、调 Bash 跑 `date` 全程无 permission 弹窗。版本 0.4.2（hub/CLI/stdio/package 一致）。
 - **手机页模式切换 UI 移除（2026-12-07）**：手机页构建源从 `zai-org/ZCode` 固定提交切到自有 fork `limdx9706/ZCode@bridge-mobile`（main 每小时自动快进同步上游、补丁打在 bridge-mobile 分支）。fork 补丁移除 `ConversationComposer` 中 `V4ComposerModeSwitch` 渲染——composer 工具栏不再显示模式选择下拉菜单（build/guarded/yolo/plan），会话始终以 yolo（完全访问）运行（hub 0.4.2 服务端强制）。构建验证：`V4ComposerModeSwitch` 与 `ChatModeSwitchControl` 均被 tree-shake 出 bundle（0 引用）；buildId `0fa6eb6bedd5-ui6ee88b61`、`uiSource: limdx9706/ZCode@bridge-mobile`；浏览器体检 3 步全过（设备→首页→会话 2.3s），a11y 快照无模式选择元素。回滚 tag `rollback-pre-modeswitch`。
-- **页面断开释放订阅与重进恢复（0.4.3，2026-12-08；提交 13654ff，已部署）**：broker 对外导出 dropClient，引用 / 条目 / 帧源记账同步完成，归零的条目向上游退订；共享订阅的强制快照失败如实拒绝——上游判 notOwned 时作废条目、后来者按新订重建（新订阅自带首帧快照），原消费者的 resync 得到 notOwned 走官方"重新订阅"自愈；同 topic 并发首订串行化；订阅 owner 取完整 bridgeSessionId。同批修复 DEF-019（设备在线状态取中继探测答案）与 DEF-020（多窗口连接选择层，页面端口展开逐连接记录）。`npm test` 109/109；全量受控 PW 78 条执行 76 PASS / 2 FAIL（PW-C08、PW-H04），两条均已定性——C08 为用例竞态（任务行出现后首轮加载的后续刷新落在删除之后，加"等首页落定"前置后单独复跑 3/3 PASS）；H04 为既有的硬故障恢复缺口（DEF-021，修复前提交同样复现，单独复跑约五成通过）。此前两轮全量（13654ff 76/78；夹具修正后 75/78）的其余失败（D08/D10/G02/J07/J08）均已逐条处理并单独复跑 3/3 PASS；PW-H02 / H09 / G09 改为强断言。生产验收（tools/def015-prod-check.mjs，专用 QA 会话）：首次打开 4.6s、reload 后重进渲染 3.7s、第二个 tab 经共享订阅渲染 4.1s、全部关闭后订阅归零；新旧 hub 页面启动 A/B 同档。版本 0.4.3（13654ff）→ 0.4.4（d20ec30：强制快照的连接级失败按已排上处理，只对订阅级故障如实拒绝；夹具对齐桌面——定向快照、resync 身份只校验带回字段）；生产 0.4.4，页面 buildId d20ec30a247b-ui6ee88b61，回滚 tag `rollback-20261208-v042`（=0.4.2）。待修：DEF-021（上游桥被动丢失后 hub 不主动重连，硬故障恢复偶发）。观察项 OBS-03（桌面繁忙时动作通道回执缓慢）、OBS-04（Codex 数据层直接订阅，待专项验证）记入缺陷台账。
+- **页面断开释放订阅与重进恢复（0.4.3，2026-12-08；提交 13654ff，已部署）**：broker 对外导出 dropClient，引用 / 条目 / 帧源记账同步完成，归零的条目向上游退订；共享订阅的强制快照失败如实拒绝——上游判 notOwned 时作废条目、后来者按新订重建（新订阅自带首帧快照），原消费者的 resync 得到 notOwned 走官方"重新订阅"自愈；同 topic 并发首订串行化；订阅 owner 取完整 bridgeSessionId。同批修复 DEF-019（设备在线状态取中继探测答案）与 DEF-020（多窗口连接选择层，页面端口展开逐连接记录）。`npm test` 109/109；全量受控 PW 78 条执行 76 PASS / 2 FAIL（PW-C08、PW-H04），两条均已定性——C08 为用例竞态（任务行出现后首轮加载的后续刷新落在删除之后，加"等首页落定"前置后单独复跑 3/3 PASS）；H04 为既有的硬故障恢复缺口（DEF-021，修复前提交同样复现，单独复跑约五成通过）。此前两轮全量（13654ff 76/78；夹具修正后 75/78）的其余失败（D08/D10/G02/J07/J08）均已逐条处理并单独复跑 3/3 PASS；PW-H02 / H09 / G09 改为强断言。生产验收（tools/def015-prod-check.mjs，专用 QA 会话）：首次打开 4.6s、reload 后重进渲染 3.7s、第二个 tab 经共享订阅渲染 4.1s、全部关闭后订阅归零；新旧 hub 页面启动 A/B 同档。版本 0.4.3（13654ff）→ 0.4.4（d20ec30：强制快照的连接级失败按已排上处理，只对订阅级故障如实拒绝；夹具对齐桌面——定向快照、resync 身份只校验带回字段）；生产 0.4.4，页面 buildId d20ec30a247b-ui6ee88b61，回滚 tag `rollback-20261208-v042`（=0.4.2）。DEF-021 与观察项 OBS-03 / OBS-04 在 0.4.5 闭环（见下）。
+- **上游被动断连恢复与数据层订阅并存（0.4.5，2026-12-08；提交 9eda4c3，已部署）**：hub 接上游断连回调——被动断开（桌面关远控 / 断网 / 心跳超时 / 被顶替）的瞬间作废该目标的页面桥（bridge-degraded 在页面仍处于 paired 时送达）并同步配对状态为 waiting，有页面绑在该目标上时后台持续重连，恢复后推送 matched、页面按官方恢复流程自行重建桥（DEF-021）。Codex 数据层的订阅并入目标 broker：每层一个 owner，与页面共用同一条上游订阅、引用计数隔离，层销毁后按官方语义保留 30s 空闲引用（OBS-04）。归档 / 置顶回执为超时类失败时按任务树读回对账，一批共享一个读回窗口，回执给 success(reconciled=readback) 或 unconfirmed + 说明（OBS-03）。验证：`npm test` 118/118；全量受控 PW 78 条 76 PASS，PW-D02（受控 hub 启动偶发）与 PW-H09（断言按"数据层 30s 空闲引用"新语义更新）单独复跑各 3/3 PASS；PW-H04 5/5、PW-H10 3/3（设备回到在线后 hub ≈3.0s 重连，页面不刷新不点"重新连接"自动恢复并继续收到增量）。生产：两次切断上游 socket → hub ≈0.14s 感知、≈1s 重连、页面重建桥、消息 10.4s / 10.2s 完整恢复；真实桌面重启期间（02:05:03Z 起）后台重连持续到桌面回来（02:06:33Z）；同 topic 单条上游订阅 refs=[page-…, codex-…]、ake 长回答在 Codex 同时读取期间完整渲染；批量归档 3 条 2.2s 即时 success。回滚 tag rollback-20261208-v044；页面 buildId 9eda4c36a089-ui6ee88b61。
+

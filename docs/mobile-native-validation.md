@@ -178,12 +178,13 @@
 | PW-H01 | PASS(受控) | TODO | 离线草稿保留；恢复后发送成功 | …/PW-H01/attempt-* |
 | PW-H02 | PASS(受控) | TODO | 订阅存活/消息不重复/销毁重建恢复：重进同一会话后历史消息与增量 A 完整、增量 C 实时渲染（强断言；DEF-015 闭环） | …/PW-H02/attempt-* |
 | PW-H03 | PASS(受控) | TODO | 短断线：消息一次不重发；订阅恢复（实时或刷新） | …/PW-H03/attempt-* |
-| PW-H04 | PASS(受控) | TODO | 硬故障：已接纳命令新代对账一次；迟到回包不重复 | …/PW-H04/attempt-* |
+| PW-H04 | PASS(受控) | TODO | 硬故障：已接纳命令新代对账一次；迟到回包不重复（DEF-021 闭环后 5/5，0.4.5 全量回归通过） | …/PW-H04/attempt-* |
 | PW-H05 | BLOCKED(受控限制) | TODO | 受控栈无法制造预算耗尽前提（fixture 重连过快）；需真实窗口 | …/PW-H05/attempt-* |
 | PW-H06 | PASS(受控) | TODO | hub 重启后页面继续；草稿保留；未知命令对账不重发 | …/PW-H06/attempt-* |
 | PW-H07 | PASS(受控) | TODO | 版本变化：页面状态明确；未提交输入保留 | …/PW-H07/attempt-* |
 | PW-H08 | PASS(受控) | TODO | W2 scope 失效恢复；面板可操作无 Unknown channel 超时 | …/PW-H08/attempt-* |
-| PW-H09 | PASS(受控) | TODO | 多页面清理后 Codex 仍可用；关闭全部手机页面后订阅引用 6→0、上游收到退订（强断言；DEF-009 闭环） | …/PW-H09/attempt-* |
+| PW-H09 | PASS(受控) | TODO | 多页面清理后 Codex 仍可用；关闭全部手机页面后页面订阅引用立即归零，数据层空闲期（≤30s）内总引用归零、上游收到退订（强断言；DEF-009 闭环；0.4.5 起数据层经 broker 托管） | …/PW-H09/attempt-* |
+| PW-H10 | PASS(受控) | TODO | 上游被动丢失且设备离线 20s：hub 即刻感知并降级页面桥、同步 waiting；页面会话内容保持、不进失败页；设备回到在线后 hub 自行重连（≈3.0s）、页面不刷新不点"重新连接"自动恢复到可用状态并继续收到增量；落点如实记录（3/3 为首页草稿视图，OBS-05）（DEF-021 闭环） | …/PW-H10/attempt-09…11 |
 
 ### 5.9 页面效果与手机可操作性
 
@@ -343,5 +344,21 @@
 
 验收期间临时经 compose 覆盖打开 hub 调试日志（ZCODE_HUB_DEBUG=1，只记调用名 / 主题 / 字节数），结束后已移除并确认容器内为空。
 0.4.4 复验：首次打开 5 条消息 4.2s；reload → 重进渲染 2.9s；第二个 tab 渲染 5.5s、首个 tab 保持；关闭后订阅归零。
-观察项 OBS-03（桌面繁忙时动作通道回执缓慢）、OBS-04（Codex 数据层直接订阅，待专项验证）与待修缺陷 DEF-021
-（上游桥被动丢失后 hub 不主动重连）见缺陷台账。`npm test` 110/110。
+`npm test` 110/110。DEF-021 与观察项 OBS-03 / OBS-04 的闭环见下一节。
+
+## DEF-021 / OBS-03 / OBS-04 修复与回归（0.4.5，2026-12-08，提交 9eda4c3）
+
+| 编号 | 状态 | 行为 | 证据 |
+| --- | --- | --- | --- |
+| DEF-021 上游被动断连 | DONE(受控+生产) | 上游连接被动断开（桌面关远控 / 断网 / 心跳超时 / 被顶替）的瞬间：hub 作废该目标的页面桥（bridge-degraded 在页面仍处于 paired 时送达）并同步配对状态为 waiting；有页面绑在该目标上时后台持续重连，恢复后推送 matched，页面按官方恢复流程自行重建桥——不进失败页、不需要点"重新连接" | test/upstream-loss.test.mjs 3 条；PW-H04 5/5；PW-H10 3/3；生产：两次 kill 上游 socket → hub ≈0.14s 感知、上游 ≈1s 重连、页面重建桥、消息 10.4s / 10.2s 完整恢复；真实 device-offline（桌面重启）02:05:03Z 感知 → 02:06:33Z 桌面回来后自动重连 |
+| OBS-04 Codex 数据层与页面订阅并存 | DONE(受控+生产) | hub 的 Codex 数据层订阅并入目标 broker（每层一个 owner，与页面共用同一条上游订阅，引用计数隔离；层销毁摘净引用，按官方语义保留 30s 空闲引用）。此前数据层直连上游另起订阅，会与页面订阅互相顶掉（桌面 remember() 约束） | test/codex-page-coexist.test.mjs 2 条；夹具对齐桌面 remember()（test/fixtures/fixture-services.mjs）；生产 /v1/admin/observe：同 topic 单条上游订阅、refs=[page-…, codex-…]、空闲 30s 后 codex 引用消失、无"共享订阅快照失败"；ake 1200 数字长回答（40.6s）在 Codex 同时读取期间完整渲染 |
+| OBS-03 桌面忙时动作回执 | DONE(受控+生产) | 归档 / 置顶的回执为超时类失败时不直接判失败：按任务树读回对账（窗口内轮询），给出 success(reconciled=readback) 或 unconfirmed + 说明；一批只共享一个读回窗口；回执保持入参顺序 | test/task-actions.test.mjs 新增 3 条；生产批量归档 3 条 2.2s 全部即时 success |
+| PW-C08 首页落定 | DONE(受控) | 加"等首页落定"前置后纳入 0.4.5 全量回归通过 | 0.4.5 全量受控 PW |
+| 全量受控 PW | DONE | 78 条执行：76 PASS / 2 FAIL，两条单独复跑各 3/3 PASS——PW-D02 为受控 hub 启动偶发（环境性）；PW-H09 的旧断言（18s 内总引用归零）与 0.4.5 的"数据层 30s 空闲引用"新语义不符，已改为"页面引用立即归零、总引用在空闲窗口内归零"。PW-H04 5/5、PW-H10 3/3 | .local/mobile-native/pwc-20261204T103-vzyn/PW-*/attempt-* |
+| `npm test` | DONE | 118/118 | test/*.test.mjs |
+| 生产部署与验收 | DONE | 0.4.5（9eda4c3；hub / CLI / stdio / package 一致）、页面 buildId 9eda4c36a089-ui6ee88b61；回滚 tag rollback-20261208-v044（=0.4.4）；验收用 3 条 QA 会话验后已归档；验收期间临时打开的 hub 调试日志已关闭并确认 | 外网 /v1/status、/build-info.json、/v1/admin/observe |
+| OBS-05 长离线后的页面落点 | 观察项 | 离线超过页面单次等待窗口（15s）后，页面自动恢复到可用状态（不进失败页、不消耗草稿），但落在首页草稿视图而非原会话：官方后台恢复在超窗后调用 bootstrapPairedSession() 不带原目标。hub 侧不改（页面在 paired 之前只接受 waiting，是官方契约）；修复方向在页面侧——paired 转移处带上当前 workspace / task 作为 preferred target | PW-H10 attempt-09…11（落点 home-draft ×3）；tools/def021-prod-check.mjs |
+
+验收方法补充：真实模型回合一律用精确 ake 模型与专用 QA 会话，并按会话 id 跟踪——会话标题会在首回合后被桌面自动改写，
+按标题定位会命中旧的 QA 会话；`tools/def021-prod-check.mjs --session <sess_id>` 以 id 为准，第二个页面用独立浏览器实例。
+
