@@ -485,6 +485,16 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     return true;
   };
 
+  // 用例钩子（OBS-03）：把官方 action 的结果落到任务台账，project.readTree 即可读回——
+  // 对应真实桌面"Renderer 执行归档/置顶后 state:projects 广播，手机/CLI 重读任务树"。
+  state.applyTaskAction = ({ kind, taskId, value }) => {
+    const target = tasks.find(task => task?.taskId === taskId);
+    if (!target) return false;
+    target[kind === 'archive' ? 'archived' : 'pinned'] = Boolean(value);
+    target.updatedAt = Date.now();
+    return true;
+  };
+
   const tasks = overrides.tasks ?? [
     {
       taskId: 'sess_fixture-a', title: '夹具任务一（置顶）', workspacePath: '/tmp/fixture-workspace',
@@ -660,6 +670,21 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           (state.subscriptionIdentity ??= {})[subscriptionId] = {
             sessionId: target ?? null, workspacePath: args?.[0]?.workspacePath ?? null,
           };
+          // 官方 zcodeAgentConnectionScope.remember()：同一条连接上同 kind\0workspace\0topic 只保留最新一条订阅
+          // （新订阅直接把旧的从 owned 删掉——旧订阅不再收帧，resync 回 fault.subscription.notOwned）。
+          // hub 的页面托管订阅与 Codex 数据层直连订阅走同一条上游连接，OBS-04 的互扰即源于此。
+          const ownershipKey = command === 'subscribeConversationV4' && target
+            ? `conversation\0${target}`
+            : `${command}\0${args?.[0]?.workspacePath ?? ''}`;
+          const ownerByKey = (state.subscriptionOwnerByKey ??= {});
+          const previous = ownerByKey[ownershipKey];
+          if (previous && previous !== subscriptionId) {
+            for (const subs of Object.values(state.subscriptionIdBySession ?? {})) subs?.delete(previous);
+            if (state.subscriptionIdentity) delete state.subscriptionIdentity[previous];
+            (state.replacedSubscriptions ??= []).push({ previous, by: subscriptionId, key: ownershipKey, at: Date.now() });
+            fixtureDebug('replace', ownershipKey, `${previous} -> ${subscriptionId}`);
+          }
+          ownerByKey[ownershipKey] = subscriptionId;
           return { ack: { subscriptionId, mode: 'snapshot', logEpoch: FIXTURE_EPOCH } };
         }
         if (/^unsubscribe/.test(command)) {
@@ -667,6 +692,9 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           for (const [sidKey, subs] of Object.entries(state.subscriptionIdBySession ?? {})) {
             subs?.delete(args?.[0]?.subscriptionId);
             if (subs && !subs.size) delete state.subscriptionIdBySession[sidKey];
+          }
+          for (const [key, owner] of Object.entries(state.subscriptionOwnerByKey ?? {})) {
+            if (owner === args?.[0]?.subscriptionId) delete state.subscriptionOwnerByKey[key];
           }
           if (state.subscriptionIdentity) delete state.subscriptionIdentity[args?.[0]?.subscriptionId];
           return undefined;

@@ -183,6 +183,12 @@ export function createFakeDesktopRelay({
         const kind = type === 'task-archive-request' ? 'archive' : 'pin';
         state.actionRequests = state.actionRequests ?? [];
         state.actionRequests.push({ kind, taskId, workspacePath: payload.workspacePath, value: kind === 'archive' ? (payload.archived ?? true) : payload.pinned });
+        if (typeof state.actionHandler === 'function') {
+          // 用例自定义应答（OBS-03：桌面繁忙时 Main 的 30s 上限先到、动作稍后才生效）
+          Promise.resolve(state.actionHandler({ kind, taskId, workspacePath: payload.workspacePath, value: kind === 'archive' ? (payload.archived ?? true) : payload.pinned }))
+            .then(fields => session.push({ zcode_type: type.replace('-request', '-response'), requestId, taskId, ...fields }));
+          return;
+        }
         session.push({
           zcode_type: type.replace('-request', '-response'), requestId, taskId, success: true,
           ...(kind === 'archive' ? { archived: payload.archived ?? true } : { pinned: payload.pinned }),

@@ -81,3 +81,60 @@ test('admin 批量归档路由回归（DEF-018）：回执字段与行为不变'
     await stack.stop();
   }
 });
+
+// OBS-03：桌面繁忙时官方动作回执超时（Main 等 Renderer 的 30s 上限先到），动作稍后才生效。
+// hub 对超时类失败按任务树读回对账：生效 → success + reconciled；窗口内未生效 → success:false + unconfirmed。
+const busyDesktop = (stack, { applied, applyDelayMs = 800 }) => {
+  stack.relay.state.actionHandler = async request => {
+    if (applied.some(taskId => taskId === request.taskId)) {
+      setTimeout(() => stack.devices[0].state.applyTaskAction(request), applyDelayMs);
+    }
+    return { success: false, error: 'Web remote control action timed out.' };
+  };
+};
+
+test('OBS-03：超时回执后动作生效——读回对账确认成功（reconciled=readback）', async () => {
+  const stack = await startControlledStack({ hubEnv: { ZCODE_HUB_ACTION_READBACK_WINDOW_MS: '8000', ZCODE_HUB_ACTION_READBACK_INTERVAL_MS: '500' } });
+  try {
+    busyDesktop(stack, { applied: ['sess_fixture-a'] });
+    const pinned = await post(stack.baseUrl, '/v1/sessions/pin', stack.tokens.codex, { session_id: 'sess_fixture-a', pinned: false });
+    assert.deepEqual(pinned, { ok: true, session_id: 'sess_fixture-a', success: true, pinned: false, reconciled: 'readback' });
+    const listed = await fetch(`${stack.baseUrl}/v1/sessions?limit=10`, { headers: { authorization: `Bearer ${stack.tokens.codex}` } }).then(r => r.json());
+    assert.equal(listed.sessions.find(session => session.sessionId === 'sess_fixture-a').pinned, false, '任务树读回与回执一致');
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('OBS-03：批量里一条延迟生效、一条始终未生效——回执逐条定论，保持入参顺序', async () => {
+  const stack = await startControlledStack({ hubEnv: { ZCODE_HUB_ACTION_READBACK_WINDOW_MS: '2500', ZCODE_HUB_ACTION_READBACK_INTERVAL_MS: '500' } });
+  try {
+    busyDesktop(stack, { applied: ['sess_fixture-a'], applyDelayMs: 1200 });
+    const started = Date.now();
+    const archived = await post(stack.baseUrl, '/v1/sessions/archive', stack.tokens.codex,
+      { session_ids: ['sess_fixture-b', 'sess_fixture-a', 'sess_missing-0000'], archived: true });
+    const [pending, confirmed, missing] = archived.results;
+    assert.equal(archived.ok, false, '有未确认条目时 ok=false');
+    assert.deepEqual([confirmed.session_id, confirmed.success, confirmed.archived, confirmed.reconciled], ['sess_fixture-a', true, true, 'readback']);
+    assert.deepEqual([pending.session_id, pending.success, pending.unconfirmed], ['sess_fixture-b', false, true]);
+    assert.equal(pending.error, 'Web remote control action timed out.');
+    assert.match(pending.note, /读回确认/);
+    assert.deepEqual([missing.session_id, missing.success, missing.error], ['sess_missing-0000', false, 'session-not-found']);
+    assert.ok(Date.now() - started < 8000, '一批只用一个对账窗口');
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('OBS-03：非超时类失败不触发读回对账，原样回执', async () => {
+  const stack = await startControlledStack({ hubEnv: { ZCODE_HUB_ACTION_READBACK_WINDOW_MS: '60000' } });
+  try {
+    stack.relay.state.actionHandler = async () => ({ success: false, error: 'Task pin is unavailable on this desktop.' });
+    const started = Date.now();
+    const pinned = await post(stack.baseUrl, '/v1/sessions/pin', stack.tokens.codex, { session_id: 'sess_fixture-a', pinned: false });
+    assert.deepEqual(pinned, { ok: false, session_id: 'sess_fixture-a', success: false, error: 'Task pin is unavailable on this desktop.' });
+    assert.ok(Date.now() - started < 5000, '不进入读回窗口');
+  } finally {
+    await stack.stop();
+  }
+});

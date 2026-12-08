@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRelay } from '../vendor/codex-mobile-bridge/zcode-official/runtime.mjs';
 import { nativeRequest } from '../vendor/codex-mobile-bridge/renderer.mjs';
-import { ProxyChannel, ServiceChannels } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
+import { ProxyChannel, ServiceChannels, SessionDataLayer, createAgentConversationTransport } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`);
 
@@ -14,14 +14,23 @@ const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`
 export const PRIORITY = { CODEX: 0, PHONE: 10, PHONE_BACKGROUND: 20 };
 const taskTimeoutError = () => Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout', retryable: true });
 const MAX_QUEUE = 128; // 计划 4.5/PW-F07 默认：待调度业务队列上限，超限拒绝（可重试）
+const BACKGROUND_RECONNECT_DELAY_MS = 10_000; // 后台重连单轮预算耗尽后的退避（DEF-021）
 
 // 常驻上游：建立一次连接，后续所有调用都在同一座桥上执行。
 // 连接断开时自动重建；重建期间到来的调用会等到恢复（上限 reconnectBudgetMs）。
 export class Upstream {
-  constructor({ jwt, link, timeoutMs = 60_000, taskTimeoutMs = 90_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null }) {
+  constructor({ jwt, link, timeoutMs = 60_000, taskTimeoutMs = 90_000, reconnectBudgetMs = 90_000, onGenerationChanged = null, channelWrapper = null, relayDeps = null, onLost = null, keepReconnecting = null }) {
     this.jwt = jwt;
     this.link = link;
     this.timeoutMs = timeoutMs;
+    // 上游被动断开（DEF-021）：onLost(reason) 在断连瞬间同步通知（页面桥立即降级、配对状态同步）；
+    // keepReconnecting() 为真期间后台持续重连（有页面在等这台设备时，恢复不依赖外部调用触发）。
+    this.onLost = onLost;
+    this.keepReconnecting = keepReconnecting;
+    // 数据层接入 broker（OBS-04）：dataLayerChannelFor(ownerId) 给出该层的 broker 包装通道，
+    // dataLayerRelease(ownerId) 在层销毁时摘除其全部订阅引用。server 注入；缺省走 vendored 原版数据层。
+    this.dataLayerChannelFor = null;
+    this.dataLayerRelease = null;
     // 队列单任务上限（DEF-010）：上游 RPC 自身无超时，桌面不回时不得无限占执行位。
     // 等待模型回复的轮询在队列外，不适用。attach(≤60s)+send+detach(≤5s) 的最坏合法路径须留足余量。
     this.taskTimeoutMs = taskTimeoutMs;
@@ -38,6 +47,7 @@ export class Upstream {
     this.relay = null;
     this.environment = null;
     this.connecting = null;
+    this.background = null;
     this.generation = 0;
     this.queue = [];
     this.draining = false;
@@ -136,25 +146,34 @@ export class Upstream {
       for (;;) {
         try {
           log(`连接上游（第 ${generation} 代）…`);
-          const relay = await createRelay({ jwt: this.jwt, link: this.link, timeoutMs: this.timeoutMs, waitForDevice: true }, this.relayDeps ?? undefined);
+          let relay;
+          let lostReason = null;
+          relay = await createRelay({
+            jwt: this.jwt, link: this.link, timeoutMs: this.timeoutMs, waitForDevice: true,
+            onState: value => {
+              if (value?.connected !== false) return;
+              lostReason = typeof value.reason === 'string' && value.reason ? value.reason : 'upstream-disconnected';
+              this.#relayLost(generation, relay, value.reason);
+            },
+          }, this.relayDeps ?? undefined);
           if (this.closed || generation !== this.generation) {
             relay.dispose();
             throw Object.assign(new Error('upstream-superseded'), { code: 'upstream-superseded' });
+          }
+          // 握手成功后、本轮返回前连接又被动断开（socket-closed / rpc-degraded 等）：onState 里
+          // this.relay 尚未指向它而被略过，这里按本轮失败处理，交给重试循环。
+          if (!relay.connected) {
+            relay.dispose();
+            throw Object.assign(new Error(lostReason ?? 'upstream-disconnected'), { code: lostReason ?? 'upstream-disconnected' });
           }
           // zcodeAgentService 经 channelWrapper（默认原样）；其余服务用 relay 原装代理。
           const services = this.#buildServices(relay);
           // DEF-008 修复：renderer nativeRequest 的 agent = services.zcodeAgentService（包装后
           // 实例）；acquireWorkspace 的同一性校验必须锚定到它（否则 CLI/Codex 发送路径
-          // 全部 identity mismatch）。底层仍以原版代理委托 relay.acquireWorkspace，
+          // 全部 identity mismatch）。底层以原版代理委托 relay.acquireWorkspace，
           // 保持官方校验语义。
-          const originalAgent = relay.services.zcodeAgentService;
           const environmentAgent = services.zcodeAgentService;
-          const acquireWorkspace = (scope, agent) => {
-            if (agent !== environmentAgent) {
-              throw Error('ZCode official relay workspace identity mismatch');
-            }
-            return relay.acquireWorkspace(scope, originalAgent);
-          };
+          const acquireWorkspace = this.#buildAcquireWorkspace(relay, environmentAgent);
           const environment = {
             services,
             contexts: [],
@@ -254,6 +273,7 @@ export class Upstream {
   }
 
   static #seq = 0;
+  #clearDataLayers = null;
 
   async #drain() {
     if (this.draining) return;
@@ -295,12 +315,115 @@ export class Upstream {
     }
   }
 
+  /**
+   * 数据层入口（Codex attach 的会话 store）。返回的 acquireWorkspace(scope, agent) 与 vendored
+   * relay.acquireWorkspace 同签名、同校验语义（agent 必须是包装后的 agent 实例）。
+   *
+   * OBS-04：桌面 zcodeAgentConnectionScope.remember() 对同一条连接的 kind\0workspace\0topic 只保留
+   * 最新一条订阅。hub 只有一条上游连接——数据层若直连上游另起订阅，会把页面的托管订阅顶掉
+   * （反之亦然；受控复现：Codex 读会话 → 页面订阅 resync 回 notOwned、不再收帧）。
+   * 所以数据层的传输面挂在 broker 包装后的 agent 上：订阅/退订/恢复走 broker 引用计数，
+   * 与页面共用同一条上游订阅；帧监听仍透传上游（帧内 subscriptionId 即共享订阅 id）。
+   * 每个数据层一个 owner，引用计数按层隔离。
+   * 生命周期与 vendored 一致：按工作区一层、引用计数、最后一个释放后 30s 空闲回收。
+   */
+  #buildAcquireWorkspace(relay, environmentAgent) {
+    const channelFor = this.dataLayerChannelFor;
+    if (typeof channelFor !== 'function') {
+      // 未接 broker（装配契约测试等）：vendored 原版数据层
+      return (scope, agent) => {
+        if (agent !== environmentAgent) throw Error('ZCode official relay workspace identity mismatch');
+        return relay.acquireWorkspace(scope, relay.services.zcodeAgentService);
+      };
+    }
+    const upstream = this;
+    const layers = new Map();
+    this.#clearDataLayers = () => { for (const row of [...layers.values()]) row.dispose(); };
+    return (scope, agent) => {
+      if (upstream.relay !== relay || !relay.connected) throw Error('ZCode official relay is disconnected');
+      if (agent !== environmentAgent || !scope?.workspacePath || scope.workspaceIdentity || scope.remoteSessionId) {
+        throw Error('ZCode official relay workspace identity mismatch');
+      }
+      const key = scope.workspacePath;
+      let row = layers.get(key);
+      if (!row) {
+        const ownerId = `codex-${randomUUID()}`;
+        const layer = new SessionDataLayer({
+          transport: createAgentConversationTransport(ProxyChannel.toService(channelFor(ownerId)), { workspacePath: key }),
+        });
+        row = {
+          layer, count: 0, timer: null,
+          dispose: () => {
+            clearTimeout(row.timer);
+            layers.delete(key);
+            try { layer.dispose(); } catch { /* 已释放 */ }
+            // 层销毁后兜底摘净该 owner 的全部引用（在途首订等未走常规退订的登记）
+            try { void Promise.resolve(upstream.dataLayerRelease?.(ownerId)).catch(() => { /* 换代时随连接清理 */ }); } catch { /* 已释放 */ }
+          },
+        };
+        layers.set(key, row);
+      }
+      clearTimeout(row.timer); row.timer = null; row.count++;
+      let released = false;
+      return { layer: row.layer, release() {
+        if (released) return;
+        released = true; row.count--;
+        if (row.count === 0) row.timer = setTimeout(() => {
+          if (row.count || layers.get(key) !== row) return;
+          row.dispose();
+        }, 30_000);
+        row.timer.unref?.();
+      } };
+    };
+  }
+
   #teardown() {
+    try { this.#clearDataLayers?.(); } catch { /* 已释放 */ }
+    this.#clearDataLayers = null;
     try { this.relay?.dispose(); } catch {}
     this.relay = null;
     this.environment = null;
     this.state = { ...this.state, connected: false };
     log('这一代连接已断开');
+  }
+
+  /** 当前这一代上游被动断开（桌面关远控 / 断网 / 心跳超时）：立刻作废并通知，再后台重连。
+   *  连接建立期间的失败不在这里处理——由 connect() 的重试循环负责。 */
+  #relayLost(generation, relay, reason) {
+    if (this.closed || generation !== this.generation || this.relay !== relay) return;
+    const code = typeof reason === 'string' && reason ? reason : 'upstream-disconnected';
+    log(`上游连接被动断开（${code}），第 ${generation} 代结束`);
+    this.#teardown();
+    this.state = { ...this.state, connecting: false, connected: false, error: code };
+    try { this.onLost?.(code); } catch { /* 观察者不阻断重连 */ }
+    this.#reconnectInBackground();
+  }
+
+  /** 后台重连（DEF-021）：有页面在等这台设备（keepReconnecting()）期间持续尝试；
+   *  单轮 connect() 自带 90s 预算（含等待设备上线），失败后退避再来，不可重试的错误即停。 */
+  #reconnectInBackground() {
+    if (this.background || this.closed || !this.keepReconnecting?.()) return;
+    this.background = (async () => {
+      try {
+        while (!this.closed && !this.connected && this.keepReconnecting?.()) {
+          try {
+            await this.connect();
+            return;
+          } catch (error) {
+            const code = error?.code || error?.reason || error?.message || 'unknown';
+            if (this.closed || !this.keepReconnecting?.()) return;
+            if (['auth-required', 'upstream-closed', 'upstream-superseded', 'device-not-owned'].includes(code)) {
+              log(`后台重连停止（${code}）`);
+              return;
+            }
+            log(`后台重连未成功（${code}），${Math.round(BACKGROUND_RECONNECT_DELAY_MS / 1000)}s 后再试`);
+            await delay(BACKGROUND_RECONNECT_DELAY_MS);
+          }
+        }
+      } finally {
+        this.background = null;
+      }
+    })();
   }
 
   close() {

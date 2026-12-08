@@ -17,7 +17,7 @@ import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vend
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 
-const VERSION = '0.4.4';
+const VERSION = '0.4.5';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
@@ -107,8 +107,18 @@ const contextFor = (ref = null) => {
       // 该目标上游换代：它的页面桥全部失效（页面走官方恢复），其 broker 托管订阅一并作废。
       entry.broker?.resetForGeneration();
       ws2Service?.onUpstreamGenerationChanged(target.ref);
+      // 上游已恢复：把该目标的页面配对状态同步回 matched（页面立即重建桥，不等下一次心跳）。
+      ws2Service?.syncPairStatus();
       observer.event('upstream-generation-changed', { target: target.ref, generation: upstream.generation ?? null });
     },
+    // 上游被动断开（DEF-021）：瞬间作废该目标的页面桥与托管订阅，页面配对状态同步为 waiting。
+    onLost: reason => {
+      entry.broker?.resetForGeneration();
+      ws2Service?.onUpstreamLost(target.ref);
+      observer.event('upstream-lost', { target: target.ref, reason });
+    },
+    // 有页面连接绑定在这台设备上时，后台持续重连（页面的等待态靠它恢复）。
+    keepReconnecting: () => Boolean(ws2Service?.hasSessions(target.ref)),
     ...(relayDepsFor(target) ? { relayDeps: relayDepsFor(target) } : {}),
   });
   entry.up = upstream;
@@ -120,6 +130,10 @@ const contextFor = (ref = null) => {
   });
   entry.broker = broker;
   upstream.channelWrapper = broker.wrappedAgentChannel();
+  // OBS-04：数据层（Codex attach 的会话 store）的订阅并入本目标的 broker——每层一个 owner，
+  // 与页面共用同一条上游订阅（桌面 remember() 约束：同连接同主题的第二条订阅会顶掉第一条）。
+  upstream.dataLayerChannelFor = ownerId => broker.wrappedAgentChannel(ownerId);
+  upstream.dataLayerRelease = ownerId => broker.dropClient(ownerId);
   registry.register({
     accountId: target.accountId, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
     name: target.creds.name || target.deviceSid, platform: process.platform, source: 'hub-target',
@@ -347,27 +361,61 @@ const ensureUpstream = async ctx => {
   try { await ctx.up.connect(); return true; } catch { return false; }
 };
 
+// OBS-03：桌面 Main 等 Renderer 执行动作的上限是 30s（官方 WEB_REMOTE_CONTROL_RENDERER_ACTION_TIMEOUT_MS）。
+// 桌面繁忙时 Renderer 的回执晚于这个上限：Main 已回 success:false "…timed out"，而动作稍后仍会生效。
+// 超时类失败不直接当失败回给调用方——按任务树读回对账（窗口内轮询），给出确定结论。
+const envMs = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : fallback);
+const ACTION_READBACK_WINDOW_MS = envMs('ZCODE_HUB_ACTION_READBACK_WINDOW_MS', 45_000);
+const ACTION_READBACK_INTERVAL_MS = envMs('ZCODE_HUB_ACTION_READBACK_INTERVAL_MS', 3_000);
+const isActionTimeout = error => /timed?\s*out|timeout/i.test(String(error ?? ''));
+const ACTION_UNCONFIRMED_NOTE = '桌面繁忙：动作在回执上限内未确认，可能延迟生效。稍后用 read / list 读回确认；重试同一动作是幂等的。';
+
 /**
  * 单个任务的官方 action 通道请求（DEF-018 / S4 共用）：
  * task-archive-request → task-archive-response / task-pin-request → task-pin-response。
+ * 回执三态：success（桌面确认）/ 普通失败 / 超时类失败（带 wanted，由 runTaskActions 读回对账后定论）。
  */
 const runTaskAction = async (ctx, { kind, taskId, workspacePath, value }) => {
-  const archive = kind === 'archive';
+  const field = kind === 'archive' ? 'archived' : 'pinned';
+  let response;
   try {
-    const response = await ctx.up.appRequest({
-      zcode_type: archive ? 'task-archive-request' : 'task-pin-request',
+    response = await ctx.up.appRequest({
+      zcode_type: kind === 'archive' ? 'task-archive-request' : 'task-pin-request',
       taskId, workspacePath,
-      ...(archive ? { archived: value } : { pinned: value }),
-    }, archive ? 'task-archive-response' : 'task-pin-response');
-    const success = response?.success === true;
-    return {
-      success,
-      ...(archive ? { archived: response?.archived } : { pinned: response?.pinned }),
-      ...(success ? {} : { error: String(response?.error || `${kind} failed`).slice(0, 200) }),
-    };
+      [field]: value,
+    }, kind === 'archive' ? 'task-archive-response' : 'task-pin-response');
   } catch (error) {
-    return { success: false, error: String(error?.message || error).slice(0, 200) };
+    response = { success: false, error: String(error?.message || error) };
   }
+  if (response?.success === true) return { success: true, [field]: response[field] ?? value };
+  const error = String(response?.error || `${kind} failed`).slice(0, 200);
+  if (isActionTimeout(error)) return { success: false, error, wanted: { taskId, workspacePath, field, value } };
+  return { success: false, error };
+};
+
+/** 逐条执行；超时类失败合并到一次读回对账（一批只需一个窗口，而不是每条各等一个窗口）。 */
+const runTaskActions = async (ctx, role, items) => {
+  const outcomes = [];
+  for (const item of items) outcomes.push(await runTaskAction(ctx, item));
+  const wanted = outcomes.filter(outcome => outcome.wanted).map(outcome => outcome.wanted);
+  if (wanted.length === 0) return outcomes;
+  // wanted 逐项标 confirmed；窗口内没等到目标状态的保持 success:false + unconfirmed
+  const deadline = Date.now() + ACTION_READBACK_WINDOW_MS;
+  for (;;) {
+    try {
+      const tree = await callFor(role, ctx)(environment => environment.services.projectService.readTree({}));
+      const rows = Array.isArray(tree?.tasks) ? tree.tasks : [];
+      for (const item of wanted) {
+        const row = rows.find(candidate => candidate?.taskId === item.taskId && (!item.workspacePath || candidate.workspacePath === item.workspacePath));
+        if (row && row[item.field] === item.value) item.confirmed = true;
+      }
+    } catch { /* 读回失败：窗口内重试，末次错误即下面的 unconfirmed */}
+    if (wanted.every(item => item.confirmed) || Date.now() >= deadline) break;
+    await new Promise(resolve => setTimeout(resolve, ACTION_READBACK_INTERVAL_MS));
+  }
+  return outcomes.map(({ wanted: wantedItem, ...outcome }) => (wantedItem?.confirmed
+    ? { success: true, [wantedItem.field]: wantedItem.value, reconciled: 'readback' }
+    : wantedItem ? { ...outcome, unconfirmed: true, note: ACTION_UNCONFIRMED_NOTE } : outcome));
 };
 
 /** 队列内读一次任务树，得到 taskId → workspacePath（归档/置顶路由的入参解析）。 */
@@ -627,15 +675,19 @@ const server = http.createServer(async (req, res) => {
       let ctx;
       try { ctx = await resolveContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
       if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
-      const results = [];
-      for (const item of tasks) {
+      // 合法条目经 runTaskActions：逐条执行，超时类失败合并到一次读回对账（OBS-03）；回执保持入参顺序
+      const plan = tasks.map(item => {
         const taskId = typeof item?.taskId === 'string' ? item.taskId : null;
         const workspacePath = typeof item?.workspacePath === 'string' ? item.workspacePath : null;
-        if (!taskId || !workspacePath) { results.push({ taskId, success: false, error: 'invalid-task' }); continue; }
-        const outcome = await runTaskAction(ctx, { kind: 'archive', taskId, workspacePath,
-          value: item?.archived === undefined ? true : Boolean(item.archived) });
-        results.push({ taskId, ...outcome });
-      }
+        return (taskId && workspacePath)
+          ? { taskId, request: { kind: 'archive', taskId, workspacePath, value: item?.archived === undefined ? true : Boolean(item.archived) } }
+          : { taskId, invalid: true };
+      });
+      const outcomes = await runTaskActions(ctx, role, plan.filter(entry => entry.request).map(entry => entry.request));
+      let next = 0;
+      const results = plan.map(entry => (entry.invalid
+        ? { taskId: entry.taskId, success: false, error: 'invalid-task' }
+        : { taskId: entry.taskId, ...outcomes[next++] }));
       observer.event('task-archive-batch', { count: tasks.length, ok: results.filter(r => r.success).length });
       return send(res, 200, { ok: true, results });
     }
@@ -649,13 +701,17 @@ const server = http.createServer(async (req, res) => {
       if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
       const workspaces = await taskWorkspaces(ctx, role);
       const archived = body?.archived === undefined ? true : Boolean(body.archived);
-      const results = [];
-      for (const sessionId of ids) {
+      const plan = ids.map(sessionId => {
         const workspacePath = workspaces.get(sessionId) ?? null;
-        if (!workspacePath) { results.push({ session_id: sessionId, success: false, error: 'session-not-found' }); continue; }
-        const outcome = await runTaskAction(ctx, { kind: 'archive', taskId: sessionId, workspacePath, value: archived });
-        results.push({ session_id: sessionId, ...outcome });
-      }
+        return workspacePath
+          ? { sessionId, request: { kind: 'archive', taskId: sessionId, workspacePath, value: archived } }
+          : { sessionId, missing: true };
+      });
+      const outcomes = await runTaskActions(ctx, role, plan.filter(entry => entry.request).map(entry => entry.request));
+      let next = 0;
+      const results = plan.map(entry => (entry.missing
+        ? { session_id: entry.sessionId, success: false, error: 'session-not-found' }
+        : { session_id: entry.sessionId, ...outcomes[next++] }));
       observer.event('task-archive-request', { role, count: ids.length, ok: results.filter(r => r.success).length });
       return send(res, 200, { ok: results.every(result => result.success), results });
     }
@@ -667,7 +723,7 @@ const server = http.createServer(async (req, res) => {
       const workspacePath = (await taskWorkspaces(ctx, role)).get(sessionId) ?? null;
       if (!workspacePath) return send(res, 404, { ok: false, error: 'session-not-found', session_id: sessionId });
       const pinned = body?.pinned === undefined ? true : Boolean(body.pinned);
-      const outcome = await runTaskAction(ctx, { kind: 'pin', taskId: sessionId, workspacePath, value: pinned });
+      const [outcome] = await runTaskActions(ctx, role, [{ kind: 'pin', taskId: sessionId, workspacePath, value: pinned }]);
       observer.event('task-pin-request', { role, sessionId, ok: outcome.success });
       return send(res, 200, { ok: outcome.success, session_id: sessionId, ...outcome });
     }
@@ -792,6 +848,7 @@ ws2Service = attachWs2Service({
   server,
   registry,
   observer,
+  defaultRef: () => targetStore.defaultRef(),
   // 页面连接按其 ticket 绑定的目标取上游（DEV-04）：lease=该目标上游的 lease（FIX-02）；
   // broker/schedule 也是该目标专属——订阅、命令台账与队列不跨目标。
   getUpstream: ref => {

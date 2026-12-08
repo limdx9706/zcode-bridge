@@ -53,8 +53,9 @@ export function createTicketStore() {
  *   getUpstream(ref): 该目标的 { ref, lease, desktopAppVersion, workspacePath, getClient, appRequest,
  *     broker, schedule(task) } | null —— ref 来自页面 ticket 绑定的目标（DEV-04）；null 取默认目标。
  *     lease=上游 lease（.valid/.client，FIX-02）；workspacePath=桥绑定工作区（目标隔离权威事实）。
+ *   defaultRef(): 默认目标 ref——ticket 不带 ref 的页面连接跟随它（与 upstreamFor 的取法一致）。
  */
-export function attachWs2Service({ server, getUpstream, registry = null, observer = null }) {
+export function attachWs2Service({ server, getUpstream, registry = null, observer = null, defaultRef = null }) {
   const emit = (type, fields) => { try { observer?.event(type, fields); } catch { /* 观察不阻断业务 */ } };
   const tickets = createTicketStore();
   const bridges = new Map(); // terminalSid -> { gateway, workspacePath }
@@ -62,6 +63,11 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
 
   /** 页面连接绑定的目标上下文：ticket 带 ref 则取该目标，否则默认目标。 */
   const upstreamFor = session => getUpstream(session?.ticket?.ref ?? null);
+  const boundTargetRef = session => session?.ticket?.ref ?? defaultRef?.() ?? null;
+  // 最近一次告知页面的配对状态（auth_ack / pair_status_ack）。官方页面传输层：已配对后收到
+  // waiting 进入非终态等待（保持心跳轻量查询），回到 matched 自动恢复——hub 据此同步上游断开/恢复。
+  const lastPairStatus = new WeakMap();
+  const pairStatusOf = session => (upstreamFor(session)?.lease?.valid ? 'matched' : 'waiting');
 
   // 可开桥的工作区 = 上游窗口上报的本地工作区（DEV-05）。官方桌面挂接本地工作区时用的是窗口共享 host
   // （webRemoteControlSharedHostAttachments.ts attachLocalHost，不看 workspacePath），agent 方法带显式
@@ -81,7 +87,11 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
       const ticket = tickets.take(url.searchParams.get('token'));
       return ticket ? { ref: ticket.ref } : false; // 真值挂在 session.ticket（hub/ws2.mjs）
     },
-    pairStatus: session => Boolean(upstreamFor(session)?.lease?.valid),
+    pairStatus: session => {
+      const status = pairStatusOf(session);
+      lastPairStatus.set(session, status);
+      return status === 'matched';
+    },
     onPayload: (payload, session) => {
       const type = payload?.zcode_type;
       if (type === 'bootstrap-request') {
@@ -272,20 +282,51 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
     target: entry.targetRef,
   }));
 
+  /** 上游换代：该目标的桥全部失效（页面走官方恢复重建）；不给 ref 则全部目标。 */
+  const disposeBridges = (targetRef = null) => {
+    for (const [sid, entry] of bridges) {
+      if (targetRef !== null && entry.targetRef !== targetRef) continue;
+      entry.gateway.dispose('terminal-owner-ended');
+      entry.registryLease?.release();
+      bridges.delete(sid);
+      emit('bridge-disposed', { terminalSid: sid.slice(0, 12), reason: 'terminal-owner-ended', target: entry.targetRef });
+    }
+  };
+
+  /** 把各页面连接的配对状态与上游现状对齐：只给状态有变的连接发 pair_status_ack。
+   *  页面据此进入 waiting（非终态：保持心跳、不进失败页）或回到 matched 并重建桥。 */
+  const syncPairStatus = () => {
+    for (const session of ws2.sessions) {
+      if (!session.authenticated) continue;
+      const status = pairStatusOf(session);
+      if (lastPairStatus.get(session) === status) continue;
+      lastPairStatus.set(session, status);
+      session.send({ type: 'pair_status_ack', terminal_sid: session.terminalSid, pair_status: status });
+    }
+  };
+
+  /** 是否有已认证的页面连接绑定在该目标上（后台重连的"有人在等"判据）。 */
+  const hasSessions = targetRef => {
+    for (const session of ws2.sessions) {
+      if (session.authenticated && boundTargetRef(session) === targetRef) return true;
+    }
+    return false;
+  };
+
   return {
     tickets,
     ws2,
     bridgesSnapshot,
-    /** 上游换代：该目标的桥全部失效（页面走官方恢复重建）；不给 ref 则全部目标。 */
-    onUpstreamGenerationChanged(targetRef = null) {
-      for (const [sid, entry] of bridges) {
-        if (targetRef !== null && entry.targetRef !== targetRef) continue;
-        entry.gateway.dispose('terminal-owner-ended');
-        entry.registryLease?.release();
-        bridges.delete(sid);
-        emit('bridge-disposed', { terminalSid: sid.slice(0, 12), reason: 'terminal-owner-ended', target: entry.targetRef });
-      }
+    onUpstreamGenerationChanged: disposeBridges,
+    /** 上游被动断开（DEF-021）。顺序关键：先终结桥——bridge-degraded 必须在页面仍处于 paired 时送达
+     *  （waiting 态的页面传输层会丢弃应用帧），页面才会把桥标记失效并进入官方恢复；随后同步配对状态为
+     *  waiting，页面的恢复走"重连 socket → 等设备回到 matched"的非终态路径，不消耗桥重建重试预算。 */
+    onUpstreamLost(targetRef = null) {
+      disposeBridges(targetRef);
+      syncPairStatus();
     },
+    syncPairStatus,
+    hasSessions,
     bridges,
     viewStates,
   };

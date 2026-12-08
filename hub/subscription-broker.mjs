@@ -291,10 +291,12 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       try {
         // 桌面 resyncOwned 按订阅身份（workspacePath/sessionId/connectionId/clientMode）校验，
         // 只发 subscriptionId 会 fault.subscription.notOwned（真实桌面栈已定位）。
-        await agentChannel().call(FAMILIES[sub.family].resync, [{
+        const result = await agentChannel().call(FAMILIES[sub.family].resync, [{
           ...(sub.resyncBase ?? {}),
           subscriptionId: sub.upstreamSubscriptionId, base: null, forceSnapshot: true,
         }]);
+        // 上游对这次快照的真实 ack（订阅 id / mode / logEpoch）：加入方与恢复方原样拿到
+        sub.snapshotAck = result?.ack ?? null;
       } catch (error) {
         log(`共享订阅快照失败: ${error?.message}`);
         if (process.env.ZCODE_HUB_DEBUG) {
@@ -318,7 +320,9 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
     debug(`shared-subscribe family=${sub.family} topic=${sub.topic} owner=${ownerId} refs=${[...sub.refs].join(',')}`);
     try {
       await scheduleSharedSnapshot(sub);
-      return { subscriptionId: sub.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' };
+      return sub.snapshotAck?.subscriptionId === sub.upstreamSubscriptionId
+        ? sub.snapshotAck
+        : { subscriptionId: sub.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' };
     } catch (error) {
       if (!isNotOwnedError(error)) {
         if (joined && releaseOwnerFromSub(sub, ownerId)) void unsubscribeUpstream(sub);
@@ -518,13 +522,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       : null;
     if (!target) throw notOwnedError();
     await scheduleSharedSnapshot(target);
-    return { ack: { subscriptionId: target.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' } };
+    return { ack: target.snapshotAck?.subscriptionId === target.upstreamSubscriptionId
+      ? target.snapshotAck
+      : { subscriptionId: target.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' } };
   };
-
-  const forwardResync = async (family, wireArgs) => {
-    if (process.env.ZCODE_HUB_DEBUG) log(`debug: codex resync family=${family} args=${JSON.stringify(wireArgs).slice(0, 200)}`);
-    return agentChannel().call(FAMILIES[family].resync, wireArgs);
-  }; // wire 形状原样（数组）
 
   // ---- 对外接口 ----
 
@@ -533,8 +534,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
      * 包装上游 zcode-agent 通道（upstream.mjs environment.services 使用；
      * Codex 数据层/nativeRequest 全部经此）。只拦截命令与订阅面，listen 全部透传
      * （Codex 数据层需要原始上游帧，帧内 subscriptionId 与其 ack 一致）。
+     * ownerId：该通道上的订阅归属（OBS-04）——数据层每层一个 owner（引用计数按层隔离），
+     * 不传时为 'codex'（nativeRequest 等不经数据层的直接订阅）。
      */
-    wrappedAgentChannel() {
+    wrappedAgentChannel(ownerId = 'codex') {
       return {
         call: async (command, wireArgs, token) => {
           if (disposed) throw new Error('broker disposed');
@@ -544,14 +547,14 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           const unsubscribeFamily = UNSUBSCRIBE_METHODS.get(command);
           const resyncFamily = RESYNC_METHODS.get(command);
           if (subscribeFamily) {
-            const { ack } = await subscribeImpl(subscribeFamily, arg0 ?? {}, 'codex');
+            const { ack } = await subscribeImpl(subscribeFamily, arg0 ?? {}, ownerId);
             return { ack };
           }
-          if (unsubscribeFamily) return unsubscribeImpl(unsubscribeFamily, arg0 ?? {}, 'codex');
+          if (unsubscribeFamily) return unsubscribeImpl(unsubscribeFamily, arg0 ?? {}, ownerId);
           if (resyncFamily) {
-            // Codex 数据层可能带 base 做增量恢复（resume 语义）——它自持水位，
-            // 与其他消费者的去重按 seq 区间工作；wire 形状透传保真。
-            return forwardResync(resyncFamily, wireArgs ?? []);
+            // 与页面同一语义：共享订阅的恢复统一强制快照——增量恢复会把旧区间 delta 重放给
+            // 同一订阅的所有消费者（页面）；快照对官方 store 是权威替换语义，永远安全。
+            return resyncImpl(resyncFamily, arg0 ?? {}, ownerId);
           }
           if (command === 'sendConversationCommandV4') {
             // 调用方（Codex 数据层/nativeRequest）本身已在统一队列的临界区内
