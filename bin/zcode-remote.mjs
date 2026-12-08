@@ -20,7 +20,7 @@ const HELP = {
   archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
   pin: 'pin --session <sess_ID> [--unpin] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
   stop: 'stop --session <sess_ID> [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
-  wait: 'wait --operation <op_句柄> [--timeout-ms 250..120000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。需要输入时返回 pending，用 resolve 作答后续等。',
+  wait: 'wait --operation <op_句柄> [--timeout-ms 250..10800000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。timeout_ms 默认 45000，上限默认 10800000（3 小时，环境变量 ZCODE_WAIT_MAX_MS 可调）——长任务单次等待挂满全程。需要输入时返回 pending，用 resolve 作答后续等。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
   mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
   'mcp-config': 'mcp-config [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',

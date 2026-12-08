@@ -16,7 +16,7 @@ import { createObserver, assembleObserveReport } from './observe.mjs';
 import { getV4ClientId } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/protocol.mjs';
 import { createTargetStore, validateCredentials } from './target-store.mjs';
-import { createExecutionWait, isOperationId } from '../lib/execution-wait.mjs';
+import { createExecutionWait, isOperationId, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { createHubWaitEngine } from './hub-wait-engine.mjs';
 
 const VERSION = '0.7.0';
@@ -521,7 +521,8 @@ const handleSend = (sessionId, body, role, ctx) => {
 const handleOperationWait = async (body, abortSignal = null) => {
   const operationId = body?.operation_id;
   if (!isOperationId(operationId)) return [400, { ok: false, error: 'invalid-operation-id' }];
-  const timeoutMs = Math.min(Math.max(Number(body?.timeout_ms) > 0 ? Number(body.timeout_ms) : 45_000, 250), 120_000);
+  // P1：等待上限与引擎/客户端校验同源（ZCODE_WAIT_MAX_MS，默认 3 小时）——单次等待可挂满长任务全程
+  const timeoutMs = Math.min(Math.max(Number(body?.timeout_ms) > 0 ? Number(body.timeout_ms) : 45_000, 250), waitMaxBudgetMs());
   const entry = hubEngine.get(operationId);
   if (!entry) return [404, { ok: false, error: 'operation-unknown',
     message: '等待句柄不存在：句柄属于登记它的传输侧（hub 重启后可按落盘句柄续等；direct 句柄请走 direct）' }];

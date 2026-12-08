@@ -79,7 +79,7 @@ zcode-bridge mcp --transport hub
 | `zcode_stop_session` | `stop --session sess_ID` | 停止正在跑的一轮前台执行（与手机页 Stop 同门控） |
 | `zcode_archive_sessions` | `archive --session sess_ID [--session …] [--unarchive]` | 批量归档/取消归档（需 hub） |
 | `zcode_pin_session` | `pin --session sess_ID [--unpin]` | 置顶/取消置顶（需 hub） |
-| `zcode_wait` | `wait --operation op_句柄 [--timeout-ms 250..120000]` | 等待一次已投递执行结束（只读；预算耗尽可同句柄续等） |
+| `zcode_wait` | `wait --operation op_句柄 [--timeout-ms 250..10800000]` | 等待一次已投递执行结束（只读；预算耗尽可同句柄续等） |
 
 `zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。所有会话工具接受可选 `device`（CLI `--device`，环境变量 `ZCODE_HUB_DEVICE` 作默认；`mcp --device` 作为该 MCP 进程的默认设备），direct 下只能操作本机链接绑定那台；按 `device_mid` 选设备时取该设备当前在线的窗口。
 
@@ -109,7 +109,7 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 每次 `send` 受理后都会返回稳定句柄 `operation_id`（`wait_seconds=0` 也有）。需要等任务跑完时：
 
 1. `zcode_send_message`（建议 `wait_seconds: 0`）→ 保存回执里的 `operation_id`；
-2. `zcode_wait`（CLI `wait --operation op_…`，默认预算 45s）→ 返回 `status`：`completed`（带本次最终回复，超长截断并声明，完整正文用 `zcode_read_session`）、`input_required`（带 `pending`，用 `zcode_resolve_interaction` 作答后续等同一句柄）、`working`；
+2. `zcode_wait`（CLI `wait --operation op_…`，默认预算 45s；timeout_ms 上限默认 10800000=3 小时，`ZCODE_WAIT_MAX_MS` 可调——长任务单次等待挂满全程，不必按 120s 切片轮询）→ 返回 `status`：`completed`（带本次最终回复，超长截断并声明，完整正文用 `zcode_read_session`）、`input_required`（带 `pending`，用 `zcode_resolve_interaction` 作答后续等同一句柄）、`working`；
 3. `status: working` 且 `wait_timed_out: true` 只是等待预算耗尽、执行仍在跑——用**同一句柄**继续 `zcode_wait`，不要重新发送任务、不要反复读会话或轮询业务文件。
 
 `mode=guide` 的句柄语义：guide 是对当前回合插话（steer），其句柄等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复用 send/queue。完成/取消/失败分别以 `status: completed / cancelled / failed`（失败附 `last_error`）返回，不再把用户中断误报为完成；桌面失联（连续读取失败）返回 `status: unknown + error: upstream-unreachable`，恢复后同句柄续等。

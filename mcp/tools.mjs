@@ -77,7 +77,7 @@ export const TOOLS = [
       required: ['operation_id'],
       properties: {
         operation_id: { type: 'string', description: 'zcode_send_message 返回的稳定句柄（op_ 开头）' },
-        timeout_ms: { type: 'integer', description: '本次等待预算毫秒数，默认 45000（为客户端请求超时留余量），最大 120000；耗尽返回 wait_timed_out=true 且执行仍在进行' },
+        timeout_ms: { type: 'integer', description: '本次等待预算毫秒数，默认 45000（为客户端请求超时留余量），最大默认 10800000（3 小时；环境变量 ZCODE_WAIT_MAX_MS 可调整上限）。预算耗尽返回 wait_timed_out=true 且执行仍在进行，可用同一 operation_id 续等' },
         device: { type: 'string', description: '可选：目标设备 device_mid；须与 send 时一致，否则报 operation-device-mismatch' },
       },
       additionalProperties: false,
