@@ -61,7 +61,7 @@ export const TOOLS = [
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
         text: { type: 'string', description: '要发送的消息内容' },
-        mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send' },
+        mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send；guide 是回合中插话（其 operation_id 只等「插话后到下一条输入前」的回合尾部）' },
         wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等（仍可用 zcode_wait 续等），最大 300' },
         device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
       },
@@ -70,7 +70,7 @@ export const TOOLS = [
   },
   {
     name: 'zcode_wait',
-    description: '等待一次已投递执行结束（标准路径：zcode_send_message → 保存返回的 operation_id → zcode_wait；预算耗尽返回仍是 working 时用同一 operation_id 续等，绝不重新发送任务）。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。完成后 result 带本次最终回复（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
+    description: '等待一次已投递执行结束（标准路径：zcode_send_message → 保存返回的 operation_id → zcode_wait；预算耗尽返回仍是 working 时用同一 operation_id 续等，绝不重新发送任务）。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。完成后 result 带本次最终回复（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。mode=guide 的句柄语义：guide 是对当前回合插话（steer），其 operation_id 等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复请用 mode=send/queue。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
