@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createExecutionWait, sliceFresh, quiescenceStamp, resultOf } from '../lib/execution-wait.mjs';
+import { createSessionService } from '../lib/session-service.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -454,6 +455,58 @@ test('R9 回合头 completedSuccess → completed；running 头 + 未收口 → 
   const runOut = await engine.wait(runReaders, runHandle.operation_id, { budgetMs: 500 });
   assert.equal(runOut.status, 'working', '回合头仍 running（未收口）不得静默结算');
   assert.equal(runOut.wait_timed_out, true);
+});
+
+test('R11 预算覆盖状态读取：readState 慢（1.5s）时 elapsed 不超预算太多，按 working+timed_out 收口', async () => {
+  const engine = withRegistry([], { pollStartMs: 10, pollMaxMs: 20 });
+  const handle = engine.register({ session_id: 'sess_r11', input_id: 'c-r11', confirmed: true });
+  let stateReads = 0;
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r11' }),
+      row('a', 'assistant', '已完成的样子', { completed: 2 })] }),
+    // 模拟 inspectOnly 的 attach→detail 三次 RPC：远超剩余预算
+    readState: async (_entry, { budgetMs } = {}) => { stateReads += 1; await sleep(1500); void budgetMs; return { running: false, pending: [] }; },
+  };
+  const budget = 800;
+  const startedAt = Date.now();
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: budget });
+  const elapsed = Date.now() - startedAt;
+  assert.equal(out.status, 'working', '分类超预算不得结算');
+  assert.equal(out.wait_timed_out, true);
+  assert.ok(elapsed < budget + 600, `elapsed 应≈预算（实际 ${elapsed}ms vs 预算 ${budget}ms；修复前 4842/3000=+61%）`);
+  assert.ok(stateReads >= 1, '状态读取发生过（超预算时被放弃）');
+});
+
+test('R11 预算内完成的状态读取照常结算（bounding 不误伤正常路径）', async () => {
+  const engine = withRegistry([], { pollStartMs: 10, pollMaxMs: 20 });
+  const handle = engine.register({ session_id: 'sess_r11b', input_id: 'c-r11b', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r11b' }),
+      row('a', 'assistant', '完成的结果', { completed: 2 })] }),
+    readState: async (_entry, { budgetMs } = {}) => { await sleep(20); void budgetMs; return { running: false, pending: [] }; },
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.text, '完成的结果');
+});
+
+test('R11 inspectOnly：detail 挂起时预算内抛 wait-budget-exhausted，detach 仍收尾（不计入预算）', async () => {
+  const calls = [];
+  const service = createSessionService({ request: async req => {
+    calls.push(req.action);
+    if (req.action === 'target') return { workspace: '/actual' };
+    if (req.action === 'detail') return new Promise(() => {}); // 挂起：模拟 attach→detail 慢
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const startedAt = Date.now();
+  const out = await service.inspect(env, { session_id: 'sess_wait_r11-1234', budgetMs: 200 }).catch(error => ({ code: error.code }));
+  const elapsed = Date.now() - startedAt;
+  assert.equal(out.code, 'wait-budget-exhausted');
+  assert.ok(elapsed < 900, `预算内失败（实际 ${elapsed}ms）`);
+  assert.equal(calls.at(-1), 'detach', 'detach 在 finally 收尾（不计入预算）');
 });
 
 test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
