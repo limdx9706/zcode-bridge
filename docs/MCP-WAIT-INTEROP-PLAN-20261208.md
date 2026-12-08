@@ -369,3 +369,20 @@ sweeper 按 Map 插入顺序串行处理，每轮 4×30s=120s+ 全耗在僵尸�
 5. 测试：构造 inputId 不在 60 条窗口内的 op → 断言一个 chunk 内变 unknown；构造 1 个僵尸 + 1 个新 op → 断言新 op 在 2 个 chunk 内推进到终态。
 
 R14 本身通过；R15 修复后复验 sweeper 的「推进后秒回」在不清理僵尸的情况下也成立。
+
+
+### 8.21 R15 验收记录（提交 `bda6162` / `dbca475`，2026-12-09）
+
+独立重跑 `npm test` 200/200。部署后生产验证（Codex stdio → hub → 真实桌面）：
+
+| 测试 | 结果 |
+|---|---|
+| 注入 2 个僵尸 working（inputId 不存在） | hub 启动后首个周期内标 `unknown / boundary-scrolled-out`，`_boundaryMisses: 4` |
+| 有僵尸时发真任务（queue 模式，排在 ZCode 正在处理的任务后） | **40s 推进到 completed** |
+| 推进后 `zcode_wait` | **70ms 秒回缓存**，`verdict_source: null` |
+
+### 8.22 阻塞等待端到端记录（2026-12-09）
+
+单次 `zcode_wait(timeout_ms=10800000)` 阻塞等 ZCode 完成 R15 修复：**249s** 返回 `completed`，result 内含完整交付文本（提交号、测试结果、逐项自验），`verdict_source: null`。过程中无轮询、无读历史。
+
+R14 + R15 通过。「一次调用阻塞到任务完成再退出」与「sweeper 后台推进、重连秒回」在生产上均成立。
