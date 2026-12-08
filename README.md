@@ -129,6 +129,13 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行；调用方断开（MCP EOF / HTTP abort）即取消本次等待，执行不受影响。
 
+### 生产实测数据（真实桌面，2026-12-09）
+
+- 桌面原生 RPC 时延基线：历史读取 ≈3s（实测 2.8–3.8s）、权威状态读取（attach→detail→detach）≈5s（实测 4.7–5.6s）——等待引擎的自适应预算按此时延校准。
+- 单次 `zcode_wait(timeout_ms=10800000)` 阻塞到任务完成再返回：实测 31s（读 3 个文件并汇总）与 249s（跨会话长任务）；期间无轮询、无读历史。
+- hub 后台推进器：无调用方挂等时 40s 内把任务推进到 `completed`；之后同句柄 `zcode_wait` 70–100ms 秒回缓存。僵尸句柄（边界滚出/长时间无进展）自动转为 `unknown` 并标注原因，不再拖慢推进。
+- 预算耗尽（如默认 45s 预算遇上更久的任务）返回 `working + wait_timed_out`，用同一句柄续等即可。
+
 ### 原生 Tasks（SEP-2663 `io.modelcontextprotocol/tasks`，实验性）
 
 MCP 客户端以协议 `2026-07-28` 握手并在 `capabilities.extensions` 声明 `io.modelcontextprotocol/tasks` 后，服务端宣告该扩展；此时 `zcode_send_message` 的 `tools/call` 请求在 `_meta` 中带同一扩展 id 即按任务形态执行——返回扁平 `CreateTaskResult`（`resultType: 'task'`、`taskId`（= operation_id）、`status`、`ttlMs`、`pollIntervalMs`），随后 `tasks/get` / `tasks/cancel`（同样带 `_meta` 声明）轮询与取消；completed 任务的 `result` 内联最终工具结果（content + structuredContent 同源）。未声明扩展或旧协议日期的客户端零变化：同一调用照常内联返回。`tasks/update` 不支持（会话输入用 `zcode_resolve_interaction` 作答后重新 `tasks/get`）。`tasks/cancel` 只取消任务跟踪，不停止底层执行。

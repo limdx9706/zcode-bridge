@@ -67,6 +67,13 @@ Every accepted `send` returns a stable `operation_id` handle (even with `wait_se
 
 Waiting is read-only: it starts no model turn, changes no collaboration mode, and never stops execution (use `zcode_stop_session` to stop). A task is delivered exactly once; repeated waits on the same handle return the cached result; caller disconnect (MCP EOF / HTTP abort) cancels that wait without touching the execution.
 
+### Production measurements (real desktop, 2026-12-09)
+
+- Desktop RPC latency baseline: history reads ≈3 s (measured 2.8–3.8 s), authoritative state reads (attach→detail→detach) ≈5 s (measured 4.7–5.6 s) — the wait engine's adaptive budget is calibrated against these.
+- A single `zcode_wait(timeout_ms=10800000)` blocks until the task finishes: measured 31 s (summarize 3 files) and 249 s (long cross-session task); no polling and no history reads while waiting.
+- Hub background sweeper: drives a task to `completed` within 40 s with no caller attached; afterwards the same handle answers `zcode_wait` in 70–100 ms from cache. Zombie handles (boundary scrolled out / long no-progress) are auto-marked `unknown` with a reason instead of stalling the sweeper.
+- When the budget runs out (e.g. the default 45 s against a longer task) it returns `working + wait_timed_out`; keep waiting on the same handle.
+
 ### Native Tasks (SEP-2663 `io.modelcontextprotocol/tasks`, experimental)
 
 MCP clients handshake with protocol `2026-07-28`, declare `io.modelcontextprotocol/tasks` in `capabilities.extensions`, and send `zcode_send_message` calls with the same extension id in `_meta` to run them as tasks — the server answers with a flat `CreateTaskResult` (`resultType: 'task'`, `taskId` (= operation_id), `status`, `ttlMs`, `pollIntervalMs`), then `tasks/get` / `tasks/cancel` (also with `_meta`) poll and cancel; a completed task carries the final tool result inline (content + structuredContent from the same payload). Clients that did not negotiate, or negotiate older protocol dates, see zero change: the same call returns inline as usual. `tasks/update` is not supported (answer session input via `zcode_resolve_interaction`, then re-poll `tasks/get`). `tasks/cancel` only detaches task tracking; the underlying execution is untouched.
