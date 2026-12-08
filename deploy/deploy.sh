@@ -107,7 +107,9 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Connection "";
         proxy_buffering off;
-        proxy_read_timeout 420s;
+        # P1 等待上限默认 3h（10800s）：POST /v1/operations/wait 单次挂满长任务全程，
+        # 读超时必须大于等待预算（11000s），否则 nginx 先掐断长等待连接
+        proxy_read_timeout 11000s;
     }
 }
 EOF
