@@ -1,1 +1,0 @@
-import{Ms as e,Ns as t}from"./index-CLlPySDm.js";export{t as __iconNode,e as default};
