@@ -9,7 +9,7 @@ import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const HELP = {
   models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',

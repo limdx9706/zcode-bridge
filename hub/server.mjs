@@ -19,7 +19,7 @@ import { createTargetStore, validateCredentials } from './target-store.mjs';
 import { createExecutionWait, isOperationId, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { createHubWaitEngine } from './hub-wait-engine.mjs';
 
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';

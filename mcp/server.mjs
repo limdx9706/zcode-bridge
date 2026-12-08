@@ -41,7 +41,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
     let result;
     if (method === 'initialize') {
       result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.8.0' } };
+        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.8.1' } };
       // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions
       // 声明扩展才启用；pre-2026 握手忽略扩展。服务端以 optional 模式宣告——
       // 未逐请求 _meta opt-in 的 tools/call 照常内联返回（老客户端零变化）。
