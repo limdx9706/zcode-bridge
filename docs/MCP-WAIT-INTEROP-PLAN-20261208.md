@@ -255,3 +255,34 @@ e2e 全链路（真实 stdio MCP 子进程 → 真实 hub）：2026-07-28 握手
 
 - **部署**：生产 hub 仍为 0.5.0。0.6.0 + 0.7.0 共 8 个功能提交（`13a67d9`…`a607a2f`）未发布。部署/共享 hub 重启沿用原会话授权。
 - **真实 harness 矩阵**：Codex Desktop（zcode_bridge MCP）路径有配置、未实测；FastMCP 等第三方客户端未安装。若要声明跨 harness 兼容，需补实测。
+
+
+### 8.13 部署记录（2026-12-08）
+
+| 项 | 结果 |
+|---|---|
+| 部署方式 | 按 `docs/LOCAL-OPERATIONS.md` 标准流程：rsync 源码 → `deploy/deploy.sh` |
+| 部署前 | hub 0.5.0 healthy；镜像打 tag `zcode-bridge-hub:rollback-20261208-v050`；源码 `ops/wait-070-20261208/source-before-v050.tgz`；Nginx 配置备份同目录 |
+| 部署后 | hub **0.7.0** healthy；`capabilities.wait: true`；公网 `/healthz` 200 |
+| 完整性 | `.env` / 三份 token 的 sha256 与部署前一致；Nginx 站点配置与备份逐字节相同 |
+| 磁盘 | 96%（余 1.8G，部署前 1.9G） |
+| 回滚 | `docker tag zcode-bridge-hub:rollback-20261208-v050 zcode-bridge-hub:local && cd /opt/zcode-bridge && docker compose -f hub/compose.yml up -d` |
+
+### 8.14 Codex 真实链路实测（2026-12-08）
+
+路径：Codex 本机 stdio MCP 子进程（`mcp/server.mjs` 0.7.0）→ 生产 hub 0.7.0 → 真实桌面 ZCode（会话 `sess_c93f6c07`，协议 2025-06-18）。两次实测均取得正确结果。
+
+| 步骤 | 实测 #1 | 实测 #2 |
+|---|---|---|
+| initialize / tools/list | server 0.7.0；12 工具，含 `zcode_wait` | 同 |
+| send(wait=0) | 5.8s 受理，`op_9232f7c5…` | 5.1s 受理，`op_bb937470…` |
+| zcode_wait | 17.8s → `completed`，result `链路验证通过` | 3s 预算 → `working`+timed_out（4.8s）；再等 → 5.6s `completed`，result `第二次验证通过` |
+| 重复 wait | 0ms 返回缓存，文本相同 | — |
+| 投递次数 | 历史中 QA 用户行恰好 1 条 | — |
+
+实测暴露两项缺陷（阻断“生产可用”结论）：
+
+| # | 缺陷 | 证据 | 修复要求 |
+|---|---|---|---|
+| R10 | **hub 路径 send 返回值缺 `inputId`**。`service.send()` 已返回 `inputId`，但 hub `handleSend` 重新组装响应体时只取 `session/mode/ack/reply/operation_id`。direct 面有、hub 面没有，两面不一致；调用方拿不到 `input_id` 无法自行对账。 | 实测 #2 keys=`[ok,session,mode,ack,reply,operation_id]`，`inputId` 仅藏在 `ack.result.inputId` | `hub/server.mjs` handleSend 响应体补 `inputId: submitted.inputId`；`zcode_wait` 的 `operation` 对象已带 `input_id`，send 面对齐 |
+| R11 | **等待预算被状态读取撑爆**。`wait(timeout_ms: 3000)` 实际 `elapsed_ms: 4842`（超 61%）。引擎 `remaining` 只在 sleep 前检查，随后 `readState` 走 `inspectOnly`（attach→detail→detach 三次 RPC）可能 1–2s，classify 完成即超预算。清单 W03 要求 deadline 覆盖状态读取全程。 | 实测 #2 wait#0：budget 3000 → elapsed 4842 | `readState` 接受剩余预算（传 signal 或 ttl），超预算即放弃本轮分类、按 working+timed_out 返回；`inspectOnly` 的 detach 走 finally 不计预算 |
