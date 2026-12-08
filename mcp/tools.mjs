@@ -54,7 +54,7 @@ export const TOOLS = [
   },
   {
     name: 'zcode_send_message',
-    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。可选等待 ZCode 的回复。mode=send 需会话空闲；queue 排队；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送。每次受理都返回稳定 operation_id 句柄：wait_seconds=0 后可用 zcode_wait(operation_id) 等待本次执行结束——不要用重复发送、反复读会话或 sleep 代替等待。',
+    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。mode=send 需会话空闲；queue 排队；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送。每次受理都返回稳定 operation_id 句柄：推荐 wait_seconds: 0 + zcode_wait(operation_id) 等待本次执行结束——长任务单次等待挂满全程（上限默认 3 小时），不要用重复发送、反复读会话或 sleep+轮询代替等待。',
     inputSchema: {
       type: 'object',
       required: ['session_id', 'text'],
@@ -70,7 +70,7 @@ export const TOOLS = [
   },
   {
     name: 'zcode_wait',
-    description: '等待一次已投递执行结束（标准路径：zcode_send_message → 保存返回的 operation_id → zcode_wait；预算耗尽返回仍是 working 时用同一 operation_id 续等，绝不重新发送任务）。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。完成后 result 带本次最终回复（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。mode=guide 的句柄语义：guide 是对当前回合插话（steer），其 operation_id 等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复请用 mode=send/queue。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
+    description: '等待一次已投递执行结束（标准路径：zcode_send_message(wait_seconds: 0) → 保存返回的 operation_id → zcode_wait）。单次调用一直挂到终态或等待上限（默认 3 小时，可用 ZCODE_WAIT_MAX_MS 调整）；预算耗尽返回仍为 working 且执行继续，用同一 operation_id 续等——绝不重新发送任务，也不要用 sleep + zcode_read_session 轮询代替等待。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。完成后 result 带本次最终回复（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。mode=guide 的句柄语义：guide 是对当前回合插话（steer），其 operation_id 等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复请用 mode=send/queue。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',

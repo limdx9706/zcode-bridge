@@ -19,6 +19,13 @@ test('MCP：握手、工具清单与Codex辅助方法均有合法响应', async 
   assert.equal(wait.annotations?.readOnlyHint, true, 'zcode_wait 声明只读（W06）');
   assert.match(wait.description, /operation_id/);
   assert.match(wait.description, /不要用重复发送|绝不重新发送/);
+  // P7：等待语义写进工具描述——agent 读描述就知道单次挂满全程、续等、禁止 sleep 轮询
+  assert.match(wait.description, /3 小时/, '写明单次默认挂到终态或 3 小时上限');
+  assert.match(wait.description, /同一 operation_id 续等/);
+  assert.match(wait.description, /sleep \+ zcode_read_session 轮询/, '明确禁止 sleep+读会话轮询');
+  const send = tools.find(tool => tool.name === 'zcode_send_message');
+  assert.match(send.description, /wait_seconds: 0 \+ zcode_wait\(operation_id\)/, 'send 描述引导 wait 0 + zcode_wait');
+  assert.match(send.description, /3 小时/);
   for (const [method, key] of [['resources/list', 'resources'], ['resources/templates/list', 'resourceTemplates'], ['prompts/list', 'prompts']]) {
     assert.deepEqual((await handle(request(method))).result, { [key]: [] });
   }
