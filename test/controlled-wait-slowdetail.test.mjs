@@ -57,12 +57,8 @@ test('R11 hub 面：慢 detail（4s）下 operations/wait 按预算收口（work
     assert.ok(detailCalls >= 1, '慢 detail 至少被读取一次（证明走了 inspectOnly 路径）');
 
     // 对照：预算加大到远超读取成本（每次 readSession 读 4s，两轮静默+分类 ≈13.6s）→ 正常 completed
-    const doneStartedAt = Date.now();
     const done = await post(stack.baseUrl, '/v1/operations/wait', stack.tokens.codex, {
       operation_id: send.operation_id, timeout_ms: 20000 });
-    console.log(`[dbg] 对照轮 elapsed=${Date.now() - doneStartedAt}ms status=${done.status}`);
-    console.log('[dbg] hubLog:', stack.hubLog.filter(l => l.includes('dbg-ew')).slice(-60).join(''));
-    console.log('[dbg] hubLog:', stack.hubLog.filter(l => l.includes('dbg-ew') || l.includes('readState') || l.includes('classify')).slice(-14).join('').slice(0, 1600));
     assert.equal(done.status, 'completed', `加大预算后应结算：${JSON.stringify(done).slice(0, 200)}`);
     assert.equal(done.result?.text, '夹具回复：已收到并处理。');
   } finally { await stack.stop(); }

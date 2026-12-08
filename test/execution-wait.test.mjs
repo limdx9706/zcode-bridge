@@ -509,6 +509,70 @@ test('R11 inspectOnly：detail 挂起时预算内抛 wait-budget-exhausted，det
   assert.equal(calls.at(-1), 'detach', 'detach 在 finally 收尾（不计入预算）');
 });
 
+test('R12 回退结算走回合头映射：running 头 + readState 永不返回 → 继续等待不误结算（S6）', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const handle = engine.register({ session_id: 'sess_r12run', input_id: 'c-r12', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      { kind: 'turnHeader', state: 'running', id: 'th' },
+      row('u', 'user', '长任务', { sourceCommandId: 'c-r12' }),
+      row('a', 'assistant', '阶段性输出', { completed: 2 })] }),
+    readState: async () => new Promise(() => {}), // 权威读取挂起：classify 每片都在 cap 内超时
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 700 });
+  assert.equal(out.status, 'working', '回合头 running 时静默文本只是阶段性输出，不得回退结算为 completed');
+  assert.equal(out.wait_timed_out, true);
+  assert.equal(out.verdict_source, undefined, '未结算不得带 verdict_source');
+  assert.equal(engine.get(handle.operation_id).state, 'working', '句柄保持 working 可续等');
+});
+
+test('R12 completedInterrupted 头 + readState 永不返回 → cancelled（S7，历史行判据不依赖权威读取）', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const handle = engine.register({ session_id: 'sess_r12stop', input_id: 'c-r12s', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      { kind: 'turnHeader', state: 'completedInterrupted', id: 'th' },
+      row('u', 'user', '被停的任务', { sourceCommandId: 'c-r12s' }),
+      row('a', 'assistant', '被停止的半截输出', { completed: 2 })] }),
+    readState: async () => new Promise(() => {}),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'cancelled', 'readState 超时也应按回合头结算为 cancelled（修复前误报 completed）');
+  assert.equal(out.result, undefined, '取消不返回半截文本当结果');
+  assert.equal(out.verdict_source, undefined);
+});
+
+test('R12 completedSuccess 头 + readState 永不返回 → completed（同源映射）', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const handle = engine.register({ session_id: 'sess_r12ok', input_id: 'c-r12o', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      { kind: 'turnHeader', state: 'completedSuccess', id: 'th' },
+      row('u', 'user', '做', { sourceCommandId: 'c-r12o' }),
+      row('a', 'assistant', '完成的结果', { completed: 2 })] }),
+    readState: async () => new Promise(() => {}),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.text, '完成的结果');
+  assert.equal(out.verdict_source, undefined, '回合头是强判据，不标兜底来源');
+});
+
+test('R12 无回合头时静默兜底仍可用，且标注 verdict_source=quiescence-fallback（弱判据可识别）', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyCapMs: 60 });
+  const handle = engine.register({ session_id: 'sess_r12fb', input_id: 'c-r12f', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r12f' }),
+      row('a', 'assistant', '完成的结果', { completed: 2 })] }),
+    readState: async () => new Promise(() => {}),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 3000 });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.text, '完成的结果');
+  assert.equal(out.verdict_source, 'quiescence-fallback', '兜底结算必须标注，让调用方知道这不是权威分类');
+});
+
 test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
   const engine = withRegistry({ pollStartMs: 5, pollMaxMs: 10 });
   const op = registerSend(engine, { inputId: 'c-q' });
