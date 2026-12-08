@@ -39,8 +39,10 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       return waitEngine.wait(readersFor(entry), operationId, options);
     },
     /** P3 后台推进器：周期扫描 working 条目，逐条做一小片合并等待（复用同一 drive/inflight 合并），
-     *  终态写回并落盘。返回 stop()；默认间隔 ZCODE_WAIT_SWEEP_MS（默认 5s），计时器 unref 不阻塞退出。 */
-    startSweeper({ intervalMs = waitSweepIntervalMs(), chunkMs = 2500 } = {}) {
+     *  终态写回并落盘。返回 stop()；默认间隔 ZCODE_WAIT_SWEEP_MS（默认 5s），计时器 unref 不阻塞退出。
+     *  R13：chunkMs 默认 8000——真实桌面单轮 readHistory ≈3s + readState ≈3s（+轮询退避），
+     *  chunk 必须容得下一次完整读取+分类，否则条目永远推进不到终态（调用方重连无法秒回缓存）。 */
+    startSweeper({ intervalMs = waitSweepIntervalMs(), chunkMs = 8000 } = {}) {
       this.stopSweeper();
       sweeperTimer = setInterval(() => { void sweepOnce({ chunkMs }).catch(() => {}); }, intervalMs);
       sweeperTimer.unref?.();

@@ -100,6 +100,54 @@ test('P3 无 waiter：sweeper 把 working 操作推进到终态并落盘（persi
     assert.ok(persistedEntry, '至少落盘一次');
     assert.equal(persistedEntry.state, 'completed', '终态必须落盘（重启后按原句柄直读结论）');
     assert.equal(persistedEntry.result.text, 'hub 面结果');
+    // R13 验收：sweeper 推进到终态后，wait 必须从缓存秒回（≤500ms），不得重新驱动
+    const cacheStartedAt = Date.now();
+    const cached = await hubEngine.wait(null, op.operation_id, { budgetMs: 5000 });
+    const cacheElapsed = Date.now() - cacheStartedAt;
+    assert.equal(cached.status, 'completed');
+    assert.equal(cached.result.text, 'hub 面结果');
+    assert.ok(cacheElapsed <= 500, `缓存命中应秒回（实际 ${cacheElapsed}ms）`);
+  } finally { stop(); }
+});
+
+test('R13 sweeper chunk 覆盖真实时延：readHistory/readState 各 1.2s（不传 chunkMs 用默认 8000）→ 推进到终态，推进后 wait 秒回', async () => {
+  const persisted = [];
+  const engine = createExecutionWait({
+    load: () => [], persist: entries => persisted.push(entries), pollStartMs: 100, pollMaxMs: 200 });
+  const fakeEnv = {};
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      // 模拟真实桌面：一轮读取 + 一次权威分类 ≈ 2.6s+（> 旧默认 chunk 2500，容不下完整一轮）
+      history: async () => { await sleep(1200); return { ok: true, messages: [
+        row('u1', 'user', '做', { sourceCommandId: 'cmd-r13sw' }),
+        row('a1', 'assistant', '真实时延下的结果', { completed: 2 }),
+      ], session: { sessionId: 'sess_hub_r13sw' } }; },
+      inspect: async () => { await sleep(1200); return { running: false, phase: null, lastError: null, pending: [] }; },
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task) => task(fakeEnv),
+      call: async (_priority, task) => task(fakeEnv),
+    } }),
+  });
+  const op = hubEngine.register({ session_id: 'sess_hub_r13sw', workspace: '/w', input_id: 'cmd-r13sw', confirmed: true });
+  // 关键：不传 chunkMs——断言默认值 8000 容得下一轮完整读取+分类（修复前 2500 永远切在半截）
+  const stop = hubEngine.startSweeper({ intervalMs: 50 });
+  try {
+    const deadline = Date.now() + 12000;
+    let entry = null;
+    while (Date.now() < deadline) {
+      entry = engine.get(op.operation_id);
+      if (entry.state !== 'working') break;
+      await sleep(100);
+    }
+    assert.equal(entry.state, 'completed', `默认 chunk 应覆盖一轮真实时延读取：${JSON.stringify(entry)}`);
+    assert.equal(entry.result.text, '真实时延下的结果');
+    assert.equal(engine.get(op.operation_id).verdict_source, undefined, '慢 readState 在 cap 内完成 → 权威判据，非兜底');
+    const cacheStartedAt = Date.now();
+    const cached = await hubEngine.wait(null, op.operation_id, { budgetMs: 5000 });
+    assert.equal(cached.status, 'completed');
+    assert.ok(Date.now() - cacheStartedAt <= 500, `推进完成后 wait 应秒回缓存（实际 ${Date.now() - cacheStartedAt}ms）`);
   } finally { stop(); }
 });
 
