@@ -286,3 +286,55 @@ e2e 全链路（真实 stdio MCP 子进程 → 真实 hub）：2026-07-28 握手
 |---|---|---|---|
 | R10 | **hub 路径 send 返回值缺 `inputId`**。`service.send()` 已返回 `inputId`，但 hub `handleSend` 重新组装响应体时只取 `session/mode/ack/reply/operation_id`。direct 面有、hub 面没有，两面不一致；调用方拿不到 `input_id` 无法自行对账。 | 实测 #2 keys=`[ok,session,mode,ack,reply,operation_id]`，`inputId` 仅藏在 `ack.result.inputId` | `hub/server.mjs` handleSend 响应体补 `inputId: submitted.inputId`；`zcode_wait` 的 `operation` 对象已带 `input_id`，send 面对齐 |
 | R11 | **等待预算被状态读取撑爆**。`wait(timeout_ms: 3000)` 实际 `elapsed_ms: 4842`（超 61%）。引擎 `remaining` 只在 sleep 前检查，随后 `readState` 走 `inspectOnly`（attach→detail→detach 三次 RPC）可能 1–2s，classify 完成即超预算。清单 W03 要求 deadline 覆盖状态读取全程。 | 实测 #2 wait#0：budget 3000 → elapsed 4842 | `readState` 接受剩余预算（传 signal 或 ttl），超预算即放弃本轮分类、按 working+timed_out 返回；`inspectOnly` 的 detach 走 finally 不计预算 |
+
+
+### 8.15 R12 + P1–P7 验收记录（提交 `bd9e4c5`…`7df97a8`，0.8.0）
+
+独立重跑 `npm test` 191/191。定向复现：
+
+| # | 场景 | 结果 | 判定 |
+|---|---|---|---|
+| R12-S6 | 回合头 running + readState 挂起 | `working` + 超时，不结算 | 通过 |
+| R12-S7 | 回合头 completedInterrupted + readState 挂起 | `cancelled` | 通过 |
+| R12-S8 | 回合头 completedSuccess + readState 挂起 | `completed` | 通过 |
+| R12-S9 | 无回合头 + readState 挂起 + 静默 | `completed` + `verdict_source: quiescence-fallback` | 通过 |
+| R12-timer | 纯 Promise readState、无 keepAlive | 正常返回（ref'd 计时器） | 通过 |
+| P1 | `waitMaxBudgetMs()` 默认 10800000；三处同源 | 通过 |
+| P2 | deploy.sh `location /` 11000s、ws2 3600s | 通过 |
+| P3 | 无 waiter，sweeper 在任务完成后 100ms 内推进到 completed 并落盘 | 通过 |
+| P3b | waiter 驱动中 `workingOperationIds()` 排除 inflight | 通过 |
+| P4-codex | TOML 文本级编辑：保留顶层注释/model/其他 server/行尾注释/custom_key；只更新 command/args/tool_timeout_sec；幂等不产生新备份；结果通过 tomllib 校验 | 通过 |
+| P4-claude | JSON：`timeout: 10800000`，其他 server 与顶层键保留；坏 JSON 拒写 `invalid-config` | 通过 |
+| P5/P6/P7 | README For AI agents、pair hint、工具描述 | 代码审读通过 |
+
+### 8.16 部署记录（0.8.0）
+
+`rsync` + `deploy/deploy.sh`，EXIT=0。hub **0.8.0** healthy，公网 200，密钥 SHA 一致，Nginx `location /` `proxy_read_timeout 11000s`。回滚镜像 `zcode-bridge-hub:rollback-20261208-v070`，备份目录 `/opt/zcode-bridge/ops/wait-080-20261208/`。
+
+### 8.17 Codex stdio 真实链路实测（0.8.0）
+
+路径：本机 stdio MCP（`mcp/server.mjs` 0.8.0）→ 生产 hub 0.8.0 → 真实桌面 ZCode（`sess_c93f6c07`，协议 2025-06-18）。
+
+| 步骤 | 结果 |
+|---|---|
+| initialize / tools/list | server 0.8.0；12 工具；`timeout_ms` 描述含"最大默认 10800000" |
+| send(wait=0) | 7.0s 受理，`op_83e49263…`，`inputId` 返回且与 ack 一致（R10 生效） |
+| zcode_wait(timeout_ms=10800000) | **被接受**；26.5s → `completed`，result `0.8.0 链路验证通过`；`verdict_source: quiescence-fallback` |
+| sweeper 验证 | send2 后不调 wait，25s 后 zcode_wait：仍耗 **9.0s** 才返回 `completed`（预期秒回缓存） |
+| 投递次数 | 历史中 QA 用户行恰好 2 条 |
+
+单次 `zcode_wait` 挂满全程的链路成立：40 分钟任务 = 1 次调用。
+
+### 8.18 实测暴露：R13 真实桌面时延下 classifyCap 与 sweeper chunk 不成立
+
+对真实桌面定向计时（3 轮）：`readHistory` 2835 / 3768 / 3079 ms；`readState`（attach→detail→detach）约 **3902 / 2947 / 2560 ms**。
+
+| 现象 | 根因 |
+|---|---|
+| 第一条 wait 的 `verdict_source` 是 `quiescence-fallback` | `classifyCapMs: 1500` < 真实 readState 耗时，**生产上每次 classify 都超时**，回合头映射与 R1/R9 权威判据实际未生效，全部走弱判据兜底 |
+| sweeper 25s 没推到终态 | sweeper `chunkMs: 2500`，单次 `readHistory` 就 3s，一个 chunk 吃不下一轮完整读取；5s 间隔 × 2.5s chunk，有效推进时间 <50% |
+
+修复要求（R13）：
+1. `classifyCapMs` 从固定 1500 改为按实测自适应：首次分类用较小 cap（如 2000）探测，超时则下一轮翻倍（上限 = min(剩余预算, 15000)）；或直接改为 `min(剩余预算, 10000)`——目标是在真实桌面 2.5–4s 的 readState 下**能拿到权威判据**。
+2. sweeper `chunkMs` 默认从 2500 提到 ≥ 8000（覆盖一次 readHistory + 一次 readState），间隔保持 5s；或改为"上一轮结束即开始下一轮"的连续推进（无固定 interval），直到该条目终态。
+3. 真实链路验收标准加一条：`zcode_wait` 完成时 `verdict_source` **不得**是 `quiescence-fallback`（正常路径必须走回合头/权威判据）；sweeper 推进后 wait 应 ≤500ms 返回缓存。
