@@ -110,7 +110,7 @@ test('P3 无 waiter：sweeper 把 working 操作推进到终态并落盘（persi
   } finally { stop(); }
 });
 
-test('R13 sweeper chunk 覆盖真实时延：readHistory/readState 各 1.2s（不传 chunkMs 用默认 8000）→ 推进到终态，推进后 wait 秒回', async () => {
+test('R14 sweeper chunk 覆盖真实时延：readHistory/readState 各 1.2s（不传 chunkMs 用默认 30000）→ 推进到终态，推进后 wait 秒回', async () => {
   const persisted = [];
   const engine = createExecutionWait({
     load: () => [], persist: entries => persisted.push(entries), pollStartMs: 100, pollMaxMs: 200 });
@@ -131,7 +131,7 @@ test('R13 sweeper chunk 覆盖真实时延：readHistory/readState 各 1.2s（�
     } }),
   });
   const op = hubEngine.register({ session_id: 'sess_hub_r13sw', workspace: '/w', input_id: 'cmd-r13sw', confirmed: true });
-  // 关键：不传 chunkMs——断言默认值 8000 容得下一轮完整读取+分类（修复前 2500 永远切在半截）
+  // 关键：不传 chunkMs——断言默认值容得下一轮完整读取+分类（修复前 2500 永远切在半截）
   const stop = hubEngine.startSweeper({ intervalMs: 50 });
   try {
     const deadline = Date.now() + 12000;

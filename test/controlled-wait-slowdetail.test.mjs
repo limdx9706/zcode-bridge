@@ -56,10 +56,13 @@ test('R11 hub 面：慢 detail（4s）下 operations/wait 按预算收口（work
     assert.ok(elapsed < 3600 + 500, `elapsed 应≈预算（实际 ${elapsed}ms vs 3000ms；无界时会是 ≥4000ms）`);
     assert.ok(detailCalls >= 1, '慢 detail 至少被读取一次（证明走了 inspectOnly 路径）');
 
-    // 对照：预算加大到远超读取成本（每次 readSession 读 4s，两轮静默+分类 ≈13.6s）→ 正常 completed
+    // 对照：预算加大到远超读取成本（每次 readSession 读 4s + 调度/attach 开销 ≈7s/次，
+    // R14 后兜底门控在 cap 到顶，权威路径要走完 2000→4000→8000 阶梯 ≈22s）→ 正常 completed
+    // 且走权威判据（verdict_source 为空，不再依赖弱判据兜底）
     const done = await post(stack.baseUrl, '/v1/operations/wait', stack.tokens.codex, {
-      operation_id: send.operation_id, timeout_ms: 20000 });
+      operation_id: send.operation_id, timeout_ms: 45000 });
     assert.equal(done.status, 'completed', `加大预算后应结算：${JSON.stringify(done).slice(0, 200)}`);
     assert.equal(done.result?.text, '夹具回复：已收到并处理。');
+    assert.equal(done.verdict_source, undefined, 'R14：对照轮必须走权威判据结算（cap 阶梯内拿到 inspect 结果）');
   } finally { await stack.stop(); }
 });

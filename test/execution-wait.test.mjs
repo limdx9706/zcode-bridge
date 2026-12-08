@@ -601,6 +601,22 @@ test('R14 真实形状：readHistory 3s + readState 5s + 无回合头（生产 h
   assert.ok(elapsed < 45000, `3 轮读取+分类应在 45s 内（实际 ${elapsed}ms）`);
 });
 
+test('R14 inspectOnly：预算内能完成的读取必须成功（bounded 计时器 delay 实参错位回归）', async () => {
+  // 回归背景：478f1d9 把 delay 写成了 reject() 的第二参——setTimeout 恒为立即触发，
+  // readState 每次都在 ~1ms 抛 wait-budget-exhausted，生产权威判据从未生效（单测直接注入
+  // readState，测不到 session-service 这层，故此用例必须走真实 inspectOnly）。
+  const service = createSessionService({ request: async req => {
+    if (req.action === 'target') return { workspace: '/actual' };
+    if (req.action === 'detail') { await sleep(50); return { snapshot: { control: { activeWorks: [] } } }; }
+    return {};
+  } });
+  const env = { services: { zcodeAgentService: { ensureSessionReady: async () => {} } } };
+  const startedAt = Date.now();
+  const out = await service.inspect(env, { session_id: 'sess_wait_r14-1234', budgetMs: 200 });
+  assert.equal(out.running, false, 'budget 200 > detail 50ms：必须拿到权威状态，不得 1ms 即抛 wait-budget-exhausted');
+  assert.ok(Date.now() - startedAt >= 40, '确实等到了 detail 完成（~50ms），不是被立即超时打断');
+});
+
 test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
   const engine = withRegistry({ pollStartMs: 5, pollMaxMs: 10 });
   const op = registerSend(engine, { inputId: 'c-q' });
