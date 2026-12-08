@@ -20,6 +20,7 @@ const HELP = {
   archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
   pin: 'pin --session <sess_ID> [--unpin] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
   stop: 'stop --session <sess_ID> [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
+  wait: 'wait --operation <op_句柄> [--timeout-ms 250..120000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。需要输入时返回 pending，用 resolve 作答后续等。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
   mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
   'mcp-config': 'mcp-config [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置，不包含认证 token。',
@@ -31,7 +32,7 @@ const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcod
 
 function parseArgs(argv) {
   const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--operation', '--timeout-ms']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -91,9 +92,10 @@ async function main() {
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
+    wait: ['operation', 'timeout-ms'],
     devices: ['device'], mcp: [], 'mcp-config': ['format'], pair: ['hub'], push: [], 'phone-link': [],
   };
-  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin'].includes(command);
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin', 'wait'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
@@ -143,7 +145,7 @@ async function main() {
     return;
   }
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
-  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session' }[command];
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session', wait: 'zcode_wait' }[command];
   let params = {};
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
@@ -152,6 +154,7 @@ async function main() {
   if (command === 'history') params = { session_id: args.session, ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}), ...(args.full ? { full: true } : {}), ...(args.state ? { include_state: true } : {}) };
   if (command === 'send') params = { session_id: args.session, text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
     ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}) };
+  if (command === 'wait') params = { operation_id: args.operation, ...(args['timeout-ms'] !== undefined ? { timeout_ms: Number(args['timeout-ms']) } : {}) };
   if (command === 'stop') params = { session_id: args.session };
   if (command === 'archive') params = { session_ids: [].concat(args.session), ...(args.unarchive ? { archived: false } : {}) };
   if (command === 'pin') params = { session_id: args.session, ...(args.unpin ? { pinned: false } : {}) };

@@ -20,6 +20,40 @@ async function observe(stack) {
   return res;
 }
 
+test('受控栈 wait 全链路（W01/W02/W04）：send 句柄 → operations/wait 完成 → 缓存幂等 → 未知句柄 404', async () => {
+  const stack = await startControlledStack({});
+  try {
+    const token = stack.tokens.codex;
+    // 1) wait=0 投递：返回稳定句柄（增量字段，ack 兼容）
+    const send = await post(stack.baseUrl, '/v1/sessions/sess_fixture-a/send', token, {
+      text: 'QA_等待链路', mode: 'send', wait_seconds: 0 });
+    assert.equal(send.ok, true);
+    assert.equal(send.ack?.status, 'accepted');
+    assert.match(send.operation_id, /^op_[0-9a-f]{24}$/, `send 返回 op_ 句柄：${JSON.stringify(send).slice(0, 200)}`);
+
+    // 2) 同句柄等待：夹具回复即时落定 → completed + 结果完整
+    const wait = await post(stack.baseUrl, '/v1/operations/wait', token,
+      { operation_id: send.operation_id, timeout_ms: 20000 });
+    assert.equal(wait.ok, true, `wait 失败：${JSON.stringify(wait).slice(0, 200)}`);
+    assert.equal(wait.status, 'completed');
+    assert.equal(wait.wait_timed_out, false);
+    assert.equal(wait.result?.text, '夹具回复：已收到并处理。');
+    assert.equal(wait.operation.session_id, 'sess_fixture-a');
+
+    // 3) 重复等待同一句柄：返回缓存结果，桌面侧不重投（send 命令总数不变）
+    const sendsBefore = stack.state.commands.filter(envelope => envelope?.type === 'sendText').length;
+    const again = await post(stack.baseUrl, '/v1/operations/wait', token, { operation_id: send.operation_id, timeout_ms: 5000 });
+    assert.equal(again.status, 'completed');
+    assert.equal(again.result?.text, '夹具回复：已收到并处理。');
+    const sendsAfter = stack.state.commands.filter(envelope => envelope?.type === 'sendText').length;
+    assert.equal(sendsAfter, sendsBefore, '重复等待不重新执行');
+
+    // 4) 未知句柄：operation-unknown 明确报错
+    const missing = await post(stack.baseUrl, '/v1/operations/wait', token, { operation_id: `op_${'0'.repeat(24)}`, timeout_ms: 500 });
+    assert.equal(missing.error, 'operation-unknown');
+  } finally { await stack.stop(); }
+});
+
 for (const [role, pick] of [['codex', s => s.tokens.codex], ['phone', s => s.tokens.phone]]) {
   test(`受控栈 send（${role} 角色）：不自锁、恰好送达一次、回复按 inputId 对账`, async () => {
     const stack = await startControlledStack({});

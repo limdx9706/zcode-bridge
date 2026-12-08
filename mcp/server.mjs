@@ -27,8 +27,12 @@ export function createRpcHandler(bridge) {
       catch (error) { return rpcError(id, -32602, error.message); }
       try {
         const outcome = await bridge.call(params.name, params.arguments);
+        // 等待类回执带 structuredContent（2025-06-18 起协议字段；旧版本客户端忽略未知字段不受影响），
+        // content 保留完整 JSON 文本保证旧客户端可读
+        const { structured, ...rest } = outcome ?? {};
         result = { content: [{ type: 'text', text: JSON.stringify(outcome, null, 1) }],
-          ...(outcome.ok === false ? { isError: true } : {}) };
+          ...(outcome.ok === false ? { isError: true } : {}),
+          ...(structured === true ? { structuredContent: rest } : {}) };
       } catch (error) { result = { content: [{ type: 'text', text: String(error?.message || error) }], isError: true }; }
     } else return rpcError(id, -32601, `Method not found: ${method}`);
     return { jsonrpc: '2.0', id, result };

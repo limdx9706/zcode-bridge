@@ -54,7 +54,7 @@ export const TOOLS = [
   },
   {
     name: 'zcode_send_message',
-    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。可选等待 ZCode 的回复。mode=send 需会话空闲；queue 排队；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送。',
+    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。可选等待 ZCode 的回复。mode=send 需会话空闲；queue 排队；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送。每次受理都返回稳定 operation_id 句柄：wait_seconds=0 后可用 zcode_wait(operation_id) 等待本次执行结束——不要用重复发送、反复读会话或 sleep 代替等待。',
     inputSchema: {
       type: 'object',
       required: ['session_id', 'text'],
@@ -62,8 +62,23 @@ export const TOOLS = [
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
         text: { type: 'string', description: '要发送的消息内容' },
         mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send' },
-        wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等，最大 300' },
+        wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等（仍可用 zcode_wait 续等），最大 300' },
         device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'zcode_wait',
+    description: '等待一次已投递执行结束（标准路径：zcode_send_message → 保存返回的 operation_id → zcode_wait；预算耗尽返回仍是 working 时用同一 operation_id 续等，绝不重新发送任务）。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。完成后 result 带本次最终回复（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['operation_id'],
+      properties: {
+        operation_id: { type: 'string', description: 'zcode_send_message 返回的稳定句柄（op_ 开头）' },
+        timeout_ms: { type: 'integer', description: '本次等待预算毫秒数，默认 45000（为客户端请求超时留余量），最大 120000；耗尽返回 wait_timed_out=true 且执行仍在进行' },
+        device: { type: 'string', description: '可选：目标设备 device_mid；须与 send 时一致，否则报 operation-device-mismatch' },
       },
       additionalProperties: false,
     },

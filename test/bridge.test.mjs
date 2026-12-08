@@ -127,7 +127,36 @@ test('真实 HTTP hub：过滤参数、sid读写、认证与错误恢复；发�
   assert.equal(requests.at(-1).method, 'POST');
   await bridge.call('zcode_send_message', { session_id: sid, text: 'hello', mode: 'queue', wait_seconds: 0 });
   assert.equal(requests.filter(row => row.path.endsWith('/send')).length, 1); assert.equal(requests.at(-1).auth, 'Bearer fixture-token');
-  assert.equal(requests.at(-1).body.mode, 'queue'); bridge.close();
+  assert.equal(requests.at(-1).body.mode, 'queue');
+  // zcode_wait：POST /v1/operations/wait，预算原样透传（0.6.0）
+  await bridge.call('zcode_wait', { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 1000 });
+  assert.equal(requests.at(-1).path, '/v1/operations/wait');
+  assert.deepEqual(requests.at(-1).body, { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 1000 });
+  bridge.close();
+});
+
+test('旧 hub 的 zcode_wait：404 → hub-upgrade-required（0.6.0），不静默回退 direct', async t => {
+  const url = await hub(t, (req, res) => {
+    if (req.url === '/v1/operations/wait') return json(res, { ok: false, error: 'not-found' }, 404);
+    json(res, { ok: true, capabilities: CAPABILITIES });
+  });
+  const bridge = createBridge({ env: {}, config: config({ url }, 'fixture-token'), connect: () => { throw Error('direct forbidden'); } });
+  const failed = await bridge.call('zcode_wait', { operation_id: 'op_' + 'a'.repeat(24) });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, 'hub-upgrade-required');
+  assert.equal(failed.requiredHubVersion, '0.6.0');
+  bridge.close();
+});
+
+test('zcode_wait 参数校验：句柄形状、预算边界（校验失败返回 ok:false，不触网不落 direct）', async () => {
+  const bridge = createBridge({ env: {}, config: config(), connect: () => { throw Error('must not connect'); } });
+  for (const args of [{ operation_id: 'nope' }, { operation_id: 'op_123' },
+    { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 100 },
+    { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 200000 }]) {
+    const failed = await bridge.call('zcode_wait', args);
+    assert.equal(failed.ok, false, `应拒绝：${JSON.stringify(args)}`);
+    assert.equal(failed.error, 'invalid-arguments');
+  }
 });
 
 test('hub 发送网络失败不重发、不切 direct；重定向/非JSON失败可辨认', async t => {
@@ -529,7 +558,7 @@ test('旧 hub 兼容：新工具 404 与新参数（device / include_state）都
   const bridge = createBridge({ env: {}, config: config({ url }, 'token') });
   const stopped = await bridge.call('zcode_stop_session', { session_id: sid });
   assert.equal(stopped.error, 'hub-upgrade-required');
-  assert.equal(stopped.requiredHubVersion, '0.4.0');
+  assert.equal(stopped.requiredHubVersion, '0.6.0');
   assert.equal((await bridge.call('zcode_list_devices')).error, 'hub-upgrade-required');
   const status = await bridge.call('zcode_status');
   assert.equal(status.error, 'not-found', '既有工具维持原错误形状');

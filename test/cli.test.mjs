@@ -80,14 +80,18 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
   const { child, stderr } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
   const call = rpc(child);
   assert.ok((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo);
-  assert.equal((await call('tools/list')).result.tools.length, 11);
+  assert.equal((await call('tools/list')).result.tools.length, 12);
   for (const [name, args] of [
     ['zcode_list_models', {}], ['zcode_create_session', { workspace: '/actual', model: 'provider/ake', text: 'test' }],
     ['zcode_read_session', { session_id: 'sess_12345678' }], ['zcode_send_message', { session_id: 'sess_12345678', text: 'once', mode: 'queue' }],
     ['zcode_resolve_interaction', { session_id: 'sess_12345678', interaction_id: 'it-fixture', option_id: 'continue' }],
     ['zcode_list_devices', {}], ['zcode_stop_session', { session_id: 'sess_12345678' }],
     ['zcode_archive_sessions', { session_ids: ['sess_12345678'] }], ['zcode_pin_session', { session_id: 'sess_12345678' }],
+    ['zcode_wait', { operation_id: 'op_' + 'a'.repeat(24) }],
   ]) assert.equal(JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text).ok, true);
+  const waitRequest = requests.find(req => req.url === '/v1/operations/wait');
+  assert.equal(waitRequest.method, 'POST');
+  assert.equal(waitRequest.body.operation_id, 'op_' + 'a'.repeat(24));
   assert.equal(requests.filter(req => req.url.endsWith('/send')).length, 1);
   assert.deepEqual(requests.find(req => req.url === '/v1/sessions/archive').body, { session_ids: ['sess_12345678'] });
   assert.deepEqual(requests.find(req => req.url === '/v1/sessions/pin').body, { session_id: 'sess_12345678' });
@@ -126,6 +130,39 @@ test('CLI archive：重复 --session 合并为 session_ids，--unarchive 传 arc
   assert.equal(code, 0, stdout);
   assert.deepEqual(requests.at(-1).body, { session_ids: ['sess_aaaaaaaa-1111', 'sess_bbbbbbbb-2222'], archived: false });
   assert.equal(JSON.parse(stdout).ok, true);
+});
+
+test('CLI wait：--operation/--timeout-ms 映射 zcode_wait；预算耗尽（working）不是失败退出码', { timeout: 10000 }, async t => {
+  const home = await setup(t); const requests = [];
+  const url = await server(t, async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    requests.push({ url: req.url, method: req.method, body: chunks.length ? JSON.parse(Buffer.concat(chunks)) : null });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(req.url === '/v1/operations/wait'
+      ? { ok: true, structured: true, status: 'working', wait_timed_out: true, elapsed_ms: 45000,
+          operation: { operation_id: 'op_' + 'b'.repeat(24), session_id: 'sess_12345678' },
+          message: '等待预算耗尽，执行仍在进行；用同一 operation_id 继续等待（不要重新发送任务）' }
+      : { ok: true }));
+  });
+  const env = { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token' };
+  const run = async args => {
+    const { child, stderr } = cli(t, args, env);
+    let stdout = ''; child.stdout.on('data', chunk => { stdout += chunk; });
+    const [code] = await once(child, 'exit');
+    return { code, stdout, stderr: stderr() };
+  };
+  const first = await run(['wait', '--operation', 'op_' + 'b'.repeat(24), '--timeout-ms', '1000', '--transport', 'hub']);
+  assert.equal(first.code, 0, `wait 预算耗尽不是命令失败：${first.stdout} ${first.stderr}`);
+  const value = JSON.parse(first.stdout);
+  assert.equal(value.command, 'wait');
+  assert.equal(value.status, 'working');
+  assert.equal(value.wait_timed_out, true);
+  assert.deepEqual(requests.at(-1).body, { operation_id: 'op_' + 'b'.repeat(24), timeout_ms: 1000 });
+  // 无效句柄形状：参数校验失败、退出码 1、不触网
+  const bad = await run(['wait', '--operation', 'not-an-op', '--transport', 'hub']);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stdout, /operation_id/);
+  assert.equal(requests.filter(req => req.url === '/v1/operations/wait').length, 1, '校验失败不触网');
 });
 
 test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --device 生效', { timeout: 20000 }, async t => {

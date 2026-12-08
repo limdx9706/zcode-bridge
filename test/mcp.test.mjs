@@ -14,7 +14,11 @@ test('MCP：握手、工具清单与Codex辅助方法均有合法响应', async 
     assert.equal(result.result.serverInfo.name, 'zcode-bridge');
   }
   const tools = (await handle(request('tools/list'))).result.tools;
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['zcode_status', 'zcode_list_sessions', 'zcode_read_session', 'zcode_send_message', 'zcode_list_models', 'zcode_create_session', 'zcode_resolve_interaction', 'zcode_list_devices', 'zcode_stop_session', 'zcode_archive_sessions', 'zcode_pin_session'].sort());
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['zcode_status', 'zcode_list_sessions', 'zcode_read_session', 'zcode_send_message', 'zcode_list_models', 'zcode_create_session', 'zcode_resolve_interaction', 'zcode_list_devices', 'zcode_stop_session', 'zcode_archive_sessions', 'zcode_pin_session', 'zcode_wait'].sort());
+  const wait = tools.find(tool => tool.name === 'zcode_wait');
+  assert.equal(wait.annotations?.readOnlyHint, true, 'zcode_wait 声明只读（W06）');
+  assert.match(wait.description, /operation_id/);
+  assert.match(wait.description, /不要用重复发送|绝不重新发送/);
   for (const [method, key] of [['resources/list', 'resources'], ['resources/templates/list', 'resourceTemplates'], ['prompts/list', 'prompts']]) {
     assert.deepEqual((await handle(request(method))).result, { [key]: [] });
   }
@@ -39,6 +43,19 @@ test('MCP：业务失败标为isError，成功保留原JSON内容', async () => 
     assert.equal(Boolean(result.isError), !ok);
     assert.deepEqual(JSON.parse(result.content[0].text), { ok, sessions: [] });
   }
+});
+
+test('MCP：等待回执带 structuredContent（等待状态与执行状态区分）；普通工具不附带', async () => {
+  const outcome = { ok: true, structured: true, status: 'working', wait_timed_out: true,
+    operation: { operation_id: 'op_' + 'a'.repeat(24), session_id: 'sess_1' }, message: '预算耗尽可续等' };
+  const handle = createRpcHandler({ call: async () => outcome });
+  const result = (await handle(request('tools/call', { name: 'zcode_wait', arguments: { operation_id: 'op_' + 'a'.repeat(24) } }))).result;
+  assert.equal(result.isError, undefined, '等待预算耗尽不是工具错误');
+  assert.equal(result.structuredContent.status, 'working');
+  assert.equal(result.structuredContent.wait_timed_out, true);
+  assert.equal(result.structuredContent.structured, undefined, '内部标记不外泄');
+  const plain = (await createRpcHandler({ call: async () => ({ ok: true, sessions: [] }) })(request('tools/call', { name: 'zcode_list_sessions' }))).result;
+  assert.equal(plain.structuredContent, undefined, '非等待工具不附带 structuredContent');
 });
 
 test('stdio：分片/CRLF、坏JSON、超长行后恢复；stdin关闭释放连接', async () => {
