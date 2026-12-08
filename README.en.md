@@ -42,6 +42,16 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 Creation starts one real model response. Discover the exact provider/model identifier first. Optional `--request-id UUID` determines `sess_UUID`; if creation is unconfirmed, inspect that session before retrying. Send modes are `send` (idle), `queue`, and `guide` (active-turn steering). Waiting is limited to 0–300 seconds and does not cancel an accepted input on timeout. A single response does not establish completion of a development Goal.
 
+### Long-task waiting (send → wait → resume the same handle)
+
+Every accepted `send` / `create` returns a stable `operation_id` handle (even with `wait_seconds: 0`):
+
+1. `zcode_send_message` (suggest `wait_seconds: 0`) → save `operation_id`;
+2. `zcode_wait` (CLI `wait --operation op_…`, default budget 45s) → returns `status`: `completed` (with this run's final reply, truncated with an explicit flag when long — read the full text via `zcode_read_session`), `input_required` (with `pending`; answer via `zcode_resolve_interaction`, then keep waiting on the same handle), or `working`;
+3. `status: working` with `wait_timed_out: true` only means the wait budget ran out while execution continues — keep calling `zcode_wait` with the **same handle**. Never resend the task, repeatedly read the conversation, or poll business files instead.
+
+Waiting is read-only: it starts no model turn, changes no collaboration mode, and never stops execution (use `zcode_stop_session` to stop). A task is delivered exactly once; repeated waits on the same handle return the cached result. Handles are per transport: hub handles persist to `DATA_DIR/operations.json` (resumable after a hub restart; handles whose send ack was never confirmed load as `unknown` — verify the session manually, no auto-resend), direct handles persist to the local credential directory (valid across calls inside one MCP server process). This version drives waits with server-side bounded-backoff lightweight status queries (summary-level, not full-history polling); completion = the assistant message inside this input's boundary went quiet with tools finished, plus one authoritative snapshot with no pending interactions and nothing running. A normal turn reply is not claimed as a development Goal completion (Goal scope is out of scope for now).
+
 History resolves the workspace from the desktop service without accessing a local SQLite database. `--full` returns original message fields; summaries include text, tool names/statuses and reasoning character counts. Limits are 1–200 but the current native upstream window is at most 100 messages. `totalMessages` counts visible messages returned in that window, not all persisted history.
 
 Direct calls in one process are serialized. Separate processes, the official remote-control webpage and a persistent hub still share the desktop's single terminal slot. Prefer a shared hub for multiple clients. Credential files default to `~/.ydt/zcode-remote/`, overridable with `ZCODE_REMOTE_HOME`. Use `--chrome` or `ZCODE_CHROME` for a custom Chrome executable. macOS/Linux/Windows default-path discovery is provided; live desktop sign-in and conversation checks were performed on Intel macOS 15 with ZCode 4.1.2.

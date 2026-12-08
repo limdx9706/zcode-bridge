@@ -186,6 +186,35 @@ test('W05 预算分层：操作 TTL 过期报错；结果超结果 TTL 只声明
   await assert.rejects(() => engine.wait(readers, op.operation_id, { budgetMs: 100 }), /operation-unknown|不存在/);
 });
 
+test('W05 落盘恢复：hub/进程重启后按原句柄续等；未确认句柄载入为 unknown', async (t) => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-wait-file-'));
+  const file = path.join(dir, 'operations.json');
+  const cfg = { file, pollStartMs: 5, pollMaxMs: 10 };
+  const first = createExecutionWait(cfg);
+  const op = first.register({ session_id: 'sess_f', input_id: 'c-f', confirmed: true });
+  // 新实例（模拟重启）：从文件载入同句柄，等待拿到结果
+  const second = createExecutionWait(cfg);
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-f' }), row('a', 'assistant', '恢复后的结果', { completed: 2 })] }),
+    readState: async () => ({ running: false, pending: [] }),
+  };
+  const out = await second.wait(readers, op.operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.text, '恢复后的结果');
+  // 未确认句柄：新实例载入为 unknown（不能当成功，提示人工核对、不重发）
+  const unconfirmed = createExecutionWait(cfg).register({ session_id: 'sess_g', input_id: 'c-g' });
+  const reloaded = createExecutionWait(cfg);
+  const loaded = reloaded.get(unconfirmed.operation_id);
+  assert.equal(loaded.state, 'unknown');
+  const unknownWait = await reloaded.wait(readers, loaded.operation_id, { budgetMs: 200 });
+  assert.equal(unknownWait.status, 'unknown');
+  await t.after(() => import('node:fs/promises').then(fs => fs.rm(dir, { recursive: true, force: true })));
+});
+
 test('W05 结果截断：长文本截断并声明完整性，指引读取全文', async () => {
   const engine = withRegistry([], { summaryMaxChars: 50, pollStartMs: 5, pollMaxMs: 10 });
   const op = registerSend(engine, { inputId: 'c-long' });

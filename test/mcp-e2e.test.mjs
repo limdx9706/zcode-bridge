@@ -74,6 +74,21 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   assert.ok(devices.devices.length >= 1);
   assert.equal(devices.devices.find(device => device.is_default).device_mid, stack.mid);
 
+  // 长任务等待全链路（0.6.0，真实 stdio MCP → 真实 hub）：send(wait=0) → operation_id → zcode_wait 完成
+  const sent = await invoke('zcode_send_message', { session_id: 'sess_fixture-a', text: 'QA_060_等待链路', mode: 'send', wait_seconds: 0 });
+  assert.match(sent.operation_id, /^op_[0-9a-f]{24}$/, `send 返回 op_ 句柄：${JSON.stringify(sent).slice(0, 200)}`);
+  const waitRow = await call('tools/call', { name: 'zcode_wait', arguments: { operation_id: sent.operation_id, timeout_ms: 20000 } });
+  assert.ok(waitRow.result, `zcode_wait 无 result：${JSON.stringify(waitRow).slice(0, 300)}`);
+  const waited = JSON.parse(waitRow.result.content[0].text);
+  assert.equal(waited.status, 'completed', `等待未完成：${JSON.stringify(waited).slice(0, 200)}`);
+  assert.equal(waited.wait_timed_out, false);
+  assert.equal(waited.result?.text, '夹具回复：已收到并处理。');
+  assert.equal(waitRow.result.structuredContent?.status, 'completed', '回执带 structuredContent（状态与正文同源）');
+  const sendsTotal = stack.state.commands.filter(envelope => envelope?.type === 'sendText').length;
+  const reWait = await call('tools/call', { name: 'zcode_wait', arguments: { operation_id: sent.operation_id, timeout_ms: 2000 } });
+  assert.equal(JSON.parse(reWait.result.content[0].text).status, 'completed');
+  assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
+
   // 交互：注入 pending → read include_state 读到 → resolve 作答 → 页面侧记录
   stack.state.setPhase('sess_fixture-a', 'running');
   stack.state.addInteraction('sess_fixture-a', {
@@ -105,7 +120,7 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   assert.equal(multi.isError, false); assert.equal(multi.value.ok, true);
   assert.deepEqual(stack.state.resolvedInteractions.at(-1).content, { answers: { '启用哪些功能？': 'a, b' }, answer_0: ['a', 'b'], answer: ['a', 'b'] });
 
-  // 停止：running → 落桌面
+  // 停止：running → 落桌面（交互用例已置 running）
   const stopped = await invoke('zcode_stop_session', { session_id: 'sess_fixture-a' });
   assert.equal(stopped.executionId, 'fixture-exec-1');
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'stop').length, 1);

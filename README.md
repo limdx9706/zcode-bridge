@@ -79,6 +79,7 @@ zcode-bridge mcp --transport hub
 | `zcode_stop_session` | `stop --session sess_ID` | 停止正在跑的一轮前台执行（与手机页 Stop 同门控） |
 | `zcode_archive_sessions` | `archive --session sess_ID [--session …] [--unarchive]` | 批量归档/取消归档（需 hub） |
 | `zcode_pin_session` | `pin --session sess_ID [--unpin]` | 置顶/取消置顶（需 hub） |
+| `zcode_wait` | `wait --operation op_句柄 [--timeout-ms 250..120000]` | 等待一次已投递执行结束（只读；预算耗尽可同句柄续等） |
 
 `zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。所有会话工具接受可选 `device`（CLI `--device`，环境变量 `ZCODE_HUB_DEVICE` 作默认；`mcp --device` 作为该 MCP 进程的默认设备），direct 下只能操作本机链接绑定那台；按 `device_mid` 选设备时取该设备当前在线的窗口。
 
@@ -102,6 +103,16 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 `--full` 返回原始消息字段，普通摘要包含正文、工具名与状态及思考字数；limit 为 1–200，实际消息窗口受上游接口限制（当前原生读取最多 100 条）。`totalMessages` 指本次上游返回的可见消息数，不代表整个历史库总数。只读历史不触发模型回复；发送和创建会话会使用所选模型的额度。
 
 `send` 需空闲，`queue` 由桌面运行时排队，`guide` 是运行中插话。`--wait 0..300` 等待后续稳定回复，超时不取消已投递内容；以原生 ack 和随后读回的历史判断结果。普通单轮回复不代表开发 Goal 完成。
+
+### 长任务等待（send → wait → 同句柄续等）
+
+每次 `send` / `create` 受理后都会返回稳定句柄 `operation_id`（`wait_seconds=0` 也有）。需要等任务跑完时：
+
+1. `zcode_send_message`（建议 `wait_seconds: 0`）→ 保存回执里的 `operation_id`；
+2. `zcode_wait`（CLI `wait --operation op_…`，默认预算 45s）→ 返回 `status`：`completed`（带本次最终回复，超长截断并声明，完整正文用 `zcode_read_session`）、`input_required`（带 `pending`，用 `zcode_resolve_interaction` 作答后续等同一句柄）、`working`；
+3. `status: working` 且 `wait_timed_out: true` 只是等待预算耗尽、执行仍在跑——用**同一句柄**继续 `zcode_wait`，不要重新发送任务、不要反复读会话或轮询业务文件。
+
+只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行。句柄按传输侧保存：hub 句柄落盘 `DATA_DIR/operations.json`（hub 重启后可按原句柄续等；发送回执未确认的句柄载入为 `unknown`，此时人工核对会话，不自动重发），direct 句柄落盘本机凭据目录（MCP 常驻进程内跨调用有效）。本版等待为服务端有界退避的轻量状态查询（摘要级，非 full 历史轮询）；完成判据 = 本次 inputId 边界内助手消息静默且工具收尾 + 权威快照无 pending、无进行中工具。普通单轮回复不冒充开发 Goal 完成（Goal 范围不在本期）。
 
 创建前先查 `models`，不模糊猜测模型 ID。`create` 可给 `--request-id <UUID>` 确定预期 `sess_<UUID>`；连接中断、结果未确认时，先按返回的会话 ID 查询，不直接重试创建。切换模型通过新建时指定准确 ID 完成，不修改其他对话的默认模型。
 
