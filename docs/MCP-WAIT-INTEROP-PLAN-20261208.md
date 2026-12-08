@@ -145,3 +145,42 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 4. 完成后一次性交付提交号、实际客户端矩阵、测试结果、剩余限制与恢复入口。调用方在完成后验收，不要求中途高频读历史或检查业务文件。
 
 本次调研交付只创建清单与证据元数据，未修改 Bridge 运行逻辑，也未宣称已实现上述能力。
+
+
+## 8. 第一阶段验收记录（2026-12-08，Codex 独立复核）
+
+对象：提交 `13a67d9`、`0e519d3`、`c9f4868`（基于 `f7c7274`）。独立重跑 `npm test` 145/145 通过；另用临时脚本对引擎与受控 hub 栈做确定性复现。
+
+### 8.1 通过项
+
+| 清单项 | 证据 |
+|---|---|
+| W01 句柄与幂等 | send 返回 `op_` 句柄；同 session+inputId 重复注册同句柄；wait=0 可续等；受控栈实测重复等待不重投 |
+| W02 独立等待 | `zcode_wait` / CLI `wait` / `POST /v1/operations/wait` 三面齐；`structuredContent` 与 content 同源；只读（不走 ensureYolo）；旧 hub 返回 `hub-upgrade-required` |
+| W03 订阅并存 | 页面订阅 + Codex waiter 并存实测：页面 resync 仍成功，上游 unsubscribe 计数 0 |
+| W04 边界 | inputId 边界切片止于下一条用户行；queue 排队中不结算（实测 working）；pending 优先于完成 |
+| W05 恢复 | operations.json 原子落盘；hub 重启后 completed 句柄按原句柄返回缓存结果（实测） |
+| W06 文档 | README 中/英、CLI help、工具描述均含标准路径与“不重发/不轮询”指引 |
+
+### 8.2 必修缺陷（阻断进入第二阶段）
+
+| # | 清单项 | 缺陷 | 复现证据 | 修复要求 |
+|---|---|---|---|---|
+| R1 | W04 | **取消/失败误报为 completed**。`inspect` 只返回 `{running, pending}`，丢弃了 `control.phase`。用户点停止后 phase=`completedInterrupted`、无 activeWorks、无 pending，引擎判为 completed 并返回半截文本作为最终结果。 | 脚本 A：phase=completedInterrupted → 返回 `completed` | `inspect` 增加 `phase`；引擎 classify 区分 `completedSuccess`→completed、`completedInterrupted`/`error`→cancelled/failed。`error` 时带 `lastError` |
+| R2 | W04 | **旧句柄被后续任务阻塞**。`running` 是会话级标志。旧任务已完成、新任务在跑时，旧句柄永远拿不到结果（readState 返回 running=true），只能超时。 | 脚本 C：旧句柄+新任务运行中 → `working, wait_timed_out` | 分类前先看边界内是否已静默。已静默且 **inputId 边界后、下一条用户行之前** 的回合头已终结（或 phase 非 running 且本轮无 activeWork），即可结算；会话级 running 仅作参考，不能单独阻塞旧句柄 |
+| R3 | W04 | **失联与运行中不分**。任务进行中桌面失联，readHistory 持续抛错/`ok:false`，引擎 `continue` 直到预算耗尽，返回 `working + wait_timed_out`，提示“执行仍在进行”。调用方按提示续等，永远等不到失联信号。 | 脚本 N：进行中关夹具 → `working`，message 引导续等 | 区分“读不到”与“还在跑”。连续 N 次读取失败（建议 3 次）且期间无任何成功读取 → 返回 `status: unknown` + `error: upstream-unreachable`，保留句柄可续等；不要用 working 掩盖失联 |
+| R4 | W05 | **结果 TTL 在 wait 路径不生效**。`get()` 过期时返回 `result_expired:true`，但 `wait()` 直接读 `operations.get()` 裸条目，过期后仍返回旧 result；且 `render` 用 `entry.result_expired`（不存在）。 | 脚本 F：get 过期 true，wait 仍带 result | `wait()` 开头复用 `get()` 的 TTL 判断；render 以函数内计算结果为准 |
+| R5 | W03 | **取消等待泄漏**。`wait(readers, id, {budgetMs})` 没有 abort/signal 入参。MCP 客户端断开、HTTP 请求 abort 后，引擎继续轮询到预算结束（实测 1.5s 预算内 74 次读）。清单要求“abort/timeout/异常路径均释放 waiter 资源”。 | 脚本 B：放弃后 74 次读 | 增加 `signal` 入参；hub 路由与 bridge 透传 `req.aborted`/`AbortSignal`；abort 时立即停止轮询并返回，不结算 |
+| R6 | W03 | **多 waiter 无合并**。同句柄并发两个 wait，各自独立轮询（实测 history 读 4 次 = 2 waiter × 2 轮），没有 owner/reference 语义。hub 侧 `callRead` 只合并同 key 在途读，两次 wait 的轮询节奏不同步，合并不到。 | 脚本 G：双 waiter 4 次读 | 引擎内按 operation_id 合并 waiter：首个 waiter 驱动读取，其余挂起等待终态；或每个 waiter 注册 owner，读取由单飞行共享。取消一个 waiter 不影响其他 |
+| R7 | W04 | **guide 模式边界不可靠**。guide 是对当前回合插话（steer），返回的 inputId 对应用户行会插在回合中间。`sliceFresh` 以该用户行为起点、下一条用户行为终点，取到的是“插话后的剩余回合文本”，不是 guide 请求的答复。 | 代码审读 `sliceFresh` + renderer steer 语义 | 本期要么在工具描述/README 明确 guide 句柄语义为“插话后至下一条输入前的回合尾部”，要么 guide 不返回 operation_id。二选一，不能默认承诺与 send 相同 |
+
+### 8.3 非阻断建议
+
+- `render()` 第 258 行 ``...(terminal && entry.state !== status && status !== 'working' ? {} : {})`` 是空操作，删除。
+- `create()` 未返回 `operation_id`，但 README 写“每次 send / create 受理后都会返回”。补 register 或改 README。
+- `hub-upgrade-required` 的 message 仍写 "<0.4.0"，与 `requiredHubVersion: 0.6.0` 不一致。
+- 直接调用 `createSessionService()` 不注入 engine 时仍走旧 `waitForReply`，与“删除两处文字稳定判据”不符；建议 engine 必注入或去掉回退分支。
+
+### 8.4 结论
+
+第一阶段 **未通过**。R1–R7 修复后重新验收，通过后再进入第二阶段（W07/W08）。
