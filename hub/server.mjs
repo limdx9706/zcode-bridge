@@ -464,6 +464,10 @@ const hubEngine = createHubWaitEngine({
   getContextByRef: ref => contextFor(ref),
 });
 const service = createSessionService({ engine: hubEngine });
+// P3 后台推进器：无调用方挂等也把 working 操作推进到终态并落盘（调用方断开重连秒回、
+// tasks/get 与 GET /v1/operations/:id 直读缓存快照）；间隔 ZCODE_WAIT_SWEEP_MS（默认 5s）
+hubEngine.startSweeper();
+process.once('exit', () => hubEngine.stopSweeper());
 const phoneReadCall = (ctx, key, task) => ctx.up.callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
 const listTask = query => async environment => [200, await service.list(environment, {
   workspace: query.get('workspace') || '', q: query.get('q') || '',

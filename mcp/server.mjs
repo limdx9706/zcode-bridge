@@ -24,9 +24,12 @@ export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
     engine: bridge.waitEngine,
     getEntry: bridge.operationStatus?.bind(bridge),
     call: (name, args) => bridge.call(name, args),
-    // 驱动块：tasks/get / 扫描对 working 任务推进 2.5s 等待分片（fire-and-forget；
-    // hub 侧统一引擎 inflight 合并并发驱动；取消等待不影响底层执行）
-    driveChunk: taskId => bridge.call('zcode_wait', { operation_id: taskId, timeout_ms: 2500 }),
+    // P3：hub 传输的推进由 hub 侧后台 sweeper 承担（ZCODE_WAIT_SWEEP_MS，终态落盘），本进程只推通知；
+    // direct 没有 hub sweeper，仍由这里对 working 任务做 2.5s 等待分片（fire-and-forget；取消等待
+    // 不影响底层执行）。无 selectedTransport 的桩（测试）按 direct 处理。
+    driveChunk: (bridge.selectedTransport?.() ?? 'direct') === 'direct'
+      ? taskId => bridge.call('zcode_wait', { operation_id: taskId, timeout_ms: 2500 })
+      : null,
     emitNotification,
   }));
   return async message => {

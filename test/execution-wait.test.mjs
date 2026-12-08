@@ -591,3 +591,25 @@ test('W01 语义：静默确认需要连续样本；单条新回复不立即结�
   const out = await engine.wait(readers, op.operation_id, { budgetMs: 400 });
   assert.equal(out.status, 'working', '文本持续变化时不得结算');
 });
+
+test('P3 workingOperationIds：只列 working+confirmed；inflight（正在被 waiter 驱动）不重复列出，预算耗尽后交还', async () => {
+  const engine = withRegistry([], { pollStartMs: 30, pollMaxMs: 60 });
+  const driven = engine.register({ session_id: 'sess_p3drv', input_id: 'c-drv', confirmed: true });
+  const idle = engine.register({ session_id: 'sess_p3idle', input_id: 'c-idle', confirmed: true });
+  const unconfirmed = engine.register({ session_id: 'sess_p3unk', input_id: 'c-unk' });
+  assert.deepEqual(engine.workingOperationIds(), [driven.operation_id, idle.operation_id],
+    'unknown（回执未确认）不进扫描面');
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-drv' }),
+      row('a', 'assistant', '跑着', { completed: null, tools: [{ tool: 'Bash', status: 'running' }] })] }),
+    readState: async () => ({ running: true, pending: [] }),
+  };
+  const longWait = engine.wait(readers, driven.operation_id, { budgetMs: 700 });
+  await sleep(120); // 驱动者已建立 inflight
+  assert.deepEqual(engine.workingOperationIds(), [idle.operation_id],
+    '正在被 waiter 驱动的句柄不重复列出（由该 waiter 推进）');
+  await longWait; // 预算耗尽 → inflight 释放
+  assert.deepEqual(engine.workingOperationIds(), [driven.operation_id, idle.operation_id],
+    '驱动者结束后句柄交还扫描面');
+});

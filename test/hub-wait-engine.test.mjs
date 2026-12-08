@@ -63,3 +63,88 @@ test('R11 hub 面：readHistory 慢（1.5s）耗尽预算 → working+timed_out 
   assert.ok(inspected.every(b => b === null || b <= budget),
     `classify 的 readState 预算不得超出剩余：${JSON.stringify(inspected)}`);
 });
+
+test('P3 无 waiter：sweeper 把 working 操作推进到终态并落盘（persist 收到终态条目）', async () => {
+  const persisted = [];
+  const engine = createExecutionWait({
+    load: () => [], persist: entries => persisted.push(entries), pollStartMs: 20, pollMaxMs: 40 });
+  const fakeEnv = {};
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async () => ({ ok: true, messages: [
+        row('u1', 'user', '做', { sourceCommandId: 'cmd-p3' }),
+        row('a1', 'assistant', 'hub 面结果', { completed: 2 }),
+      ], session: { sessionId: 'sess_hub_p3' } }),
+      inspect: async () => ({ running: false, phase: null, lastError: null, pending: [] }),
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task) => task(fakeEnv),
+      call: async (_priority, task) => task(fakeEnv),
+    } }),
+  });
+  const op = hubEngine.register({ session_id: 'sess_hub_p3', workspace: '/w', input_id: 'cmd-p3', confirmed: true });
+  const stop = hubEngine.startSweeper({ intervalMs: 30, chunkMs: 500 });
+  try {
+    // 关键：全程不调用 wait——推进完全由 sweeper 承担
+    const deadline = Date.now() + 3000;
+    let entry = null;
+    while (Date.now() < deadline) {
+      entry = engine.get(op.operation_id);
+      if (entry.state !== 'working') break;
+      await sleep(30);
+    }
+    assert.equal(entry.state, 'completed', `无 waiter 也应推进到终态：${JSON.stringify(entry)}`);
+    assert.equal(entry.result.text, 'hub 面结果');
+    const persistedEntry = persisted.flat().find(e => e.operation_id === op.operation_id);
+    assert.ok(persistedEntry, '至少落盘一次');
+    assert.equal(persistedEntry.state, 'completed', '终态必须落盘（重启后按原句柄直读结论）');
+    assert.equal(persistedEntry.result.text, 'hub 面结果');
+  } finally { stop(); }
+});
+
+test('P3 stopSweeper：停止后不再推进（读取次数不再增长）', async () => {
+  let historyReads = 0;
+  const engine = createExecutionWait({ load: () => [], persist: () => {}, pollStartMs: 30, pollMaxMs: 60 });
+  const fakeEnv = {};
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async () => { historyReads += 1; return { ok: true, messages: [
+        { kind: 'turnHeader', state: 'running', id: 'th' },
+        row('u1', 'user', '长任务', { sourceCommandId: 'cmd-p3s' }),
+        row('a1', 'assistant', '阶段性输出', { completed: 2 })], session: { sessionId: 'sess_hub_p3s' } }; },
+      inspect: async () => new Promise(() => {}), // 权威读取挂起：永不出结果
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task) => task(fakeEnv),
+      call: async (_priority, task) => task(fakeEnv),
+    } }),
+  });
+  hubEngine.register({ session_id: 'sess_hub_p3s', workspace: '/w', input_id: 'cmd-p3s', confirmed: true });
+  const stop = hubEngine.startSweeper({ intervalMs: 40, chunkMs: 150 });
+  await sleep(400);
+  stop();
+  await sleep(500); // 排干可能仍在飞的一个分片（chunkMs=150）
+  const at = historyReads;
+  await sleep(300);
+  assert.equal(historyReads, at, 'stopSweeper 后不再有任何读取/推进');
+  hubEngine.stopSweeper(); // 幂等：重复停止不抛
+});
+
+test('P3 waitSweepIntervalMs：默认 5000；ZCODE_WAIT_SWEEP_MS 整数生效；非法回退', async () => {
+  const { waitSweepIntervalMs } = await import('../lib/execution-wait.mjs');
+  const previous = process.env.ZCODE_WAIT_SWEEP_MS;
+  try {
+    delete process.env.ZCODE_WAIT_SWEEP_MS;
+    assert.equal(waitSweepIntervalMs(), 5000);
+    process.env.ZCODE_WAIT_SWEEP_MS = '250';
+    assert.equal(waitSweepIntervalMs(), 250);
+    process.env.ZCODE_WAIT_SWEEP_MS = 'abc';
+    assert.equal(waitSweepIntervalMs(), 5000);
+    process.env.ZCODE_WAIT_SWEEP_MS = '0';
+    assert.equal(waitSweepIntervalMs(), 5000);
+  } finally {
+    if (previous === undefined) delete process.env.ZCODE_WAIT_SWEEP_MS; else process.env.ZCODE_WAIT_SWEEP_MS = previous;
+  }
+});
