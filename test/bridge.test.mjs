@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createBridge } from '../lib/bridge.mjs';
 import { createSessionService } from '../lib/session-service.mjs';
-import { waitForReply } from '../lib/terminal.mjs';
+import { summarizeMessage, waitForReply } from '../lib/terminal.mjs';
 
 const sid = 'sess_ee38a37e-8a14-481b-a576-7c0056f55ddc';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -228,6 +228,17 @@ test('共用发送：投递一次，拒绝也detach；等待经引擎（预算�
   assert.ok(events.findIndex(event => event.action === 'detach') < events.findIndex(event => event.action === 'engine-wait'));
   reject(); const failed = await service.send(environment, { session_id: sid, text: 'reject' });
   assert.equal(failed.ok, false); assert.equal(failed.ack.status, 'rejected'); assert.equal(events.at(-1).action, 'detach');
+});
+
+test('summarizeMessage：回合头行保留 kind 与 state（等待引擎的回合终结判据，R9）', () => {
+  const header = summarizeMessage({ kind: 'turnHeader', turnId: 'turn-1', state: 'completedInterrupted' });
+  assert.equal(header.kind, 'turnHeader');
+  assert.equal(header.state, 'completedInterrupted');
+  const rawWrapped = summarizeMessage({ info: { kind: 'turnHeader', state: 'running', messageId: 'th-2' }, parts: [] });
+  assert.equal(rawWrapped.kind, 'turnHeader');
+  assert.equal(rawWrapped.state, 'running');
+  const normal = summarizeMessage({ info: { id: 'm1', role: 'assistant', time: { created: 1, completed: 2 } }, parts: [{ type: 'text', text: 'x' }] });
+  assert.equal(normal.kind, undefined, '普通消息不带 kind');
 });
 
 test('等待回复：旧助手消息不算新回复，新稳定消息才返回', async () => {

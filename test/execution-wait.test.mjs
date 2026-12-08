@@ -379,6 +379,83 @@ test('R6 多 waiter 合并：同句柄并发等待共享单驱动（读取次数
   assert.ok(driversNeeded > 0);
 });
 
+test('R8 非驱动 waiter abort 即时生效：立即返回 aborted，不影响驱动者', async () => {
+  const engine = withRegistry([], { pollStartMs: 100, pollMaxMs: 200 });
+  const handle = engine.register({ session_id: 'sess_r8', input_id: 'c-r8', confirmed: true });
+  const messages = [
+    row('u', 'user', '做', { sourceCommandId: 'c-r8' }),
+    row('a1', 'assistant', '阶段性', { completed: 2, tools: [{ tool: 'Bash', status: 'running' }] }),
+  ];
+  let reads = 0;
+  let done = false;
+  const readers = {
+    readHistory: async () => { reads += 1; await sleep(50); return { ok: true, messages }; },
+    readState: async () => ({ running: !done, pending: [] }),
+  };
+  const ctlA = new AbortController();
+  const a = engine.wait(readers, handle.operation_id, { budgetMs: 9000, signal: ctlA.signal });
+  await sleep(120); // A 成为驱动者并开始轮询
+  const ctlB = new AbortController();
+  const bStartedAt = Date.now();
+  const b = engine.wait(readers, handle.operation_id, { budgetMs: 2000, signal: ctlB.signal });
+  await sleep(150);
+  ctlB.abort();
+  const outB = await b;
+  const bReturnMs = Date.now() - bStartedAt;
+  assert.equal(outB.aborted, true, '挂起 waiter 被 abort → 立即 aborted');
+  assert.ok(bReturnMs < 1200, `挂起 waiter 的 abort 应即时生效（实际 ${bReturnMs}ms；驱动者预算 2s 会拖到 ~2000ms）`);
+  // 驱动者不受影响：任务完成后正常结算
+  done = true;
+  messages.splice(1, 1, row('a1', 'assistant', '驱动者的结果', { completed: 3 }));
+  const outA = await a;
+  assert.equal(outA.status, 'completed');
+  assert.equal(outA.result.text, '驱动者的结果');
+});
+
+test('R9 回合头终结状态优先：completedInterrupted 头 + 会话 running + turnClosed → cancelled', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r9', input_id: 'c-old', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('th1', 'assistant', '', { completed: null }),
+      row('u1', 'user', '旧任务', { sourceCommandId: 'c-old' }),
+      row('a1', 'assistant', '被停止的半截输出', { completed: 2 }),
+      row('u2', 'user', '新任务', { sourceCommandId: 'c-new' }),
+      row('a2', 'assistant', '新任务进行中', { completed: null }),
+    ].map((r, index) => (index === 0 ? { kind: 'turnHeader', state: 'completedInterrupted', id: 'th1' } : r)) }),
+    readState: async () => ({ running: true, phase: 'running', pending: [] }),
+  };
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
+  assert.equal(out.status, 'cancelled', '回合头 completedInterrupted 必须结算为 cancelled（不是 completed）');
+});
+
+test('R9 回合头 completedSuccess → completed；running 头 + 未收口 → 继续等待', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const okHandle = engine.register({ session_id: 'sess_r9a', input_id: 'c-ok', confirmed: true });
+  const okReaders = {
+    readHistory: async () => ({ ok: true, messages: [
+      { kind: 'turnHeader', state: 'completedSuccess', id: 'th' },
+      row('u', 'user', '做', { sourceCommandId: 'c-ok' }),
+      row('a', 'assistant', '完成的结果', { completed: 2 })] }),
+    readState: async () => ({ running: false, phase: 'running', pending: [] }),
+  };
+  const okOut = await engine.wait(okReaders, okHandle.operation_id, { budgetMs: 2000 });
+  assert.equal(okOut.status, 'completed');
+  assert.equal(okOut.result.text, '完成的结果');
+
+  const runHandle = engine.register({ session_id: 'sess_r9b', input_id: 'c-run', confirmed: true });
+  const runReaders = {
+    readHistory: async () => ({ ok: true, messages: [
+      { kind: 'turnHeader', state: 'running', id: 'th-run' },
+      row('u', 'user', '做', { sourceCommandId: 'c-run' }),
+      row('a', 'assistant', '阶段性文本', { completed: 2 })] }),
+    readState: async () => ({ running: true, phase: 'running', pending: [] }),
+  };
+  const runOut = await engine.wait(runReaders, runHandle.operation_id, { budgetMs: 500 });
+  assert.equal(runOut.status, 'working', '回合头仍 running（未收口）不得静默结算');
+  assert.equal(runOut.wait_timed_out, true);
+});
+
 test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
   const engine = withRegistry({ pollStartMs: 5, pollMaxMs: 10 });
   const op = registerSend(engine, { inputId: 'c-q' });
