@@ -558,8 +558,9 @@ test('R12 completedSuccess 头 + readState 永不返回 → completed（同源�
   assert.equal(out.verdict_source, undefined, '回合头是强判据，不标兜底来源');
 });
 
-test('R12 无回合头时静默兜底仍可用，且标注 verdict_source=quiescence-fallback（弱判据可识别）', async () => {
-  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60 });
+test('R14 无回合头且 cap 已到顶、到顶后再超时 2 次 → 静默兜底（弱判据可识别；未到顶不兜底）', async () => {
+  // classifyMaxMs 240：cap 60→120→240（首次到顶重置计数）→ 再超时 2 次才兜底（R14 门）
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60, classifyMaxMs: 240 });
   const handle = engine.register({ session_id: 'sess_r12fb', input_id: 'c-r12f', confirmed: true });
   const readers = {
     readHistory: async () => ({ ok: true, messages: [
@@ -571,6 +572,33 @@ test('R12 无回合头时静默兜底仍可用，且标注 verdict_source=quiesc
   assert.equal(out.status, 'completed');
   assert.equal(out.result.text, '完成的结果');
   assert.equal(out.verdict_source, 'quiescence-fallback', '兜底结算必须标注，让调用方知道这不是权威分类');
+  const entry = engine._operations.get(handle.operation_id);
+  assert.equal(entry._classifyCapMs, 240, 'cap 翻到顶');
+  assert.ok(entry._classifyTimeouts >= 2, '到顶后至少再超时 2 次');
+});
+
+test('R14 真实形状：readHistory 3s + readState 5s + 无回合头（生产 history 不带头行）→ cap 8000 命中权威判据', async () => {
+  const engine = withRegistry([], { pollStartMs: 100, pollMaxMs: 300 });
+  const handle = engine.register({ session_id: 'sess_r14', input_id: 'c-r14', confirmed: true });
+  let stateReads = 0;
+  const readers = {
+    // 生产轨迹（Codex 定向计时）：readHistory ≈3s、readState ≈5.5s；history 无 turnHeader 行
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { sourceCommandId: 'c-r14' }),
+      row('a', 'assistant', '完成的结果', { completed: 2 })] }),
+    readState: async () => { stateReads += 1; await sleep(5000);
+      return { running: false, phase: null, lastError: null, pending: [] }; },
+  };
+  const startedAt = Date.now();
+  const out = await engine.wait(readers, handle.operation_id, { budgetMs: 60000 });
+  const elapsed = Date.now() - startedAt;
+  assert.equal(out.status, 'completed', `cap 序列 2000→4000→8000 应命中权威判据：${JSON.stringify(out).slice(0, 200)}`);
+  assert.equal(out.result.text, '完成的结果');
+  assert.equal(out.verdict_source, undefined, 'cap 未到顶不得兜底（R13 修复前第 2 次超时即弱判据截胡）');
+  assert.ok(stateReads <= 3, `3 轮内命中（实际 ${stateReads} 轮）`);
+  const entry = engine._operations.get(handle.operation_id);
+  assert.equal(entry._classifyCapMs, 8000, 'cap 恰好翻到 8000 时被用到（生产同轨迹），未浪费到 15000');
+  assert.ok(elapsed < 45000, `3 轮读取+分类应在 45s 内（实际 ${elapsed}ms）`);
 });
 
 test('W01 语义：静默确认需要连续样本；单条新回复不立即结算（防阶段文本抖动）', async () => {
