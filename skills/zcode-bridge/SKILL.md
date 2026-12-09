@@ -1,0 +1,93 @@
+---
+name: zcode-bridge
+description: >-
+  Drive ZCode desktop conversations: send a task to a ZCode session and wait for
+  it to finish, read what ZCode did, answer its questions, or stop a run. Use when
+  the user wants to delegate work to ZCode ("让 ZCode 做", "发给 ZCode", "派给 ZCode"),
+  check on or review a ZCode conversation, resume a stuck ZCode session, or hand
+  findings back to the same ZCode chat. Reaches for zcode_send_message → zcode_wait;
+  never polls with sleep + read_session.
+audience: agent
+---
+
+# ZCode Bridge
+
+ZCode desktop runs its own agent in persistent conversations. This MCP lets you
+put a task into one of those conversations and get the result back when it's done.
+The tools' parameter details live in the MCP itself; this skill is about when to
+reach for them and how the pieces compose.
+
+## The one pattern that matters
+
+```
+zcode_send_message(session_id, text, wait_seconds: 0)   → operation_id
+zcode_wait(operation_id, timeout_ms: 10800000)          → blocks until done
+```
+
+`zcode_wait` is a single call that blocks until the task reaches a terminal
+state — up to 3 hours by default. ZCode may run for minutes; that's what the call
+is for. When it returns `completed`, `result.text` is the final reply. Do the
+acceptance review then.
+
+What `zcode_wait` can return:
+
+| status | meaning | next step |
+|---|---|---|
+| `completed` | ZCode finished this input | review `result.text` |
+| `input_required` | ZCode is asking a question | `zcode_resolve_interaction` with the pending id, then `zcode_wait` the same operation_id |
+| `failed` / `cancelled` | run errored / user stopped | read `last_error`, decide whether to resend |
+| `unknown` | handle untrackable or desktop unreachable | read `message`; `zcode_read_session` to check manually; don't resend blindly |
+| `working` + `wait_timed_out` | budget ran out, task continues | `zcode_wait` the same operation_id again |
+
+**Never** substitute `sleep` + `zcode_read_session` for `zcode_wait`. Reading
+history repeatedly pulls ZCode's whole output into your context every round and
+tells you nothing about whether the task is done. **Never** resend because a reply
+is slow — the task was delivered once; resuming is `zcode_wait` on the same handle.
+
+## Finding the session
+
+`zcode_list_sessions` with `q` (title keyword) or `workspace` (project path).
+Take `sessionId`. If the user named a session ID (`sess_…`) use it directly.
+
+## When the session is busy
+
+`zcode_send_message` with `mode: "send"` fails with busy if ZCode is mid-run.
+Use `mode: "queue"` — the task runs after the current one; its `operation_id`
+covers the queued run. `mode: "guide"` steers the *current* run; its handle only
+waits for the tail of that run, so it's not a way to get an independent answer.
+
+## Reviewing what ZCode did
+
+`zcode_wait` gives you the final reply. When you need the steps (tool calls,
+what it read, what it changed), `zcode_read_session` with `limit` and
+`include_state`. Use `full: true` only when you need raw tool inputs — it's large.
+
+For a code change, also check the repo directly: `git log`, `git diff`, run the
+tests ZCode claims pass. The reply is a claim; the repo is the evidence.
+
+## Answering ZCode's question
+
+`input_required` comes with `pending[].interactionId` and the options.
+`zcode_resolve_interaction(session_id, interaction_id, option_id | text | action)`,
+then `zcode_wait` the same handle. Answers must be one of the offered options.
+
+## Stopping
+
+`zcode_stop_session(session_id)` stops the foreground run. Cancelling a
+`zcode_wait` (client disconnect) does not stop the run — it only stops waiting.
+
+## Handing findings back
+
+When the user asks you to analyse a ZCode conversation and send conclusions back
+to that same chat: `zcode_read_session` to see the context, do your own analysis,
+then `zcode_send_message` into the same `session_id`. Keep it in the original
+conversation; don't open a new one.
+
+## Before sending
+
+Sending makes ZCode's model really reply and spends the user's quota. Don't send
+test messages unless the user asked for a live check. `zcode_status` is free.
+
+If a tool returns `upstream-login-required`, the user needs to run
+`zcode-bridge login --push` on the Mac that has ZCode desktop.
+

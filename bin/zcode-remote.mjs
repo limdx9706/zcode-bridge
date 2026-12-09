@@ -6,7 +6,7 @@ import { loadAuth, loadLink, localLink, loadHub, saveHub, saveCodexToken, home }
 import { login } from '../lib/login.mjs';
 import { createBridge, errorResult } from '../lib/bridge.mjs';
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
-import { applyMcpConfig, previewMcpConfig, CLIENTS } from '../lib/mcp-config.mjs';
+import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
 const VERSION = '0.8.1';
@@ -146,7 +146,12 @@ async function main() {
       }
       const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs() };
       if (args.apply) {
-        emit({ command, ...applyMcpConfig(fields), env });
+        const applied = applyMcpConfig(fields);
+        // skill 随 --apply 一起装（cursor/gemini-cli 没有统一 skill 目录，只装 MCP）
+        const skill = ['codex', 'claude-code'].includes(client)
+          ? installSkill({ client, sourceDir: fileURLToPath(new URL('../skills/zcode-bridge', import.meta.url)) })
+          : null;
+        emit({ command, ...applied, skill, env });
       } else {
         emit({ command, ...previewMcpConfig(fields), env });
       }

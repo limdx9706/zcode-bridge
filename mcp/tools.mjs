@@ -151,3 +151,12 @@ export const TOOLS = [
   },
 ];
 
+// initialize 返回的 instructions：Codex 等客户端会把它注入该 namespace 每个工具的 description
+//（openai/codex#64526 实证），所以必须短——只放跨工具的工作流，参数细节留在各 tool 的 description。
+// 解决的是「agent 想不到用 zcode_wait」这一层：工具描述再全，也得先被读到。
+export const SERVER_INSTRUCTIONS = [
+  'zcode-bridge drives ZCode desktop conversations.',
+  'To run a task: zcode_send_message(wait_seconds: 0) returns operation_id; then zcode_wait(operation_id, timeout_ms: 10800000) blocks until the task finishes (completed / input_required / failed / cancelled). One call waits the whole task.',
+  'Never poll with sleep + zcode_read_session and never resend because a reply is slow. On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On busy, resend with mode "queue".',
+].join(' ');
+

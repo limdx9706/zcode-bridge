@@ -4,7 +4,7 @@
 // 仅 modern era 协议日期 + 客户端声明扩展时启用；未协商客户端零变化（tools/call 照常内联返回）。
 import { pathToFileURL } from 'node:url';
 import { createBridge, validateTool } from '../lib/bridge.mjs';
-import { TOOLS } from './tools.mjs';
+import { TOOLS, SERVER_INSTRUCTIONS } from './tools.mjs';
 import { negotiateTasks, serverCapability, missingCapabilityError, createTasksAdapter,
   TASKS_EXTENSION_ID } from './tasks-2663.mjs';
 
@@ -41,7 +41,9 @@ export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
     let result;
     if (method === 'initialize') {
       result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.8.1' } };
+        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.8.1' },
+        // 跨工具工作流（send→wait→不轮询）。Codex 会注入到每个工具的 description；其他客户端按协议读取。
+        instructions: SERVER_INSTRUCTIONS };
       // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions
       // 声明扩展才启用；pre-2026 握手忽略扩展。服务端以 optional 模式宣告——
       // 未逐请求 _meta opt-in 的 tools/call 照常内联返回（老客户端零变化）。
