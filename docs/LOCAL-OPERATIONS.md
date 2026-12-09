@@ -127,7 +127,7 @@ ssh tencent 'cd /opt/zcode-bridge && docker compose -f hub/compose.yml restart'
 - **凭据没有过期时间字段。** 只能在智谱返回 401 时发现失效。
 - **终端互踢（已解）。** 阶段 2 起 hub 常驻一座共享桥，Codex 与手机页面都经它中转、不再各占终端名额；官方手机远控网页若同时打开仍会同角色互踢（它重连会顶掉 hub，hub 90 秒内自动重连恢复）。
 - **搜会话目前只按标题。** 关键词全文检索用 cass 主分支（已含 ZCode 连接器，本机已装；发布版 0.11.0 还没有）。
-- **跟版本绑定。** 协议对着 ZCode 4.1.2 / CLI 0.18.3 验证，升级后可能需要同步更新 `vendor/`。
+- **版本兼容性自动检测。** 协议对着 ZCode 4.1.x / 4.2.x 验证；`zcode_status` / `zcode_list_devices` 回执带 `compatibility` 字段（supported / unverified / unsupported / unknown，表见 `lib/compat.mjs`）。协议兼容的桌面端升级不需要动 hub（hub 会自动重连）；非兼容时先 `zcode-bridge upgrade --check`，再决定升级 hub 还是等 `vendor/` 协议包更新（一键部署命令见上节）。
 
 ## 许可证
 

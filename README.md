@@ -131,6 +131,17 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行；调用方断开（MCP EOF / HTTP abort）即取消本次等待，执行不受影响。
 
+### 升级 hub
+
+桌面端升级（如 4.1.x → 4.2.x）协议兼容时 hub 无需改动——hub 会在桌面端回来后自动重连（`/v1/status` 的 `upstream.lastLostAt/lastError/reconnectAttempts/nextRetryAt` 可观察全过程）。协议升级不兼容时按下面流程升级 hub：
+
+```sh
+zcode-bridge upgrade --check          # 只读：报告本地仓库 / hub / 桌面端版本 + 兼容性 + 是否有可部署更新
+zcode-bridge upgrade --yes            # 部署：目标校验 → rsync 同步 → 服务器 deploy/deploy.sh → 健康检查
+```
+
+同步范围与 [docs/LOCAL-OPERATIONS.md](docs/LOCAL-OPERATIONS.md) 的手工命令一致（`lib vendor hub deploy bin mcp web .dockerignore README.md`，排除 `hub/.env`、`hub/*.token`、`hub/codex-token`、`hub/phone-token`、`data/`）；`--ssh`/`--remote-dir` 可改目标（默认 `tencent`、`/opt/zcode-bridge`）。MCP 入口：`zcode_hub_update(action: check)` 只读随时可调；`action: deploy` 需环境变量 `ZCODE_ALLOW_HUB_DEPLOY=1`（用户明确授权后才设置）。
+
 ### 生产实测数据（真实桌面，2026-12-09）
 
 - 桌面原生 RPC 时延基线：历史读取 ≈3s（实测 2.8–3.8s）、权威状态读取（attach→detail→detach）≈5s（实测 4.7–5.6s）——等待引擎的自适应预算按此时延校准。
@@ -154,7 +165,7 @@ MCP 客户端以协议 `2026-07-28` 握手并在 `capabilities.extensions` 声�
 - 设备离线/连接超时：确认桌面 Web 远控已开启、链接有效。
 - 终端被替换：关闭重复的 direct/官方网页连接，或统一经 hub。
 - `sess_…` 是桌面对话 ID，可直接读取；独立 `zcode-executor` 的 `x_…` 是它自己的本地任务登记 ID。
-- 协议绑定桌面版本，已在 ZCode 4.1.2 实测。跨平台 Chrome 路径分支经离线检查，真实桌面登录与对话验收在 Intel Mac / macOS 15 完成。
+- 协议兼容性按桌面版本自动检测：`zcode_status` / `zcode_list_devices` 回执带 `compatibility`（supported / unverified / unsupported / unknown；表见 `lib/compat.mjs`，当前 4.1 与 4.2 为 supported）。非兼容时的处理流程：先 `zcode-bridge upgrade --check` 看本地是否有可部署更新，再决定升级 hub 还是等协议包更新。跨平台 Chrome 路径分支经离线检查，真实桌面登录与对话验收在 Intel Mac / macOS 15 完成。
 
 ## 开发与许可证
 

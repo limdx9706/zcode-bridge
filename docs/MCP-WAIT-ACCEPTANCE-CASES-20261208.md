@@ -258,3 +258,22 @@ R14 + R15 通过。「一次调用阻塞到任务完成再退出」与「sweeper
 - 上限保护：句柄自 `created_at` 起追踪超过 `waitMaxBudgetMs()`（3h）→ `unknown/stale`，绝不冒充 completed。
 
 **证据**：`test/wait-no-progress.test.mjs` 4 条——a) fresh 每轮变化 + 阈值 100ms × 30 chunk 仍 working；b) 真静默 + 权威 running，`_stableCount` 确实变化但指纹不算进展，超阈值转 no-progress；c) 客户端挂等 1.2s（阈值 100ms）不被计数；d) created_at 拨回 4h → stale。修复前同形的 R15 用例（静态内容 + running）会把活任务误判；修复后 R15 用例需显式传小 `noProgressMinMs` 才触发（语义 = 真静默才降级）。
+
+## 8.8 0.8.2 交付（2026-12-09）
+
+版本 0.8.2（package.json / package-lock.json / bin VERSION / hub VERSION / mcp serverInfo 五处一致）。提交：`423b9d3`（R17）→ `51c2746`（U1–U3）→ `5a84798`（U4–U6）→ 本节（U7）。
+
+| 项 | 内容 | 证据 |
+|---|---|---|
+| R17 | sweeper no-progress 误判活任务：指纹加入 fresh 内容信号（去 `_stableCount`）、`_lastProgressAt` 锚点 + `ZCODE_WAIT_NO_PROGRESS_MS`（默认 10 分钟）、inflight 竞态跳过、3h 追踪上限转 stale | `test/wait-no-progress.test.mjs` 4/4——a) fresh 每轮变化 × 30 chunk 阈值 100ms 仍 working；b) 真静默超阈值转 `no-progress`（`_stableCount` 确实变化但不算进展）；c) 客户端挂等 1.2s 不被计数；d) created_at 拨回 4h → `stale` |
+| U1 | 桌面端升级/重启后常驻主动重连：`keepReconnecting` 不再以页面在线为前提（`ZCODE_HUB_ALWAYS_RECONNECT=0` 可关）；退避=首败立即重试一次 → 10s 指数到 120s 加抖动；不可重试（auth-required/device-not-owned）即停、请求到来 resume | `test/upstream-loss.test.mjs` 7/7——重写第三条：无页面断开后只发状态查询，10s 内自主重连（`lastLostAt` 断言感知，kick→重连窗口 <100ms 轮询采样不到属正常） |
+| U2 | upstream 状态可解释：`lastError/lastLostReason/lastLostAt/reconnectAttempts/nextRetryAt` 进入 `snapshot()`/`info`，透出 `/v1/status` upstream、`/v1/admin/status` upstream + `targets[].upstream` 同款字段；`state.error` 语义=当前未连接，不表示不可恢复 | 同上套件：断开入档断言（lastLostReason/lastLostAt）、连上后 lastError 清空、U3-d 退避计划可见（`nextRetryAt` 为未来 epoch） |
+| U3 | upstream-loss 改造：第三条改写为后台自主重连；新增 a) 状态查询只读（`ZCODE_HUB_ALWAYS_RECONNECT=0` 时 deviceLookups 不增）b) 断开 2s 后首个业务调用 ≤3s 200 c) device-not-owned 停止重连+resume 再报同错 d) 连续失败 attempts 递增+nextRetryAt 存在；DEF-021 前两条不破坏 | 同上套件 7/7；夹具新增 `deviceHidden`/`deviceLookups` 旋钮，hub 新增 `ZCODE_HUB_CONNECT_TIMEOUT_MS`/`ZCODE_HUB_RECONNECT_BUDGET_MS`（测试观测窗口用） |
+| U4 | `zcode-bridge upgrade [--check] [--yes] [--ssh] [--remote-dir] [--timeout]`：目标校验（loadHub→healthz→admin/status，任一不满足 `upgrade-incorrect-hub` 不部署）→ rsync（清单与 LOCAL-OPERATIONS 一致）→ 服务器 deploy.sh → 轮询健康检查；一致=already-up-to-date；本地比 hub 旧=拒绝降级 | `test/upgrade.test.mjs` 6/6——目标校验三连失败用例、命令形状断言（rsync 清单/ssh 串/排除 hub/codex-token）、防降级、already-up-to-date 零命令执行 |
+| U5 | `lib/compat.mjs`：`SUPPORTED_DESKTOP = { '4.1','4.2' }`；compatibility=supported/unverified/unsupported/unknown；`zcode_status` / `zcode_list_devices` 回执带 `compatibility`；`updateStatus` 输出 local-newer/local-older/local-different/hub-unreachable | `test/upgrade.test.mjs` compat 断言；bridge 回执字段（direct/hub 两条路径） |
+| U6 | MCP 工具 `zcode_hub_update(action: check\|deploy)`：check 只读随时可调；deploy 需 `ZCODE_ALLOW_HUB_DEPLOY=1`（未设置 `hub-deploy-not-allowed`）；工具描述写明；SERVER_INSTRUCTIONS 加一句；接入 TOOL_NAMES/ALLOWED + bridge.call 本地拦截（不经远控链路） | `test/mcp.test.mjs` 清单 13 工具、`test/cli.test.mjs` tools/list=13、`test/upgrade.test.mjs` U6 用例（deploy 默认拒绝/check 返回状态） |
+| U7 | README 中英「升级 hub」小节（CLI+MCP 入口、同步清单、兼容升级不动 hub）、README/LOCAL-OPERATIONS「跟版本绑定」改写为兼容性表+自动检测+处理流程、环境文档追加 0.8.2 一行 | 本提交（docs） |
+
+**全量回归**：`npm test` = **218/218**（204 基线 + R17 4 条 + upstream-loss 改造后 +4、upgrade 6 条、清单断言更新）。工具清单相关断言同步更新（mcp 13、cli tools/list 13、mcp-e2e 清单含 zcode_hub_update）。
+
+**未完成/待办**：无清单内遗留。`zcode_hub_update(action: deploy)` 的真实部署路径（rsync+deploy.sh 打真实服务器）未在本轮实测——单测全注入覆盖了流程与失败分支；生产首次使用时以 `--check` 先行核对。`docs/EXECUTOR-ABSORPTION-PLAN.md` 的未提交改动保持原样（未夹带）。

@@ -67,6 +67,17 @@ Every accepted `send` returns a stable `operation_id` handle (even with `wait_se
 
 Waiting is read-only: it starts no model turn, changes no collaboration mode, and never stops execution (use `zcode_stop_session` to stop). A task is delivered exactly once; repeated waits on the same handle return the cached result; caller disconnect (MCP EOF / HTTP abort) cancels that wait without touching the execution.
 
+### Upgrading the hub
+
+A protocol-compatible desktop upgrade (e.g. 4.1.x → 4.2.x) needs no hub change — the hub reconnects automatically once the desktop is back (watch `upstream.lastLostAt/lastError/reconnectAttempts/nextRetryAt` on `/v1/status`). When a protocol upgrade is required:
+
+```sh
+zcode-bridge upgrade --check          # read-only: local repo / hub / desktop versions + compatibility + deployable update?
+zcode-bridge upgrade --yes            # deploy: target verification → rsync sync → remote deploy/deploy.sh → health check
+```
+
+The sync list matches the manual command in [docs/LOCAL-OPERATIONS.md](docs/LOCAL-OPERATIONS.md) (`lib vendor hub deploy bin mcp web .dockerignore README.md`, excluding `hub/.env`, `hub/*.token`, `hub/codex-token`, `hub/phone-token`, `data/`); `--ssh` / `--remote-dir` override the target (defaults `tencent`, `/opt/zcode-bridge`). MCP entry: `zcode_hub_update(action: check)` is read-only and always available; `action: deploy` requires `ZCODE_ALLOW_HUB_DEPLOY=1` (set only after explicit user authorization).
+
 ### Production measurements (real desktop, 2026-12-09)
 
 - Desktop RPC latency baseline: history reads ≈3 s (measured 2.8–3.8 s), authoritative state reads (attach→detail→detach) ≈5 s (measured 4.7–5.6 s) — the wait engine's adaptive budget is calibrated against these.
@@ -82,7 +93,7 @@ Completion events (W08): when the creation request carries `_meta.progressToken`
 
 History resolves the workspace from the desktop service without accessing a local SQLite database. `--full` returns original message fields; summaries include text, tool names/statuses and reasoning character counts. Limits are 1–200 but the current native upstream window is at most 100 messages. `totalMessages` counts visible messages returned in that window, not all persisted history.
 
-Direct calls in one process are serialized. Separate processes, the official remote-control webpage and a persistent hub still share the desktop's single terminal slot. Prefer a shared hub for multiple clients. Credential files default to `~/.ydt/zcode-remote/`, overridable with `ZCODE_REMOTE_HOME`. Use `--chrome` or `ZCODE_CHROME` for a custom Chrome executable. macOS/Linux/Windows default-path discovery is provided; live desktop sign-in and conversation checks were performed on Intel macOS 15 with ZCode 4.1.2.
+Direct calls in one process are serialized. Separate processes, the official remote-control webpage and a persistent hub still share the desktop's single terminal slot. Prefer a shared hub for multiple clients. Credential files default to `~/.ydt/zcode-remote/`, overridable with `ZCODE_REMOTE_HOME`. Use `--chrome` or `ZCODE_CHROME` for a custom Chrome executable. macOS/Linux/Windows default-path discovery is provided; live desktop sign-in and conversation checks were performed on Intel macOS 15. Desktop protocol compatibility is auto-detected: `zcode_status` / `zcode_list_devices` carry a `compatibility` field (supported / unverified / unsupported / unknown; table in `lib/compat.mjs`, currently 4.1 and 4.2 supported). For incompatible desktops: run `zcode-bridge upgrade --check` first, then decide between upgrading the hub or waiting for a protocol package update.
 
 All commands support `--help`; use `help <command>` for details. The stdio server writes only JSON-RPC to stdout and releases connections on EOF. `npm test` runs offline/mock checks; `npm pack` builds a distributable client package. No runtime npm dependencies. Hub deployment sources and its phone UI remain in the source repository, outside the npm client archive.
 

@@ -62,7 +62,7 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
     if (row.method === 'notifications/progress') taskedNotifications.push(row);
   } });
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
-  assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_list_devices', 'zcode_list_models',
+  assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_hub_update', 'zcode_list_devices', 'zcode_list_models',
     'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_resolve_interaction',
     'zcode_send_message', 'zcode_status', 'zcode_stop_session', 'zcode_wait']);
   const invoke = async (name, args) => {
