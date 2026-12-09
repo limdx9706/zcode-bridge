@@ -186,18 +186,20 @@ export default [
   },
   {
     id: 'PW-J07', env: '受控；生产构建', modes: ['controlled'], devId: 'DEV-18',
-    setup: 'hub 供生产构建（web-dist，buildId 与当前 SHA 一致）',
+    setup: 'hub 供生产构建（web-dist，buildId 与页面源码提交一致）',
     summary: '用候选生产构建而非 Vite dev 启动页面，刷新深层路由和加载资源',
-    expected: 'SPA 路由、静态资源、API/流代理均正确；构建 ID 与测试提交一致',
+    expected: 'SPA 路由、静态资源、API/流代理均正确；构建 ID 与页面源码提交一致',
     stackOptions: { channelsFactory: withTasks() },
     async fn(t) {
       const { page } = t;
-      // buildId 与 gitSha 核对
+      // 生产构建一致性：buildId 前 12 位 = 最后一次改动 web/ 的提交，且 web/ 无未提交改动
       const info = t.record.buildId;
-      const sha = t.record.gitSha.slice(0, 12);
+      const sha = t.record.pageSourceSha.slice(0, 12);
       t.ev.observe('j07.buildId', info);
-      t.ev.observe('j07.gitSha', sha);
-      if (!info.startsWith(sha)) throw new Error(`buildId ${info} 与测试 gitSha ${sha} 不一致（生产构建需重建）`);
+      t.ev.observe('j07.pageSourceSha', sha);
+      t.ev.observe('j07.pageSourceDirty', t.record.pageSourceDirty);
+      if (t.record.pageSourceDirty) throw new Error('web/ 有未提交改动，无法按提交判定生产构建是否最新（先提交页面源码并重建）');
+      if (!info.startsWith(sha)) throw new Error(`buildId ${info} 与页面源码提交 ${sha} 不一致（web/ 变更后执行 bash web/build-web.sh 重建）`);
       // SPA 路由：深层路由刷新
       await t.login();
       await t.openDevice();

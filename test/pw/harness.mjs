@@ -42,6 +42,11 @@ const withTimeout = async (promise, ms, label) => {
 };
 
 export const gitSha = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+/** 页面源码提交：最后一次改动 web/ 的提交。buildId 前 12 位取自构建时的 HEAD，
+ *  但只有 web/ 变了才需要重建——与页面无关的提交不影响「生产构建是否最新」的判定。 */
+export const pageSourceSha = () => execFileSync('git', ['log', '-1', '--format=%H', '--', 'web'], { cwd: ROOT, encoding: 'utf8' }).trim();
+/** web/ 有未提交改动时，无法按提交判定生产构建是否最新。 */
+export const pageSourceDirty = () => execFileSync('git', ['status', '--porcelain', '--', 'web'], { cwd: ROOT, encoding: 'utf8' }).trim().length > 0;
 export const buildInfo = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'hub/web-dist/build-info.json'), 'utf8'));
 
 /** 当前受控 PW 批次 run-id（指针文件；不存在则新建）。真实窗口批次用各自的 run-id。 */
@@ -131,7 +136,8 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
   const record = {
     caseId: id, featureId: meta.featureId ?? null, devId: meta.devId ?? null,
     status: 'RUNNING', attempt, runId, time: new Date().toISOString(),
-    gitSha: gitSha(), buildId: buildInfo().buildId, mode,
+    gitSha: gitSha(), pageSourceSha: pageSourceSha(), pageSourceDirty: pageSourceDirty(),
+    buildId: buildInfo().buildId, mode,
     liveSubscenario: meta.liveSubscenario ?? null, modelSource: meta.modelSource ?? (mode === 'controlled' ? 'scripted-QA' : 'not-applicable'),
     browser: null, actor: meta.actor ?? 'phone', target: meta.target ?? null, generation: null,
     setup: meta.setup ?? null, visibleActions: [], expected: meta.expected ?? null, observed: {},

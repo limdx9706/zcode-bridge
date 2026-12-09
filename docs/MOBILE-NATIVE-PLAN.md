@@ -388,7 +388,7 @@ hub 在固定初始数据下，负载/大消息恢复结束后 30 秒的 RSS 不
 | [ ] | PW-J04 | 操作官方可见的计划/Goal、队列编辑和插件选择入口 | 按真实契约执行；每种功能拆用例；不使用聊天提示词替代原生操作 |
 | [ ] | PW-J05 | 访问官方手机可见的设置、分享、搜索及所有更多菜单入口 | 权限和持久化正确；不存在静默失效入口；有外部作用的操作使用隔离 QA 对象 |
 | [ ] | PW-J06 | 手机操作期间，调用既有 status/list/history/send/models/create 的 CLI/MCP 路径 | 参数与原回执兼容；明确 hub 传输；不引入自动 direct 回退或自动重发 |
-| [ ] | PW-J07 | 用候选生产构建而非 Vite dev 启动页面，刷新深层路由和加载资源 | SPA 路由、静态资源、API/流代理均正确；构建 ID 与测试提交一致 |
+| [ ] | PW-J07 | 用候选生产构建而非 Vite dev 启动页面，刷新深层路由和加载资源 | SPA 路由、静态资源、API/流代理均正确；构建 ID 与页面源码提交一致 |
 | [ ] | PW-J08 | 清理本次 QA 页面、会话/数据和临时服务，保留证据；检查其他服务 | 用户数据与其他站点保持可用；只回收本次拥有的资源，必要日志可复核 |
 
 ## 6. 三个强制端到端验收脚本
@@ -467,7 +467,7 @@ hub 在固定初始数据下，负载/大消息恢复结束后 30 秒的 RSS 不
 ```text
 caseId / featureId / devId:
 status: TODO | RUNNING | PASS | FAIL | BLOCKED
-attempt / runId / time / gitSha / buildId:
+attempt / runId / time / gitSha / pageSourceSha / buildId:
 mode: controlled | live-desktop
 liveSubscenario / modelSource: real-ake | scripted-QA | not-applicable
 browserVersion / viewport / isMobile / hasTouch / locale / theme:

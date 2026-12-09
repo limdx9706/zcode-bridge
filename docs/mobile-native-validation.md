@@ -212,7 +212,7 @@
 | PW-J04 | PASS(受控) | 受控 | 队列可见（运行中）；更多菜单条目枚举记录 | …/PW-J04/attempt-* |
 | PW-J05 | PASS(受控) | 受控 | 设置页导航+返回；搜索入口；无静默失效 | …/PW-J05/attempt-* |
 | PW-J06 | PASS(受控) | 受控 | CLI 7 命令手机并行期间全部兼容；hub 传输明确 | …/PW-J06/attempt-* |
-| PW-J07 | PASS(受控) | 受控 | 生产构建 buildId 与 gitSha 一致（重建后）；深层路由刷新 OK；无静态资源失败 | …/PW-J07/attempt-* |
+| PW-J07 | PASS(受控) | 受控 | 生产构建 buildId 与页面源码提交一致；深层路由刷新 OK；无静态资源失败 | …/PW-J07/attempt-* |
 | PW-J08 | PASS(受控) | 受控 | 受控栈内存隔离说明+清理前队列快照；真实桌面 QA 会话清理归真实窗口 | …/PW-J08/attempt-* |
 
 ### PW-X 增补（DEV-02 盘点发现的官方入口）
@@ -264,7 +264,7 @@
 | --- | --- | --- |
 | RVT-04（调度：依赖继承优先级） | DONE(受控+单测) | 两档窗口判定（在途 5min/accepted 120s）——s2-scheduling DEV-10 单测更新为时钟推进验证；broker-dbg 日志 `resolveInteraction inherited=true` 实证（PW-G10 attempt）。OBS-01：pending 出现触发页面自动 stop 后 resolve 走慢路径 ~30s（官方 UI 行为观察） |
 | RVT-05（探针真实 pending） | DONE(真实窗口) | 真实 ake 会话 sess_EAB5BE6C 产生 AskUserQuestion（E07 截图 04-interaction-card.png 实证卡片）；probe attach 因会话休眠+无项目归属受限（detail 需 runtime 唤醒）——页面订阅路径正常 |
-| RVT-09（可重建构建） | DONE | web/build-web.sh 多次重建（buildId 随 HEAD 变化：90cae030→3c176b2→f53a4cde）；PW-J07 断言 buildId 与 gitSha 一致通过；干净目录可按锁文件构建（固定提交 a4b44451 克隆） |
+| RVT-09（可重建构建） | DONE | web/build-web.sh 多次重建（buildId 逐次变化：90cae030→3c176b2→f53a4cde）；PW-J07 断言 buildId 与页面源码提交一致通过；干净目录可按锁文件构建（固定提交 a4b44451 克隆） |
 
 ## live-desktop 子场景结果汇总（真实窗口 2026-12-05）
 
