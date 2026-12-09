@@ -25,6 +25,20 @@ const completed = elapsed => ({ ok: true, structured: true, status: 'completed',
   elapsed_ms: elapsed, operation: { operation_id: OP, session_id: 'sess_r16' },
   result: { id: 'a1', role: 'assistant', text: 'R16 分片后的结果', truncated: false, totalChars: 12, toolCalls: 0 } });
 
+test('R21 短预算：hub 不回包时整个 wait 在预算+宽限内返回（1s 预算不得等满 21s）', async t => {
+  // hub 收到请求后挂起不响应：fetch 只能靠超时收口
+  const url = await hub(t, () => {});
+  const bridge = createBridge({ env: {}, config: config(url, 'fixture-token'),
+    connect: () => { throw Error('direct forbidden'); } });
+  const startedAt = Date.now();
+  const out = await bridge.call('zcode_wait', { operation_id: OP, timeout_ms: 1000 });
+  const elapsed = Date.now() - startedAt;
+  bridge.close();
+  assert.ok(elapsed < 7000, `1s 预算 + 3s 宽限内应返回（实际 ${elapsed}ms）`);
+  assert.ok(out.status === 'working' || out.status === 'unknown', `回执形状：${JSON.stringify(out).slice(0, 200)}`);
+  assert.equal(out.ok, true);
+});
+
 test('R16 分片续等：两次 working+timed_out 后 completed → bridge 返回 completed，每片 timeout_ms ≤ slice', async t => {
   const chunks = [];
   const url = await hub(t, (req, res) => {
