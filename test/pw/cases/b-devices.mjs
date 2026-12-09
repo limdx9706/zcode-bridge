@@ -397,4 +397,100 @@ export default [
       await t.shot('A-chat-after-recover');
     },
   },
+  {
+    // R20-F：设备命名入口（本项目包装 + DeviceNameManager 对话框）。
+    id: 'PW-B09', env: '受控；两台设备（A 在线、B 离线）', modes: ['controlled'], devId: 'R20-F',
+    setup: '两台已配对设备（A 在线、B 离线）；官方设备页带「管理设备名称」工具条',
+    summary: '真实点击管理→编辑→保存→官方列表刷新→恢复原名；取消/冲突/离线命名',
+    expected: '改名后官方设备列表与连接弹层同源显示别名；取消无写入；冲突展示当前名可重提交；离线设备可命名',
+    stackOptions: { devices: [
+      deviceDef('dev-a-sid', 'dev-a-mid', '夹具桌面 A', '/tmp/ws-a', [task('sess_dev-a-1', TASK_A, '/tmp/ws-a')]),
+      { ...deviceDef('dev-b-sid', 'dev-b-mid', '夹具桌面 B', '/tmp/ws-b', [task('sess_dev-b-1', TASK_B, '/tmp/ws-b')]), online: false },
+    ] },
+    async fn(t) {
+      const { page } = t;
+      await t.login();
+      await page.getByRole('heading', { name: /在线/ }).waitFor();
+      // 工具条只在设备页出现；打开管理对话框
+      const manage = page.getByRole('button', { name: '管理设备名称' });
+      if (!(await manage.count())) throw new Error('设备页缺少「管理设备名称」入口');
+      await t.tap(manage, '管理设备名称');
+      const dialog = page.getByRole('dialog', { name: '管理设备名称' });
+      await dialog.waitFor();
+      await t.shot('device-name-dialog');
+      await t.a11y('device-name-dialog');
+      // 两台都在（含离线 B，标明状态）；别名行为空、placeholder 为原名
+      await dialog.getByText('夹具桌面 A', { exact: true }).waitFor();
+      await dialog.getByText('夹具桌面 B', { exact: true }).waitFor();
+      if (!(await dialog.getByText('离线', { exact: true }).count())) throw new Error('对话框应标明离线状态');
+
+      // 1) 取消无写入：编辑 A → 取消 → 官方列表仍原名
+      await dialog.getByRole('button', { name: '重命名' }).first().tap();
+      const input = dialog.getByLabel('设备别名');
+      await input.fill('取消测试别名');
+      await t.shot('rename-edit-cancel');
+      await dialog.getByRole('button', { name: '取消', exact: true }).tap();
+      await page.waitForTimeout(600);
+      if (await page.getByText('取消测试别名').count()) throw new Error('取消后不应有写入');
+      if (!(await dialog.getByText('夹具桌面 A', { exact: true }).count())) throw new Error('取消后原名应保留');
+
+      // 2) 离线设备 B 命名（在线 A 在列表里同样可改；此处覆盖离线路径）
+      const rows = dialog.getByRole('listitem');
+      const rowB = rows.filter({ hasText: '夹具桌面 B' });
+      await rowB.getByRole('button', { name: '重命名' }).tap();
+      await dialog.getByLabel('设备别名').fill('离线的乙 💻');
+      await rowB.getByRole('button', { name: '保存', exact: true }).tap();
+      await dialog.getByText(/已保存/).waitFor({ timeout: 15_000 });
+      await t.shot('rename-offline-saved');
+      // 对话框列表与官方设备列表同源：关闭对话框后官方离线组显示新别名
+      await dialog.getByRole('button', { name: '关闭' }).tap();
+      await page.getByRole('button', { name: /离线的乙/ }).first().waitFor({ timeout: 20_000 });
+      t.ev.observe('officialList.showsAlias', true);
+      await t.shot('official-list-alias');
+
+      // 3) 冲突：先等对话框列表渲染完成，另一端（admin 通道）再改 A 的别名；
+      //    UI 保存带着旧 revision → 展示当前名 → 重提交成功
+      await t.tap(page.getByRole('button', { name: '管理设备名称' }), '管理设备名称(冲突前)');
+      const dialog2 = page.getByRole('dialog', { name: '管理设备名称' });
+      await dialog2.waitFor();
+      await dialog2.getByText('夹具桌面 A', { exact: true }).waitFor({ timeout: 15_000 });
+      const otherClient = await t.stack.admin('/v1/devices/rename', { method: 'POST', body: { device: 'dev-a-mid', name: '后台改名' } });
+      if (!otherClient.ok) throw new Error(`另一端改名失败：${JSON.stringify(otherClient)}`);
+      const rowA = dialog2.getByRole('listitem').filter({ hasText: '夹具桌面 A' });
+      await rowA.getByRole('button', { name: '重命名' }).tap();
+      await dialog2.getByLabel('设备别名').fill('前台想改的名字');
+      await rowA.getByRole('button', { name: '保存', exact: true }).tap();
+      await dialog2.getByText(/名称已被其他端修改/).waitFor({ timeout: 15_000 });
+      // 冲突后输入框展示当前名字（后台改名），基于当前值重新提交
+      const conflictedValue = await dialog2.getByLabel('设备别名').inputValue();
+      if (conflictedValue !== '后台改名') throw new Error(`冲突应展示当前名：${conflictedValue}`);
+      await t.shot('rename-conflict');
+      await dialog2.getByRole('button', { name: '保存', exact: true }).tap();
+      await dialog2.getByText(/已保存/).waitFor({ timeout: 15_000 });
+      await t.shot('rename-conflict-resolved');
+
+      // 4) 恢复原名（清除别名）：B 恢复 → 官方列表回原名
+      await rowB2(t, dialog2).getByRole('button', { name: '重命名' }).tap();
+      await dialog2.getByRole('button', { name: '恢复原名' }).tap();
+      await dialog2.getByText('已恢复原名').waitFor({ timeout: 15_000 });
+      await dialog2.getByRole('button', { name: '关闭' }).tap();
+      await page.getByRole('button', { name: /离线的乙/ }).first().waitFor({ state: 'detached', timeout: 20_000 }).catch(() => {});
+      await t.tap(page.getByRole('button', { name: '刷新' }).first(), '刷新(恢复后)');
+      await page.getByRole('button', { name: /夹具桌面 B/ }).first().waitFor({ timeout: 20_000 });
+      t.ev.observe('restored.originalName', true);
+      await t.shot('official-list-restored');
+      await t.a11y('official-list-restored');
+
+      // 5) 普通选设备仍正常（改名不影响路由）：点 A 打开其会话
+      await page.getByRole('button', { name: /夹具桌面 A/ }).first().tap();
+      await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 40_000 });
+      await t.openTask(TASK_A);
+      await t.seeText(MSG_A);
+      t.ev.observe('normalSelection.ok', true);
+
+      function rowB2(t2, dialog3) {
+        return dialog3.getByRole('listitem').filter({ hasText: '离线的乙' });
+      }
+    },
+  },
 ];

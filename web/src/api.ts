@@ -90,6 +90,37 @@ export type DevicesResult = {
   connected: boolean;
 };
 
+// R20：设备行的新字段（管理设备名称对话框用）
+export type DeviceRow = {
+  device_ref?: string;
+  device_mid?: string;
+  device_sid?: string | null;
+  display_name?: string;
+  alias?: string | null;
+  original_name?: string | null;
+  online_state?: "online" | "offline" | "unknown";
+  discovery_status?: "ok" | "failed";
+  revision?: number;
+};
+
+export type RenameDeviceResult = {
+  ok: true;
+  scope: "hub" | "local";
+  device: { device_ref: string; device_mid: string; alias: string | null; original_name: string | null; display_name: string; revision: number };
+};
+
+export class RenameError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly current?: { alias: string | null; revision: number };
+  constructor(status: number, code: string, message: string, current?: { alias: string | null; revision: number }) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.current = current;
+  }
+}
+
 export const api = {
   status: () => call<HubStatus>("/v1/status"),
   // 带所选设备（DEV-04）：hub 把 ticket 绑定到该目标；未登记的设备 404，不落到默认目标
@@ -100,6 +131,32 @@ export const api = {
     return call<WsTicketResult>(`/v1/ws-ticket${query}`);
   },
   devices: () => call<DevicesResult>("/v1/devices"),
+  // R20-B：设备命名（POST /v1/devices/rename）；if_revision 乐观锁，冲突带当前值
+  renameDevice: async (device: string, name: string, ifRevision?: number): Promise<RenameDeviceResult> => {
+    let response: Response;
+    try {
+      response = await fetch("/v1/devices/rename", {
+        method: "POST",
+        cache: "no-store",
+        headers: { authorization: `Bearer ${getToken()}`, "content-type": "application/json" },
+        body: JSON.stringify({ device, name, ...(ifRevision !== undefined ? { if_revision: ifRevision } : {}) }),
+      });
+    } catch {
+      throw new RenameError(0, "network-error", "网络不通，检查手机网络或 hub 服务");
+    }
+    const data = (await response.json().catch(() => null)) as
+      | ({ ok?: boolean; error?: string; hint?: string; message?: string; current?: { alias: string | null; revision: number } } & Record<string, unknown>)
+      | null;
+    if (response.status === 401) {
+      clearToken();
+      throw new RenameError(401, "unauthorized", "令牌无效或已吊销，请重新填入");
+    }
+    if (!response.ok || data?.ok === false) {
+      throw new RenameError(response.status, String(data?.error ?? `http-${response.status}`),
+        String(data?.message ?? data?.hint ?? data?.error ?? `http-${response.status}`), data?.current);
+    }
+    return data as RenameDeviceResult;
+  },
   sessions: (q?: string) =>
     call<{ ok: true; total: number; sessions: SessionSummary[] }>(
       `/v1/sessions?limit=100${q ? `&q=${encodeURIComponent(q)}` : ""}`,

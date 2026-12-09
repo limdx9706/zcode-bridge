@@ -89,6 +89,7 @@ import {
 } from "../../../web/src/web-remote-control/app/webRemoteControlVersion.js";
 import { createWebPlatform } from "../../../web/src/platform/index.js";
 import { LoginGate } from "../pages/LoginGate";
+import { DeviceListPageWithNaming } from "../pages/DeviceNameManager";
 import { createHubAuthPort, createHubDevicePort, createHubTicketPort } from "./ports";
 import { createHomeOnlyWebRemoteControlServices } from "./homeOnlyServices";
 
@@ -176,18 +177,28 @@ export function createRemoteSession(
         renderLoginGate(viewRoot, remoteEntry, options);
       } else if (view.kind === "devices") {
         document.title = "ZCode - Web Remote Control";
+        // R20-F：官方设备页 + 本项目命名入口包装（官方页面与连接选择弹层原样保留；
+        // 改名成功后经 refreshDevices 刷新列表——同源 display_name，不重建桥）。
+        const screenLocale = resolveWebRemoteControlScreenLocale(navigator.language);
         viewRoot.render(
-          <WebRemoteControlDeviceListPage
-            view={view}
-            onSelect={sid => remoteEntry.selectDevice(sid)}
-            onRefresh={() => {
+          <DeviceListPageWithNaming
+            locale={screenLocale.toLowerCase().startsWith("zh") ? "zh" : "en"}
+            onRenamed={() => {
               void remoteEntry.refreshDevices();
             }}
-            onSwitchAccount={() => {
-              void remoteEntry.switchAccount();
-            }}
-            locale={resolveWebRemoteControlScreenLocale(navigator.language)}
-          />,
+          >
+            <WebRemoteControlDeviceListPage
+              view={view}
+              onSelect={sid => remoteEntry.selectDevice(sid)}
+              onRefresh={() => {
+                void remoteEntry.refreshDevices();
+              }}
+              onSwitchAccount={() => {
+                void remoteEntry.switchAccount();
+              }}
+              locale={screenLocale}
+            />
+          </DeviceListPageWithNaming>,
         );
       } else if (view.kind === "failure") {
         renderFailure(viewRoot, remoteEntry, view.failure);
