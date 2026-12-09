@@ -573,3 +573,40 @@ resultPending 的消费识别依赖助手行与 endedAt 的时间关系，turns 
 ### 与 Codex 验收的衔接
 
 Codex send 一次并用同一 `zcode_wait` 跨整个修复与后台测试续接，收到本交付后验收；生产部署由 Codex 执行（preflight 在真实服务器上的首次运行即 R19-D 的真实路径验证，建议先 `--check` / `--dry-run`）。未尽项：无新增遗留（0.8.3 的 deploy 真实路径未实测一项由本次部署动作覆盖）。
+
+## 8.16 R19 独立验收与真实开发等待（2026-12-09）
+
+### MCP 重新加载
+
+用户重启 Codex 后，本会话工具发现包含 13 个 zcode_bridge 工具。zcode_wait 描述与 namespace instructions 已包含后台续接、checkpoint、stalled 语义；原生 zcode_hub_update(action=check) 返回 local=hub=0.8.3、desktop=4.2.0、up-to-date，确认重启加载了 0.8.3 客户端。
+
+### 一次等待覆盖实际开发
+
+修复方案 docs/REVIEW-R19-20261209.md（ee122eb）已投递原会话。
+operation_id=op_e9eea5f345baf1d9ecd2e578，input_id=d83d4e33-a37f-4929-94b0-77e273bec8b7。
+一次 send(wait_seconds=0) 后仅调用一次 zcode_wait(timeout_ms=10800000)：
+- 外层调用墙钟耗时 799970ms；回执 elapsed_ms=799952、wait_budget_ms=10800000，累计耗时正确。
+- 最终 completed、wait_timed_out=false，正文为 0.8.4 R19 的最终交付（6 个阶段提交、全量测试结果）。
+- 等待期间没有 read_session、sleep 定时查询、guide 插话或重复发送任务。执行环境 wait(cell_id) 只恢复同一个挂起脚本，并不调用新的 ZCode 工具。
+- ZCode 实际修复 R19-A/B/C/D，并原生后台运行 npm test。后台 exec_0399b793 的 startedAt=1796804644999、endedAt=1796804730564；结果通知自动唤醒后继续写文档、提交和最终回复。
+- 完成后才读取历史验收，session=idle。回执带 preexisting_background.count=1，正确识别上一轮遗留的已结束后台探针，不阻塞本任务。
+- turns=40 为消息时间间隔的估算值，不表示实际执行了 40 个 agent 回合。工具说明与 skill 已明确它不参与完成判定。
+- 证据：.local/r19-real-work-acceptance.json。
+
+### 代码与测试
+
+审查 3ede599 / b7a8196 / 8e5b3f4 / a752fcc / 68610ae / 210e7f6。
+四项修复按方案实现，75c8aee 的完成判据、checkpoint 门控、elapsed 累计保护保留。
+独立 npm test **258/258，exit 0，76.6s**（252 基线 + 新增 6 条），git diff --check 通过。
+00782dc 修正文档测试基线与 turns 的描述，无运行逻辑变更。
+cleanup 错误分支、降级预览与非法布尔值由离线行为测试覆盖，没有在生产人为破坏清理程序。
+
+### 真实升级入口验收
+
+从 ydt 工作目录执行最新 bridge CLI：
+- upgrade --check：local=0.8.4、hub=0.8.3、desktop=4.2.0。
+- upgrade --dry-run：真实 SSH 指纹绑定通过，返回 7 项预览，未部署。
+- upgrade --dry-run --remote-dir /opt/zcode-bridge-r19-nonexistent：exit 1、upgrade-incorrect-hub，preflight 拒绝，未进入 rsync。
+- upgrade --yes：preflight / rsync / deploy.sh / healthz / release-cleanup 五步全部 ok，hub=0.8.4、deployed=true；容器 healthy；磁盘余 1.8G。回滚镜像 rollback-20261209-v083。
+- 部署后从 ydt 新启动真实 stdio MCP：initialize serverInfo.version=0.8.4；tools/list=13；tools/call zcode_hub_update(action=check,dry_run=true) 在同版本下正确返回 action=dry-run、changes=[]、deployed=false；force=false,dry_run=false 被接受，返回 action=check、ok=true。此项为新子进程的验证，不冒称已启动的 Codex MCP 进程会热替换其模块。
+- ~/.codex/skills/zcode-bridge/SKILL.md 已同步 turns 的估算说明；本机 MCP 配置未修改。
