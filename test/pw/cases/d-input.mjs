@@ -13,7 +13,7 @@ const composerText = async t => (await t.composer().innerText()).replace(/\u00a0
 
 export default [
   {
-    id: 'PW-D01', env: '两者；空闲 QA 会话', modes: ['controlled', 'live-desktop'], devId: 'DEV-14',
+    id: 'PW-D01', env: '受控；空闲 QA 会话', modes: ['controlled'], devId: 'DEV-14',
     setup: '空闲会话（已完成回合）',
     stackOptions: { channelsFactory: withTasks() },
     summary: '输入唯一文本并点击发送',
@@ -197,7 +197,7 @@ export default [
     },
   },
   {
-    id: 'PW-D05', env: '两者；支持 guide 的运行状态', modes: ['controlled', 'live-desktop'], devId: 'DEV-08/14',
+    id: 'PW-D05', env: '受控；支持 guide 的运行状态', modes: ['controlled'], devId: 'DEV-08/14',
     setup: '会话运行中（guide 路由可用）',
     summary: '从可见入口插话',
     expected: 'UI 与 ACK/最终 admission 一致；若实际排队就显示排队，不能硬称即时打断',
@@ -456,7 +456,7 @@ export default [
     },
   },
   {
-    id: 'PW-D10', env: '两者；会话/草稿存在可用模型选项', modes: ['controlled', 'live-desktop'], devId: 'DEV-14',
+    id: 'PW-D10', env: '受控；会话/草稿存在可用模型选项', modes: ['controlled'], devId: 'DEV-14',
     setup: '模型选择器含 GLM 与 ake 两家（真实桌面为真实目录）',
     stackOptions: { channelsFactory: withTasks() },
     summary: '从原生选择器更换模型与思考档位，发送并读回',

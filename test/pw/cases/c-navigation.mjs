@@ -39,7 +39,7 @@ async function t_until(check, timeout = 8000) {
 
 export default [
   {
-    id: 'PW-C01', env: '两者；设备已选', modes: ['controlled', 'live-desktop'], devId: 'DEV-02/13',
+    id: 'PW-C01', env: '受控；设备已选', modes: ['controlled'], devId: 'DEV-02/13',
     setup: '首页有两个项目与置顶任务',
     summary: '从首页浏览项目和跨项目任务，搜索已知标题与无匹配词',
     expected: '项目分组、排序、空态和搜索行为对齐官方；隐藏/归档条件正确',
@@ -143,7 +143,7 @@ export default [
     },
   },
   {
-    id: 'PW-C02', env: '两者；首页任务列表', modes: ['controlled', 'live-desktop'], devId: 'DEV-13/16',
+    id: 'PW-C02', env: '受控；首页任务列表', modes: ['controlled'], devId: 'DEV-13/16',
     setup: '首页有可用任务',
     summary: '打开任务，点页头返回，再使用浏览器后退/前进',
     expected: 'home/chat 落点、选中态与标题一致；无返回死循环或意外退出登录',
@@ -255,7 +255,7 @@ export default [
     },
   },
   {
-    id: 'PW-C04', env: '两者；专用 QA 项目', modes: ['controlled', 'live-desktop'], devId: 'DEV-13/14/15',
+    id: 'PW-C04', env: '受控；专用 QA 项目', modes: ['controlled'], devId: 'DEV-13/14/15',
     setup: '项目 A 有可见"新建任务"入口',
     summary: '用可见新建入口选择项目/模型，输入首条消息并提交',
     expected: '新任务只创建一次，归属正确；从草稿转正式会话无丢文或双任务',

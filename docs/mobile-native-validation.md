@@ -74,17 +74,18 @@
 
 ## PW 用例台账
 
-> 逐项记录，禁止按组打勾。`两者`条目需要 controlled + live-desktop 两条结果。
+> 逐项记录，禁止按组打勾。常规用例执行 controlled 一条结果；live-desktop 档仅 I01～I03（官方基线对照），需 runbook §3 维护窗口。
 > 截图证据目录：`.local/mobile-native/<run-id>/PW-*/attempt-*`。
 > 每条模板字段见主计划 8.1；此处状态表 + 证据索引。
+> 2026-12-09：受控 80 条在 hub 0.9.5（main cbbc25d）整包重跑全绿（A3/B8/C8/D10/E6/F7/G12/H9/I10/J7，逐组首跑记录见各组 attempt）。
 
 ### 5.1 登录与连接入口
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-A01 | PASS(受控) | 两者 | 登录门结构/空值禁用/password 输入/令牌连接→设备列表→首页；无 pageerror | pwc-20261204T103-vzyn/PW-A01/attempt-* | |
+| PW-A01 | PASS(受控) | 受控 | 登录门结构/空值禁用/password 输入/令牌连接→设备列表→首页；无 pageerror | pwc-20261204T103-vzyn/PW-A01/attempt-* | |
 | PW-A02 | PASS(受控) | 受控 | 空输入不提交；错误令牌红字提示且可修正；成功进入 | …/PW-A02/attempt-* | |
-| PW-A03 | PASS(受控) | 两者 | 私密链接登录；片段清理；刷新不掉身份不重复命令；hashchange 重捕获 | …/PW-A03/attempt-* | |
+| PW-A03 | PASS(受控) | 受控 | 私密链接登录；片段清理；刷新不掉身份不重复命令；hashchange 重捕获 | …/PW-A03/attempt-* | |
 | PW-A04 | PASS(受控) | TODO | 令牌过期触发登录失效提示；草稿保留；不无限重连 | …/PW-A04/attempt-* |
 | PW-A05 | PASS(受控) | TODO | 手机退出不影响 Codex（hub 上游不随手机释放） | …/PW-A05/attempt-* |
 | PW-A06 | PASS(受控) | TODO | 账号隔离由配对目标决定；迟到旧响应被目标校验隔离 | …/PW-A06/attempt-* |
@@ -93,12 +94,12 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-B01 | PASS(受控) | 两者 | 在线/离线分组与计数；离线入口 disabled 不可连；失败态+重试；空态官方文案；恢复。刷新完成以"在线组消失"为信号；中继报离线后列表取探测答案（DEF-019，0.4.3） | …/PW-B01/attempt-* | |
+| PW-B01 | PASS(受控) | 受控 | 在线/离线分组与计数；离线入口 disabled 不可连；失败态+重试；空态官方文案；恢复。刷新完成以"在线组消失"为信号；中继报离线后列表取探测答案（DEF-019，0.4.3） | …/PW-B01/attempt-* | |
 | PW-B02 | PASS(受控) | 受控 | 设备切换后名称/列表/消息/发送目标全随选择；命令只到所选设备 | …/PW-B02/attempt-* | |
 | PW-B03 | PASS(受控) | 受控 | 同 MID 2 连接：列表"在线 2 个连接"、官方弹层列出两窗口、按 ID 依次打开各自内容（页面端口展开逐连接记录，DEF-020，0.4.3） | …/PW-B03/attempt-* | |
 | PW-B04 | PASS(受控) | 受控 | A 延迟 2.5s：切 B 后 A 迟到回包不污染 B；目标仍为 B | …/PW-B04/attempt-* | |
 | PW-B05 | PASS(受控) | 受控 | 同路径两设备：草稿互不覆盖；Recent 分离；草稿不产生命令 | …/PW-B05/attempt-* | |
-| PW-B06 | PASS(受控) | TODO | 跨项目工作区导航正确；桌面任务不被手机导航切换 | …/PW-B06/attempt-* |
+| PW-B06 | PASS(受控) | 受控 | 跨项目工作区导航正确；桌面任务不被手机导航切换 | …/PW-B06/attempt-* |
 | PW-B07 | BLOCKED(需真实桌面) | TODO | 远程工作区 scope 需真实远程桌面（DEV-05 远程 scope 未接通） | …/PW-B07/attempt-* |
 | PW-B08 | PASS(受控) | 受控 | 窗口关闭后不误发他设备；重选可用目标恢复正常 | …/PW-B08/attempt-* | |
 
@@ -106,10 +107,10 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-C01 | PASS(受控) | 两者 | 项目分组/搜索已知与无匹配/归档行内确认+列表消失+归档管理可见 | …/PW-C01/attempt-* | |
-| PW-C02 | PASS(受控) | 两者 | 打开/页头返回/浏览器后退前进落点与标题一致；无死循环不退出登录 | …/PW-C02/attempt-* | |
+| PW-C01 | PASS(受控) | 受控 | 项目分组/搜索已知与无匹配/归档行内确认+列表消失+归档管理可见 | …/PW-C01/attempt-* | |
+| PW-C02 | PASS(受控) | 受控 | 打开/页头返回/浏览器后退前进落点与标题一致；无死循环不退出登录 | …/PW-C02/attempt-* | |
 | PW-C03 | PASS(受控) | 受控 | 30 回合历史滚中部；重进/刷新恢复滚动与选中；不跳会话 | …/PW-C03/attempt-* | |
-| PW-C04 | PASS(受控) | 两者 | 项目行新建→createSession 恰好 1 次→首条消息 1 次→回复→复位；首页标题=首条消息恰好 1 次；meta.title 投影 | …/PW-C04/attempt-* | |
+| PW-C04 | PASS(受控) | 受控 | 项目行新建→createSession 恰好 1 次→首条消息 1 次→回复→复位；首页标题=首条消息恰好 1 次；meta.title 投影 | …/PW-C04/attempt-* | |
 | PW-C05 | PASS(受控) | 受控 | 多行草稿跨切任务/刷新保留；模型选择保留；0 sendText；createSession sessionId 唯一（草稿语义） | …/PW-C05/attempt-* | |
 | PW-C06 | PASS(受控) | 受控 | renameTask/取消置顶/置顶/归档（mutateTask archive）/恢复（mutateTask archived:false）——桌面事实逐一核对+列表一致 | …/PW-C06/attempt-* | |
 | PW-C07 | PASS(受控) | 受控 | 空项目空态+入口；长列表 showMore 逐页展开（官方分页语义）到末项；末项打开成功 | …/PW-C07/attempt-* | |
@@ -119,16 +120,16 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-D01 | PASS(受控)+live 待窗口 | 两者 | 唯一消息一次/ACK accepted/回复可识别/复位；Codex history 对账末条 assistant。用户消息次数在输入框复位后统计 | …/PW-D01/attempt-* |
+| PW-D01 | PASS(受控) | 受控 | 唯一消息一次/ACK accepted/回复可识别/复位；Codex history 对账末条 assistant。用户消息次数在输入框复位后统计 | …/PW-D01/attempt-* |
 | PW-D02 | PASS(受控) | 受控 | 空白不发（禁用）；多行/中文/emoji/Markdown/2000 字保真；无横向溢出 | …/PW-D02/attempt-* |
 | PW-D03 | PASS(受控) | 受控 | 双击发送恰好 1 条命令（不同 commandId 计数）；消息出现一次 | …/PW-D03/attempt-* |
 | PW-D04 | PASS(受控) | 受控 | 运行中（placeholder=排队）提交；envelope 到达+accepted；投递语义经路由键 | …/PW-D04/attempt-* |
-| PW-D05 | PASS(受控)+live 待窗口 | 两者 | guide 插话提交；UI 不硬称即时打断；live 用 ake 真实运行中插话 | …/PW-D05/attempt-* |
+| PW-D05 | PASS(受控) | 受控 | guide 插话提交；UI 不硬称即时打断；live 用 ake 真实运行中插话 | …/PW-D05/attempt-* |
 | PW-D06 | PASS(受控) | 受控 | 延迟 6s：窗口内无提前回复；按本次 inputId 对账恰好 1 条新回复 | …/PW-D06/attempt-* |
 | PW-D07 | PASS(受控) | 受控 | 桌面 rejected：失败可见不伪造已发；草稿可重试；解除后重发成功 | …/PW-D07/attempt-* |
 | PW-D08 | PASS(受控) | 受控 | 桌面接纳命令后立刻刷新（下游 ACK 丢失）：桌面恰好 1 条；Codex history 对账；页面恢复不重发；落点两形态兼容 | …/PW-D08/attempt-* |
 | PW-D09 | PASS(受控) | 受控 | 两条输入各自回合完成（1/1）；停止按钮按实际状态更新 | …/PW-D09/attempt-* |
-| PW-D10 | PASS(受控)+live 待窗口 | 两者 | 供应商二级菜单切 glm-5.4；以桌面台账为准等 sendText 到达后断言 envelope.modelSelection；live 切 ake 读回真实档位 | …/PW-D10/attempt-* |
+| PW-D10 | PASS(受控) | 受控 | 供应商二级菜单切 glm-5.4；以桌面台账为准等 sendText 到达后断言 envelope.modelSelection；live 切 ake 读回真实档位 | …/PW-D10/attempt-* |
 
 ### 5.5 回答问题与审批
 
@@ -146,7 +147,7 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-F01 | PASS(受控)+live 待窗口 | 两者 | 发送后用户行→助手行→回合完成三阶段逐步显示；marker 一次 | …/PW-F01/attempt-* |
+| PW-F01 | PASS(受控) | 受控 | 发送后用户行→助手行→回合完成三阶段逐步显示；marker 一次 | …/PW-F01/attempt-* |
 | PW-F02 | PASS(受控) | 受控 | 代码/长URL/思考/错误块四类内容渲染+复制按钮+无横向溢出 | …/PW-F02/attempt-* |
 | PW-F03 | PASS(受控) | 受控 | 增量底部跟随；上滑后不被强拉回底；新消息反馈 | …/PW-F03/attempt-* |
 | PW-F04 | PASS(受控) | 受控 | 长历史分页+加载中实时增量；旧回合无重复；增量仍可见 | …/PW-F04/attempt-* |
@@ -158,13 +159,13 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-G01 | PASS(受控) | TODO | 交错读取无恢复风暴；桥销毁有限；Codex 正常 | …/PW-G01/attempt-* |
-| PW-G02 | PASS(受控) | TODO | 双端输入各自一次、历史双在、手机可继续（夹具定向快照 / resync 身份对齐桌面后，复现循环 10/10） | …/PW-G02/attempt-* |
+| PW-G01 | PASS(受控) | 受控 | 交错读取无恢复风暴；桥销毁有限；Codex 正常 | …/PW-G01/attempt-* |
+| PW-G02 | PASS(受控) | 受控 | 双端输入各自一次、历史双在、手机可继续（夹具定向快照 / resync 身份对齐桌面后，复现循环 10/10） | …/PW-G02/attempt-* |
 | PW-G03 | PASS(受控) | TODO | 屏障排序：C1 先于后发手机请求 dispatch；页面完成 | …/PW-G03/attempt-* |
 | PW-G04 | PASS(受控) | TODO | Codex 读+发送在手机 8s 回合内完成（不等回合）；调度合规 | …/PW-G04/attempt-* |
-| PW-G05 | PASS(受控) | TODO | 手机刷新/关闭/重登；Codex 读/发正常 | …/PW-G05/attempt-* |
+| PW-G05 | PASS(受控) | 受控 | 手机刷新/关闭/重登；Codex 读/发正常 | …/PW-G05/attempt-* |
 | PW-G06 | PASS(受控) | TODO | 手机切 B 后 Codex 默认目标稳定为 A；不串设备 | …/PW-G06/attempt-* |
-| PW-G07 | PASS(受控) | TODO | W2 打开；W1 稳定；迟到回包不串 scope | …/PW-G07/attempt-* |
+| PW-G07 | PASS(受控) | 受控 | W2 打开；W1 稳定；迟到回包不串 scope | …/PW-G07/attempt-* |
 | PW-G08 | PASS(受控) | TODO | Codex attach/send/detach 后手机实时订阅仍工作；反向亦然 | …/PW-G08/attempt-* |
 | PW-G09 | PASS(受控) | TODO | 双手机+Codex 三端隔离；草稿独立；退出不影响他端；订阅引用只属于仍在线的页面桥（staleRefs=[]，强断言） | …/PW-G09/attempt-* |
 | PW-G10 | PASS(受控) | TODO | 依赖继承 inherited=true 实证（两档窗口）；OBS-01 观察项 | …/PW-G10/attempt-* |
@@ -175,7 +176,7 @@
 
 | ID | 状态 | mode | 摘要 | 证据 |
 | --- | --- | --- | --- | --- |
-| PW-H01 | PASS(受控) | TODO | 离线草稿保留；恢复后发送成功 | …/PW-H01/attempt-* |
+| PW-H01 | PASS(受控) | 受控 | 离线草稿保留；恢复后发送成功 | …/PW-H01/attempt-* |
 | PW-H02 | PASS(受控) | TODO | 订阅存活/消息不重复/销毁重建恢复：重进同一会话后历史消息与增量 A 完整、增量 C 实时渲染（强断言；DEF-015 闭环） | …/PW-H02/attempt-* |
 | PW-H03 | PASS(受控) | TODO | 短断线：消息一次不重发；订阅恢复（实时或刷新） | …/PW-H03/attempt-* |
 | PW-H04 | PASS(受控) | TODO | 硬故障：已接纳命令新代对账一次；迟到回包不重复（DEF-021 闭环后 5/5，0.4.5 全量回归通过） | …/PW-H04/attempt-* |
@@ -190,9 +191,9 @@
 
 | ID | 状态 | 摘要 | 证据 |
 | --- | --- | --- | --- |
-| PW-I01 | PASS(受控) | 受控 | 设备页官方元素齐备（标题/刷新/账号/在线组/设备卡/空态提示）；截图对照 | …/PW-I01/attempt-* |
-| PW-I02 | PASS(受控) | 受控 | 首页官方元素齐备（设备切换/新建/搜索/筛选/项目区/设置）；截图对照 | …/PW-I02/attempt-* |
-| PW-I03 | PASS(受控) | 受控 | 空闲/运行/等待交互三状态消息结构完整（运行态 resume 限制记录） | …/PW-I03/attempt-* |
+| PW-I01 | PASS(受控) | 两者（官方对照） | 设备页官方元素齐备（标题/刷新/账号/在线组/设备卡/空态提示）；截图对照 | …/PW-I01/attempt-* |
+| PW-I02 | PASS(受控) | 两者（官方对照） | 首页官方元素齐备（设备切换/新建/搜索/筛选/项目区/设置）；截图对照 | …/PW-I02/attempt-* |
+| PW-I03 | PASS(受控) | 两者（官方对照） | 空闲/运行/等待交互三状态消息结构完整（运行态 resume 限制记录） | …/PW-I03/attempt-* |
 | PW-I04 | PASS(受控) | 受控 | 主题菜单/浅色切换/刷新保持/回深色；无样式丢失 | …/PW-I04/attempt-* |
 | PW-I05 | PASS(受控) | 受控 | 多行输入+视口缩放（键盘模拟）；发送按钮始终可达 | …/PW-I05/attempt-* |
 | PW-I06 | PASS(受控) | 受控 | 模型/更多弹层开关；关闭后输入恢复 | …/PW-I06/attempt-* |

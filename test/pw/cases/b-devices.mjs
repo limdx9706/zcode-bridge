@@ -47,7 +47,7 @@ export async function switchDevice(page, device) {
 
 export default [
   {
-    id: 'PW-B01', env: '两者；设备入口', modes: ['controlled', 'live-desktop'], devId: 'DEV-04/13',
+    id: 'PW-B01', env: '受控；设备入口', modes: ['controlled'], devId: 'DEV-04/13',
     setup: '两台已配对设备（A 在线、B 离线）',
     summary: '查看在线、离线、空列表、加载和失败状态，刷新',
     expected: '与官方结构一致；离线项不可误连；当前目标清楚',
@@ -318,7 +318,7 @@ export default [
     },
   },
   {
-    id: 'PW-B06', env: '两者；同目标含两个项目/工作区', modes: ['controlled', 'live-desktop'], devId: 'DEV-05/13',
+    id: 'PW-B06', env: '受控；同目标含两个项目/工作区', modes: ['controlled'], devId: 'DEV-05/13',
     setup: '同一设备两个项目（夹具项目A: /tmp/fixture-workspace、夹具项目B: /tmp/fixture-project-b），各有任务',
     summary: '从首页进入不同项目任务，回首页再切',
     expected: '工作区与任务身份正确；桌面当前选中的任务不被手机导航强行切换',

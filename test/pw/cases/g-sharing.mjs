@@ -16,7 +16,7 @@ const withTasks = () => ({ state }) => createFixtureChannels({ state, overrides:
 
 export default [
   {
-    id: 'PW-G01', env: '两者；两端同一目标已就绪', modes: ['controlled', 'live-desktop'], devId: 'DEV-04/06',
+    id: 'PW-G01', env: '受控；两端同一目标已就绪', modes: ['controlled'], devId: 'DEV-04/06',
     setup: '手机与 Codex 令牌指向同一 hub/目标',
     summary: '手机读取/浏览，Codex 列表/读会话；保持交错请求',
     expected: '无 terminal-replaced、bridge superseded 或恢复风暴；上游未被下游正常读取重建',
@@ -71,7 +71,7 @@ export default [
     },
   },
   {
-    id: 'PW-G02', env: '两者；同一 QA 会话', modes: ['controlled', 'live-desktop'], devId: 'DEV-08/14',
+    id: 'PW-G02', env: '受控；同一 QA 会话', modes: ['controlled'], devId: 'DEV-08/14',
     setup: '同一会话可收两条输入',
     summary: '手机和 Codex 各发唯一输入，按原生规则接纳',
     expected: '两条输入均可对账、不丢失或重复；回复关联正确；手机能继续操作',
@@ -209,7 +209,7 @@ export default [
     },
   },
   {
-    id: 'PW-G05', env: '两者；Codex 在途读取/命令', modes: ['controlled', 'live-desktop'], devId: 'DEV-06',
+    id: 'PW-G05', env: '受控；Codex 在途读取/命令', modes: ['controlled'], devId: 'DEV-06',
     setup: 'Codex 在途读取；手机刷新/关闭/重登',
     summary: '手机刷新、关闭页面、重新登录；分别运行',
     expected: 'Codex 结果正常；只有手机引用清理；无释放正在被 Codex 使用的桥',
@@ -301,7 +301,7 @@ export default [
     },
   },
   {
-    id: 'PW-G07', env: '两者；同设备跨工作区', modes: ['controlled', 'live-desktop'], devId: 'DEV-05',
+    id: 'PW-G07', env: '受控；同设备跨工作区', modes: ['controlled'], devId: 'DEV-05',
     setup: '同一设备两个工作区（W1: fixture-workspace 默认；W2: fixture-project-b）',
     summary: 'Codex 操作 W1，手机请求 W2；屏障验证 scope 切换',
     expected: '必要时手机显示等待；Codex W1 不被切坏；随后 W2 可用，迟到回包不串 scope',

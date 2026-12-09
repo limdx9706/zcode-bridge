@@ -22,7 +22,7 @@ async function backToTask(t, page, title) {
 
 export default [
   {
-    id: 'PW-H01', env: '两者；已有内容与未发送草稿', modes: ['controlled', 'live-desktop'], devId: 'DEV-12/16',
+    id: 'PW-H01', env: '受控；已有内容与未发送草稿', modes: ['controlled'], devId: 'DEV-12/16',
     setup: '会话有内容；输入未发送草稿',
     summary: 'context 离线，尝试操作，再恢复在线',
     expected: '断线反馈、只读内容和草稿保留；恢复后同会话可继续，无假在线',

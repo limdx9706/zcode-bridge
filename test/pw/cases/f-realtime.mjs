@@ -19,7 +19,7 @@ const withTasks = () => ({ state }) => createFixtureChannels({ state, overrides:
 
 export default [
   {
-    id: 'PW-F01', env: '两者；已打开任务', modes: ['controlled', 'live-desktop'], devId: 'DEV-12',
+    id: 'PW-F01', env: '受控；已打开任务', modes: ['controlled'], devId: 'DEV-12',
     setup: '已打开任务（空闲）',
     summary: '提交文本，观察开始、中间、结束',
     expected: '消息逐步更新，用户/助手/运行状态一致；不是等完整历史返回才展示',

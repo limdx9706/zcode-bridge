@@ -4,7 +4,7 @@ const GATE = { heading: 'ZCode 远程', textbox: '手机令牌', connect: /连�
 
 export default [
   {
-    id: 'PW-A01', env: '两者；干净 context，无令牌', modes: ['controlled', 'live-desktop'], devId: 'DEV-11/13/16',
+    id: 'PW-A01', env: '受控；干净 context，无令牌', modes: ['controlled'], devId: 'DEV-11/13/16',
     setup: '全新浏览器 context（无 localStorage 令牌）',
     summary: '打开站点，观察登录，输入有效手机令牌并点连接',
     expected: '进入设备/项目入口；令牌输入与错误态正确；不经过内部 store 注入',
@@ -89,7 +89,7 @@ export default [
     },
   },
   {
-    id: 'PW-A03', env: '两者；全新页面会话', modes: ['controlled', 'live-desktop'], devId: 'DEV-11/16',
+    id: 'PW-A03', env: '受控；全新页面会话', modes: ['controlled'], devId: 'DEV-11/16',
     setup: '准备阶段取得私密链接（zcode-remote phone-link：hub/#token=<手机令牌>）；全新 context',
     summary: '正式导航打开私密链接，再刷新',
     expected: '按既有设计登录；地址片段被清理；刷新不会重复命令或丢失有效身份',
