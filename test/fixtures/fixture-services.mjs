@@ -475,19 +475,30 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   };
 
   // R18-1：在途工作注入（形状照 8.10 地面真相）。只覆盖给出的键；backgroundWorks 条目
-  // {workId, kind, title, status, startedAt, endedAt?, cancellable}；subagentsRunning 是在跑子代理数组；
-  // goal 是完整 goal 对象（传 null 表示无 Goal）。快照与 state.updated 同步生效（detail 立即可读）。
+  // {workId, kind, title, status, startedAt, endedAt?, cancellable, anchorRowId?}；
+  // subagentsRunning 是在跑子代理数组；goal 传部分对象或 null（null 表示无 Goal）。
+  // 注入前按官方快照 schema（zcode-official.mjs 的 lh/VD-子代理项/ji-goal）补齐必填字段——
+  // 官方 store 对快照与 state.updated 增量做严格校验，缺 anchorRowId/objective 之类会整帧被拒
+  //（表现为 attach/send 统一 502「原 App 会话或连接已变化」）。
   state.setBackground = (sessionId, { backgroundWorks, subagentsRunning, goal } = {}) => {
     const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
     if (!task) throw new Error(`setBackground: task ${sessionId} 不存在`);
-    if (backgroundWorks !== undefined) task.backgroundWorks = backgroundWorks;
-    if (subagentsRunning !== undefined) {
-      task.subagentsRunning = subagentsRunning;
-      task.subagents = { revision: (task.subagents?.revision ?? 0) + 1,
-        childSessionIds: subagentsRunning.map(row => row?.childSessionId ?? `sub-${Math.random().toString(36).slice(2, 8)}`),
-        running: subagentsRunning, endedTotal: task.subagents?.endedTotal ?? 0 };
+    if (backgroundWorks !== undefined) {
+      task.backgroundWorks = backgroundWorks.map(row => ({ ...row, anchorRowId: row?.anchorRowId ?? null }));
     }
-    if (goal !== undefined) task.goal = goal;
+    if (subagentsRunning !== undefined) {
+      const running = subagentsRunning.map(row => ({ subagentType: 'general-purpose',
+        title: row?.title ?? row?.childSessionId ?? '子代理', ...row }));
+      task.subagentsRunning = running;
+      task.subagents = { revision: (task.subagents?.revision ?? 0) + 1,
+        childSessionIds: running.map(row => row?.childSessionId ?? `sub-${Math.random().toString(36).slice(2, 8)}`),
+        running, endedTotal: task.subagents?.endedTotal ?? 0 };
+    }
+    if (goal !== undefined) {
+      task.goal = goal === null ? null : {
+        targetId: '', objective: '夹具目标', summaryTitle: null, timeUsedSeconds: 0,
+        activeRunStartedAtMs: null, iteration: 1, verifications: [], ...goal };
+    }
     state.updateState?.(sessionId, {
       ...(backgroundWorks !== undefined ? { backgroundWorks: task.backgroundWorks } : {}),
       ...(subagentsRunning !== undefined ? { subagents: task.subagents } : {}),
@@ -498,6 +509,19 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
 
   /** 追加一条助手回复行（不新增用户行），用于"已受理输入稍后回复"的时序。 */
   const appendRowsTurnCompletion = (sessionId, reply) => appendTurnRows(sessionId, { userText: null, reply });
+  /** R18-7：追加一个 auto-wake 唤醒回合（后台通知触发的续接回合，没有输入行）——
+   *  历史台账（等待引擎的 history 读取来源）与投影同步追加。createdOffsetMs 用来制造
+   *  与上一条助手行 ≥5s 的间隙（turns 计数判据），默认 0。 */
+  state.appendWakeReply = (sessionId, reply, { createdOffsetMs = 0 } = {}) => {
+    const messages = messagesOf(sessionId);
+    const created = Date.now() + createdOffsetMs;
+    messages.push({ info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant',
+      time: { created, completed: created + 50 },
+      parentMessageId: messages.at(-1)?.info?.messageId ?? null },
+      parts: [{ type: 'text', text: reply }] });
+    appendRowsTurnCompletion(sessionId, reply);
+    return created;
+  };
   /** 任务台账操作（用例脚本化"桌面事实"）：notify=true 时推送 controller 增量（实时列表）。 */
   state.addTask = (task, { notify = true } = {}) => {
     tasks.push(task);
