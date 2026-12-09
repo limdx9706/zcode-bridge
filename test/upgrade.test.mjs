@@ -1,19 +1,20 @@
-// 0.8.2 U4/U5：一键升级与兼容性行为测试（exec/fetch 全注入，不触真实服务器）。
+// 0.8.2 U4/U5 + 0.8.3 F1/F3/F4/F5/F6/F9：一键升级与兼容性行为测试（exec/fetch 全注入，不触真实服务器）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { desktopCompatibility, compareVersions, updateStatus, SUPPORTED_DESKTOP } from '../lib/compat.mjs';
-import { verifyTarget, collectUpgradeStatus, runUpgrade, localVersion } from '../lib/upgrade.mjs';
+import { verifyTarget, collectUpgradeStatus, runUpgrade, localVersion, repoRoot, SYNC_ITEMS } from '../lib/upgrade.mjs';
 import { createBridge } from '../lib/bridge.mjs';
 const require_localVersion = localVersion;
 
 const okFetch = ({ hubVersion = '0.8.1', desktopVersion = '4.2.0', status }) => async url => {
-  const path = String(url).replace(/^https?:\/\/[^/]+/, '');
-  if (path === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
-  if (path === '/v1/admin/status') {
+  const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+  if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+  if (p === '/v1/admin/status') {
     return { status: 200, json: async () => ({ ok: true, hub: { version: hubVersion },
       targets: [{ upstream: desktopVersion ? { desktopAppVersion: desktopVersion } : {} }] }) };
   }
-  throw new Error(`unexpected ${path}`);
+  throw new Error(`unexpected ${p}`);
 };
 const failFetch = async () => { throw new Error('fetch failed'); };
 const HUB = { hubUrl: 'https://hub.example', adminToken: 'admin-token-1' };
@@ -31,6 +32,12 @@ test('U5 compat：supported / unverified / unsupported / unknown 与版本比较
   assert.deepEqual(updateStatus('0.8.2', '0.8.1'), { updateAvailable: true, updateAvailableReason: 'local-newer' });
   assert.deepEqual(updateStatus('0.8.1', '0.8.2'), { updateAvailable: true, updateAvailableReason: 'local-older' });
   assert.deepEqual(updateStatus('0.8.2', null), { updateAvailable: false, updateAvailableReason: 'hub-unreachable' });
+});
+
+test('F4：版本相等 → up-to-date；无法按 semver 比较的不同版本串 → local-different', () => {
+  assert.deepEqual(updateStatus('0.8.3', '0.8.3'), { updateAvailable: false, updateAvailableReason: 'up-to-date' });
+  assert.deepEqual(updateStatus('abc', '1.2.0'), { updateAvailable: true, updateAvailableReason: 'local-different' });
+  assert.deepEqual(updateStatus('1.2.0', 'dev-20261209'), { updateAvailable: true, updateAvailableReason: 'local-different' });
 });
 
 test('U4 目标校验：healthz / admin/status 任一不满足 → upgrade-incorrect-hub，不部署', async () => {
@@ -60,50 +67,80 @@ test('U5 --check：local/hub/desktop/兼容性/可部署性与 updateAvailableRe
   assert.equal(older.updateAvailableReason, 'local-older', 'hub 比本地新 → 提示不要降级');
   const equal = await collectUpgradeStatus({ ...HUB, localVersion: '0.8.1', fetcher: okFetch({ hubVersion: '0.8.1' }) });
   assert.equal(equal.deployable, false, '版本一致 → already-up-to-date');
+  assert.equal(equal.updateAvailableReason, 'up-to-date', 'F4：相等 → up-to-date');
 });
 
-test('U4 deploy：rsync+deploy.sh 成功 → 健康检查通过 → deployed:true；命令形状与同步清单一致', async () => {
+test('F1/F6 deploy：rsync 源为仓库根绝对路径且 spawn 固定 cwd；四步含 release-cleanup', async () => {
   const calls = [];
-  const exec = async argv => {
-    calls.push(argv);
+  const exec = async (argv, timeoutMs, cwd) => {
+    calls.push({ argv, timeoutMs, cwd });
     return { code: 0, stdout: '', stderr: '' };
   };
   // 部署后轮询：第一次仍是旧版本（重启中），第二次变新版本
   let poll = 0;
   const fetcher = async url => {
-    const path = String(url).replace(/^https?:\/\/[^/]+/, '');
-    if (path === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
-    if (path === '/v1/admin/status') {
+    const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+    if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+    if (p === '/v1/admin/status') {
       poll += 1;
       const version = poll >= 2 ? '0.8.2' : '0.8.1';
       return { status: 200, json: async () => ({ ok: true, hub: { version },
         targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
     }
-    throw new Error(`unexpected ${path}`);
+    throw new Error(`unexpected ${p}`);
   };
   const out = await runUpgrade({ ...HUB, localVersion: '0.8.2', fetcher, exec, skipConfirm: true, timeoutSec: 30 });
   assert.equal(out.deployed, true);
   assert.equal(out.hub, '0.8.2');
-  assert.equal(out.steps.filter(s => s.ok).length, 3, 'rsync / deploy.sh / 健康检查三步都成功');
-  const [rsyncArgv, sshArgv] = calls;
+  assert.equal(out.cleanup?.ok, true, 'F6：release-cleanup 已执行');
+  assert.equal(out.steps.filter(s => s.ok).length, 4, 'rsync / deploy.sh / 健康检查 / release-cleanup 四步都成功');
+  const [rsyncCall, sshCall, cleanupCall] = calls;
+  const rsyncArgv = rsyncCall.argv;
   assert.equal(rsyncArgv[0], 'rsync');
   assert.deepEqual(rsyncArgv.slice(1, 2), ['-az']);
-  for (const item of ['lib', 'vendor', 'hub', 'deploy', 'bin', 'mcp', 'web', '.dockerignore', 'README.md']) {
-    assert.ok(rsyncArgv.includes(item), `同步清单含 ${item}`);
+  for (const item of SYNC_ITEMS) {
+    const source = rsyncArgv.find(arg => arg.endsWith(`/${item}`));
+    assert.ok(source, `同步清单含 ${item}`);
+    assert.ok(path.isAbsolute(source), `F1：${item} 的源是绝对路径（${source}）`);
+    assert.ok(source.startsWith(repoRoot), `F1：${item} 的源在仓库根下（${source}）`);
   }
   assert.deepEqual(rsyncArgv.slice(-1), ['tencent:/opt/zcode-bridge/']);
   assert.ok(rsyncArgv.includes('hub/codex-token'), '排除清单含 hub/codex-token（*.token 盖不住）');
-  assert.equal(sshArgv[0], 'ssh');
-  assert.equal(sshArgv[1], 'tencent');
-  assert.match(sshArgv[2], /cd \/opt\/zcode-bridge && bash deploy\/deploy\.sh/);
+  assert.equal(rsyncCall.cwd, repoRoot, 'F1：spawn 固定 cwd 为仓库根');
+  assert.equal(sshCall.argv[0], 'ssh');
+  assert.equal(sshCall.argv[1], 'tencent');
+  assert.match(sshCall.argv[2], /cd \/opt\/zcode-bridge && bash deploy\/deploy\.sh/);
+  assert.equal(cleanupCall.argv[1], 'tencent', 'F6：cleanup 走同一 ssh 主机');
+  assert.match(cleanupCall.argv[2], /release-cleanup\.sh/);
 });
 
-test('U4 deploy 防降级 / already-up-to-date / 远端失败 / 目标校验失败', async () => {
-  // 本地比 hub 旧且未 skipConfirm → upgrade-downgrade-refused
+test('F3/F5：--yes 不放行降级（须 --allow-downgrade）；版本一致 --force 强制重部署', async () => {
+  const execOk = async () => ({ code: 0, stdout: '', stderr: '' });
+  // skipConfirm（等价旧 --yes 语义）不放行降级
   await assert.rejects(runUpgrade({ ...HUB, localVersion: '0.8.0',
-    fetcher: okFetch({ hubVersion: '0.8.2' }), exec: async () => ({ code: 0, stdout: '', stderr: '' }) }),
-    error => error.code === 'upgrade-downgrade-refused');
-  // 版本一致 → already-up-to-date，不执行任何命令
+    fetcher: okFetch({ hubVersion: '0.8.2' }), exec: execOk, skipConfirm: true }),
+    error => error.code === 'upgrade-downgrade-refused', 'F3：skipConfirm 不放行降级');
+  // 显式 allowDowngrade 才放行（真实执行 rsync+ssh；deploy.sh 后 hub 版本翻转供部署后校验）
+  let calls = 0;
+  let deployedNow = false;
+  const downgradeFetcher = async url => {
+    const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+    if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+    if (p === '/v1/admin/status') {
+      return { status: 200, json: async () => ({ ok: true, hub: { version: deployedNow ? '0.8.0' : '0.8.2' },
+        targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
+    }
+    throw new Error(`unexpected ${p}`);
+  };
+  const downgraded = await runUpgrade({ ...HUB, localVersion: '0.8.0',
+    fetcher: downgradeFetcher,
+    exec: async argv => { calls += 1;
+      if (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? '')) deployedNow = true;
+      return { code: 0, stdout: '', stderr: '' }; },
+    skipConfirm: true, allowDowngrade: true, timeoutSec: 30 });
+  assert.equal(downgraded.deployed, true, 'F3：--allow-downgrade 放行降级部署');
+  assert.ok(calls >= 2, `降级部署执行了 rsync+ssh（${calls} 次命令）`);
+  // 版本一致：默认 already-up-to-date 零命令；force=true 强制重部署
   let execCalls = 0;
   const uptodate = await runUpgrade({ ...HUB, localVersion: '0.8.1',
     fetcher: okFetch({ hubVersion: '0.8.1' }), exec: async () => { execCalls += 1; return { code: 0, stdout: '', stderr: '' }; },
@@ -111,6 +148,28 @@ test('U4 deploy 防降级 / already-up-to-date / 远端失败 / 目标校验失�
   assert.equal(uptodate.alreadyUpToDate, true);
   assert.equal(uptodate.deployed, false);
   assert.equal(execCalls, 0, '无需部署时零命令执行');
+  const forced = await runUpgrade({ ...HUB, localVersion: '0.8.1',
+    fetcher: okFetch({ hubVersion: '0.8.1' }), exec: async () => ({ code: 0, stdout: '', stderr: '' }),
+    skipConfirm: true, force: true, timeoutSec: 30 });
+  assert.equal(forced.deployed, true, 'F5：force 强制重部署');
+});
+
+test('F9 dry-run：目标校验 + rsync -azn --itemize-changes 预览，不执行 deploy.sh', async () => {
+  const calls = [];
+  const exec = async argv => { calls.push(argv); return { code: 0, stdout: 'f lib/foo.mjs\nf hub/server.mjs\n', stderr: '' }; };
+  const out = await runUpgrade({ ...HUB, localVersion: '0.8.2',
+    fetcher: okFetch({ hubVersion: '0.8.1' }), exec, skipConfirm: true, dryRun: true });
+  assert.equal(out.action, 'dry-run');
+  assert.equal(out.deployed, false);
+  assert.deepEqual(out.changes, ['f lib/foo.mjs', 'f hub/server.mjs']);
+  assert.match(out.message, /未执行部署/);
+  assert.equal(calls.length, 1, '只有 rsync 预览一条命令');
+  assert.equal(calls[0][1], '-azn', '预览用 -azn');
+  assert.ok(calls[0].includes('--itemize-changes'));
+  assert.equal(calls[0][0], 'rsync');
+});
+
+test('U4 deploy 远端失败 / 目标校验失败 / cleanup 不存在只标注', async () => {
   // 远端 deploy.sh 失败 → upgrade-remote-failed + steps
   const flakyExec = async argv => argv[0] === 'rsync'
     ? { code: 0, stdout: '', stderr: '' }
@@ -124,6 +183,25 @@ test('U4 deploy 防降级 / already-up-to-date / 远端失败 / 目标校验失�
     exec: async () => { execCalls2 += 1; return { code: 0, stdout: '', stderr: '' }; }, skipConfirm: true }),
     error => error.code === 'upgrade-incorrect-hub');
   assert.equal(execCalls2, 0, '目标校验失败时零命令执行');
+  // F6：服务器没有 release-cleanup.sh → 部署成功，cleanup 标注 skipped，不回滚
+  const cleanupExec = async argv => argv[0] === 'rsync' || (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? ''))
+    ? { code: 0, stdout: '', stderr: '' }
+    : { code: 0, stdout: 'release-cleanup-not-found\n', stderr: '' };
+  let deployedNow2 = false;
+  const fetcher2 = async url => {
+    const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+    if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+    if (p === '/v1/admin/status') {
+      return { status: 200, json: async () => ({ ok: true, hub: { version: deployedNow2 ? '0.8.3' : '0.8.2' },
+        targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
+    }
+    throw new Error(`unexpected ${p}`);
+  };
+  const out = await runUpgrade({ ...HUB, localVersion: '0.8.3', fetcher: fetcher2,
+    exec: async argv => { if (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? '')) deployedNow2 = true; return cleanupExec(argv); },
+    skipConfirm: true, timeoutSec: 30 });
+  assert.equal(out.deployed, true, 'cleanup 脚本不存在不回滚部署');
+  assert.equal(out.cleanup?.skipped, true);
 });
 
 test('U6 zcode_hub_update（bridge 本地工具）：deploy 默认关闭（hub-deploy-not-allowed）；check 只读返回状态', async () => {
@@ -144,4 +222,25 @@ test('U6 zcode_hub_update（bridge 本地工具）：deploy 默认关闭（hub-d
   assert.equal(check.compatibility, 'supported');
   assert.equal(check.deployable, true);
   bridge.close();
+});
+
+test('F3/F9 MCP 面：deploy 永不放行降级（upgrade-downgrade-refused）；check dry_run 返回预览', async () => {
+  const cfg = { loadHub: () => ({ url: 'https://hub.example', adminToken: 'admin-token-1' }),
+    loadCodexToken: () => null, loadAuth: () => null, loadLink: () => null, authSummary: () => ({}) };
+  // hub 比本地新（0.8.9 > 0.8.3）：MCP deploy 必须拒绝且不执行任何命令
+  const bridge = createBridge({ env: { ZCODE_ALLOW_HUB_DEPLOY: '1' }, config: cfg,
+    fetcher: okFetch({ hubVersion: '0.8.9' }),
+    connect: () => { throw Error('direct forbidden'); } });
+  const refused = await bridge.call('zcode_hub_update', { action: 'deploy' });
+  assert.equal(refused.ok, false, `MCP deploy 降级被拒：${JSON.stringify(refused).slice(0, 200)}`);
+  assert.equal(refused.error, 'upgrade-downgrade-refused');
+  // check + dry_run：action 'dry-run' + changes 清单（check 不需要 ZCODE_ALLOW_HUB_DEPLOY）
+  const bridge2 = createBridge({ env: {}, config: cfg,
+    fetcher: okFetch({ hubVersion: '0.8.1' }),
+    connect: () => { throw Error('direct forbidden'); } });
+  const preview = await bridge2.call('zcode_hub_update', { dry_run: true });
+  assert.equal(preview.ok, true, JSON.stringify(preview).slice(0, 200));
+  assert.equal(preview.action, 'dry-run');
+  assert.ok(Array.isArray(preview.changes), 'dry_run 返回将变更清单');
+  bridge.close(); bridge2.close();
 });

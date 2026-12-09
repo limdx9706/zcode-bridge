@@ -267,3 +267,48 @@ test('P6 pair：成功回执带 MCP 接入提示（agent 看到即执行）', { 
   assert.match(out.hint, /mcp-config --client codex --apply/, '回执带接入命令');
   assert.match(out.hint, /codex \/ claude-code \/ cursor \/ gemini-cli/);
 });
+
+// F7（0.8.3）：upgrade --check 的 CLI 层端到端——临时 ZCODE_REMOTE_HOME + 本地假 hub，
+// 真实拉起 node bin/zcode-remote.mjs upgrade --check（此前 --check 没登记进 parseArgs 报「未知选项」）。
+test('F7 upgrade --check 端到端：pair 后 --check 报 local/hub/desktop/兼容性，未知选项不再出现', { timeout: 20000 }, async t => {
+  const requests = [];
+  const url = await server(t, async (req, res) => {
+    for await (const chunk of req) void chunk;
+    requests.push(req.url);
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/v1/admin/codex-token') {
+      res.end(JSON.stringify({ ok: true, token: 'codex-token-'.repeat(4) }));
+    } else if (req.url === '/v1/admin/status') {
+      res.end(JSON.stringify({ ok: true, hub: { version: '9.9.9' } // 与仓库版本无关：恒比本地新
+        , targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }));
+    } else {
+      res.end(JSON.stringify({ ok: true })); // /healthz 等
+    }
+  });
+  const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-upgrade-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { ...baseEnv, ZCODE_REMOTE_HOME: path.join(home, 'creds') };
+
+  // 先 pair（写入 hub 配置），再 upgrade --check
+  const pair = cli(t, ['pair', '--hub', url], env);
+  let pairStdout = '';
+  pair.child.stdout.on('data', chunk => { pairStdout += chunk; });
+  pair.child.stdin.end('a'.repeat(40));
+  const [pairCode] = await once(pair.child, 'exit');
+  assert.equal(pairCode, 0, pair.stderr());
+  assert.equal(JSON.parse(pairStdout).ok, true);
+
+  const { child, stderr } = cli(t, ['upgrade', '--check'], env);
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0, `--check 应成功（不再报未知选项）：${stderr()}`);
+  const out = JSON.parse(stdout);
+  assert.equal(out.command, 'upgrade');
+  assert.equal(out.action, 'check');
+  assert.equal(out.hub, '9.9.9');
+  assert.equal(out.desktop, '4.2.0');
+  assert.equal(out.compatibility, 'supported');
+  assert.equal(out.updateAvailableReason, 'local-older', `假 hub（9.9.9）比本地（${out.local}）新：提示不要降级`);
+  assert.deepEqual(requests.filter(u => u === '/healthz'), ['/healthz'], 'check 先做了目标校验');
+});

@@ -144,10 +144,14 @@ export const TOOLS = [
   },
   {
     name: 'zcode_hub_update',
-    description: '升级/检查 hub 部署版本。action=check 是只读的，任何 agent 都可以随时调用：返回本地仓库版本、hub 部署版本、桌面端版本与协议兼容性（supported/unverified/unsupported/unknown）以及是否有可部署更新；有更新时 hint 会给出 deploy 指引。action=deploy 执行完整升级（目标校验 → rsync 同步 → 服务器 deploy.sh → 健康检查），需要环境变量 ZCODE_ALLOW_HUB_DEPLOY=1（用户明确授权后才设置，默认关闭；未设置返回 hub-deploy-not-allowed）。升级逻辑在本机仓库执行，不经远控链路。',
+    description: '升级/检查 hub 部署版本。action=check 是只读的，任何 agent 都可以随时调用：返回本地仓库版本、hub 部署版本、桌面端版本与协议兼容性（supported/unverified/unsupported/unknown）以及是否有可部署更新；带 dry_run:true 时返回 rsync 将变更的文件清单（不部署）。action=deploy 执行完整升级（目标校验 → rsync 同步 → 服务器 deploy.sh → 健康检查 → release-cleanup），需要环境变量 ZCODE_ALLOW_HUB_DEPLOY=1（用户明确授权后才设置，默认关闭；未设置返回 hub-deploy-not-allowed）；deploy 永不放行降级（本地比 hub 旧会拒绝），force:true 用于版本一致但代码不同时强制重部署。升级逻辑在本机仓库执行，不经远控链路。',
     inputSchema: {
       type: 'object', additionalProperties: false,
-      properties: { action: { type: 'string', enum: ['check', 'deploy'], description: 'check（默认，只读）| deploy（需 ZCODE_ALLOW_HUB_DEPLOY=1）' } },
+      properties: {
+        action: { type: 'string', enum: ['check', 'deploy'], description: 'check（默认，只读）| deploy（需 ZCODE_ALLOW_HUB_DEPLOY=1）' },
+        force: { type: 'boolean', description: 'deploy：版本一致但代码不同时强制重部署（默认 false）' },
+        dry_run: { type: 'boolean', description: 'check：附带 rsync 将变更文件清单（不执行部署）' },
+      },
     },
   },
   {
