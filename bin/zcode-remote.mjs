@@ -10,23 +10,24 @@ import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.8.4';
+const VERSION = '0.9.0';
 const HELP = {
-  models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
-  create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
+  models: 'models [--device 设备ID] [--transport auto|direct|hub]\n列出所选桌面当前模型的 provider/model 标识与思考等级。',
+  create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--device 设备ID] [--transport auto|direct|hub]\n在所选设备创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
   login: 'login --link <桌面官方远控链接> [--timeout 分钟] [--chrome 浏览器路径] [--port 端口] [--push]\n首次登录必给 --link；后续复用已保存链接。--push 同步到已配对 hub。',
-  status: 'status [--device 设备ID] [--transport auto|direct|hub] [--json]\n检查所选传输与连接；尚未登录时显示配置状态。',
-  devices: 'devices [--transport auto|direct|hub]\n列出账号内设备（device_mid、名称、在线状态、is_default）；device_mid 供 --device 使用。',
-  list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--transport auto|direct|hub]',
-  history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--transport auto|direct|hub]\n按完整会话 ID 找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
-  send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
-  archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
-  pin: 'pin --session <sess_ID> [--unpin] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
-  stop: 'stop --session <sess_ID> [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
-  wait: 'wait --operation <op_句柄> [--timeout-ms 250..10800000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽/checkpoint/stalled 时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。timeout_ms 默认 45000，上限默认 10800000（3 小时，环境变量 ZCODE_WAIT_MAX_MS 可调）——长任务单次等待挂满全程。completed 的含义：回合结束且没有本次任务留下的在途工作（后台 shell / 子智能体 / Goal）；后台仍在跑时返回 checkpoint=background-running（working，续等同一句柄），后台已结束未被唤醒处理时返回 stalled（发一条简短消息提醒会话后续等同一句柄）。需要输入时返回 pending，用 resolve 作答后续等。',
+  status: 'status [--device 设备ID] [--transport auto|direct|hub] [--json]\n检查所选传输与连接、实际 selected 设备与能力；尚未登录时显示配置状态。',
+  devices: 'devices [--device 设备ID] [--transport auto|direct|hub]\n列出账号内设备（device_ref、device_mid、display_name、alias、online_state、is_default、is_selected）。device_ref / 完整 mid / 完整 sid 供 --device 与 select 使用；名称与短码不作为路由键。',
+  'rename-device': 'rename-device --device <ID> --name <名称> [--if-revision N] [--transport auto|direct|hub]\n给设备起别名（hub 作用域或本机 direct 作用域，见回执 scope）。--name \'\' 清除别名；if_revision 乐观锁（冲突报 metadata-conflict 并带当前值）。别名不参与路由——选择设备仍用 ID。',
+  list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--device 设备ID] [--transport auto|direct|hub]',
+  history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--device 设备ID] [--transport auto|direct|hub]\n按完整会话 ID 在所选设备上找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
+  send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--device 设备ID] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
+  archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--device 设备ID] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
+  pin: 'pin --session <sess_ID> [--unpin] [--device 设备ID] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
+  stop: 'stop --session <sess_ID> [--device 设备ID] [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
+  wait: 'wait --operation <op_句柄> [--timeout-ms 250..10800000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽/checkpoint/stalled 时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。timeout_ms 默认 45000，上限默认 10800000（3 小时，环境变量 ZCODE_WAIT_MAX_MS 可调）——长任务单次等待挂满全程。completed 的含义：回合结束且没有本次任务留下的在途工作（后台 shell / 子智能体 / Goal）；后台仍在跑时返回 checkpoint=background-running（working，续等同一句柄），后台已结束未被唤醒处理时返回 stalled（发一条简短消息提醒会话后续等同一句柄）。需要输入时返回 pending，用 resolve 作答后续等。等待绑定句柄的发起设备：不带 --device 完全按句柄目标；带 --device 只做核对（不一致报 operation-device-mismatch）。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
-  mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
-  'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/工具超时），保留其他配置与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
+  mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 写入桥启动默认（本进程内全部会话工具的默认设备；不写入任何持久配置）。',
+  'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--device 作为启动 args 的真实一部分（--device <ID>）写入条目；ZCODE_REMOTE_HOME 真实写入 env。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/env/工具超时），保留其他配置、env 键与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
   pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
   upgrade: 'upgrade [--check] [--dry-run] [--yes] [--force] [--allow-downgrade] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → SSH 身份绑定（preflight，远端令牌指纹比对，防部署到错误服务器）→ rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查 → release-cleanup（异常只标注，不改部署结论）。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级，显式 --allow-downgrade 才放行）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--dry-run 预览将变更的文件（rsync -azn --itemize-changes，同版本/降级差异也能预览，不部署）；--yes 跳过交互确认（agent 用，不放行降级）；--force 版本一致但代码不同时强制重部署；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
@@ -36,7 +37,7 @@ const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcod
 
 function parseArgs(argv) {
   const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes', '--check', '--force', '--allow-downgrade', '--dry-run']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -97,9 +98,9 @@ async function main() {
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
     wait: ['operation', 'timeout-ms'],
-    devices: ['device'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
+    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
   };
-  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin', 'wait'].includes(command);
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin', 'wait', 'rename-device'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
@@ -168,22 +169,25 @@ async function main() {
     if (!token) reject('no-phone-token', 'hub 没有返回手机 token');
     emit({ ok: true, command, link: `${hub.url}/#token=${token}` }); return;
   }
-  // 设备选择：--device 对 mcp / mcp-config 写入桥的环境默认（ZCODE_HUB_DEVICE），其余业务命令在下方逐次传入参数
-  const bridgeEnv = args.device !== undefined ? { ...process.env, ZCODE_HUB_DEVICE: args.device } : process.env;
+  // 设备选择：--device 对 mcp 写入桥的环境默认（ZCODE_DEVICE，hub/direct 通用），mcp-config 写入
+  // 启动 args；其余业务命令在下方逐次传入参数
+  const bridgeEnv = args.device !== undefined ? { ...process.env, ZCODE_DEVICE: args.device } : process.env;
   const bridge = createBridge({ transport: args.transport, env: bridgeEnv });
   // 启动前检查选择值；mcp 模式不向 stdout 输出 CLI 摘要。
   bridge.selectedTransport();
   if (command === 'mcp') { startMcpServer({ bridge }); return; }
   if (command === 'mcp-config') {
-    const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto'];
-    const env = { ZCODE_REMOTE_HOME: home(), ...(args.device !== undefined ? { ZCODE_HUB_DEVICE: args.device } : {}) };
+    // R20-G：--device 是启动 args 的真实一部分；ZCODE_REMOTE_HOME 真实写入 env（保留用户其他 env 键）
+    const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto',
+      ...(args.device !== undefined ? ['--device', args.device] : [])];
+    const env = { ZCODE_REMOTE_HOME: home() };
     // P4：--client 指定客户端（可加 --apply 直接写入）；不带 --client 保持原有 --format 打印模式
     if (args.client !== undefined || args.apply) {
       const client = args.client;
       if (!client || !CLIENTS.includes(client)) {
         reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一${args.apply ? '（--apply 需要指定客户端）' : ''}`);
       }
-      const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs() };
+      const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs(), env };
       if (args.apply) {
         const applied = applyMcpConfig(fields);
         // skill 随 --apply 一起装（cursor/gemini-cli 没有统一 skill 目录，只装 MCP）
@@ -207,7 +211,7 @@ async function main() {
     return;
   }
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
-  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session', wait: 'zcode_wait' }[command];
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session', wait: 'zcode_wait', 'rename-device': 'zcode_rename_device' }[command];
   let params = {};
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
@@ -217,6 +221,8 @@ async function main() {
   if (command === 'send') params = { session_id: args.session, text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
     ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}) };
   if (command === 'wait') params = { operation_id: args.operation, ...(args['timeout-ms'] !== undefined ? { timeout_ms: Number(args['timeout-ms']) } : {}) };
+  if (command === 'rename-device') params = { device: args.device, name: args.name ?? '',
+    ...(args['if-revision'] !== undefined ? { if_revision: Number(args['if-revision']) } : {}) };
   if (command === 'stop') params = { session_id: args.session };
   if (command === 'archive') params = { session_ids: [].concat(args.session), ...(args.unarchive ? { archived: false } : {}) };
   if (command === 'pin') params = { session_id: args.session, ...(args.unpin ? { pinned: false } : {}) };

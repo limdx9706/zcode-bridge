@@ -144,16 +144,19 @@ export async function startControlledStack({
   const stack = {
     hub, baseUrl, tokens, dataDir, hubLog,
     devices: deviceEntries.map(publicDevice),
-    /** 运行中新增一台设备：起夹具桌面 + 登记配对（不改默认目标）。 */
+    /** 运行中新增一台设备：起夹具桌面 + 登记配对（不改默认目标）。
+     *  顺序约束：先登记夹具源再推配对——PUT credentials 的回执经 targetsSummary 为新目标
+     *  建上游（contextFor 缓存 relayDeps），届时 override 必须已存在，否则上游被缓存到
+     *  默认夹具源上（device-not-owned 死循环）。 */
     async addDevice(def) {
       const entry = startRelay(def);
       entry.httpOrigin = (await entry.relay.listen()).httpOrigin;
-      await pushPairing(entry);
       // hub 进程启动时未知此设备：登记其夹具源（仅夹具模式存在的管理端点）
       await fetch(`${baseUrl}/v1/admin/fixture-origin`, {
         method: 'PUT', headers: headers(tokens.admin),
         body: JSON.stringify({ sid: def.sid, origin: entry.httpOrigin }),
       }).catch(() => {});
+      await pushPairing(entry);
       const device = publicDevice(entry);
       stack.devices.push(device);
       return device;

@@ -3,7 +3,7 @@ export const TOOLS = [
   {
     name: 'zcode_list_models',
     description: '列出桌面 ZCode 当前可用模型的完整 provider/model 标识与思考等级，供新建对话选模型。',
-    inputSchema: { type: 'object', properties: { device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' } }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' } }, additionalProperties: false },
   },
   {
     name: 'zcode_create_session',
@@ -14,13 +14,13 @@ export const TOOLS = [
       effort: { type: 'string', description: '模型目录提供的思考等级，省略时用该模型默认值' },
       text: { type: 'string', description: '首条消息，会立即启动一次模型回复' },
       request_id: { type: 'string', description: '可选 UUID，用于确定预期会话 ID；不会自动重试' },
-      device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+      device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
     } },
   },
   {
     name: 'zcode_status',
     description: '检查所选 direct / hub 连接、登录与桌面远控状态；不返回密钥。带 device 时返回该设备上下文。',
-    inputSchema: { type: 'object', properties: { device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' } }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' } }, additionalProperties: false },
   },
   {
     name: 'zcode_list_sessions',
@@ -31,7 +31,7 @@ export const TOOLS = [
         workspace: { type: 'string', description: '只列这个工作区路径下的会话；省略则列全部' },
         q: { type: 'string', description: '标题关键字（不区分大小写）' },
         limit: { type: 'integer', description: '最多返回条数，默认 50，最大 200' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
     },
@@ -47,7 +47,7 @@ export const TOOLS = [
         limit: { type: 'integer', description: '返回最近多少条消息，默认 20，最大 200' },
         full: { type: 'boolean', description: 'true 时返回未压缩的原始消息（含工具输入输出），内容可能很大' },
         include_state: { type: 'boolean', description: 'true 时附带权威运行状态：待回答交互（pending）与是否可停止（canStop）' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
     },
@@ -63,7 +63,7 @@ export const TOOLS = [
         text: { type: 'string', description: '要发送的消息内容' },
         mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send；guide 是回合中插话（其 operation_id 只等「插话后到下一条输入前」的回合尾部）' },
         wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等（仍可用 zcode_wait 续等），最大 300' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
     },
@@ -78,7 +78,7 @@ export const TOOLS = [
       properties: {
         operation_id: { type: 'string', description: 'zcode_send_message 返回的稳定句柄（op_ 开头）' },
         timeout_ms: { type: 'integer', description: '本次等待预算毫秒数，默认 45000（为客户端请求超时留余量），最大默认 10800000（3 小时；环境变量 ZCODE_WAIT_MAX_MS 可调整上限）。预算耗尽返回 wait_timed_out=true 且执行仍在进行，可用同一 operation_id 续等' },
-        device: { type: 'string', description: '可选：目标设备 device_mid；须与 send 时一致，否则报 operation-device-mismatch' },
+        device: { type: 'string', description: '可选：仅用于核对（device_ref / 完整 device_mid / 完整 device_sid，须与 send 时一致，否则报 operation-device-mismatch）；省略时完全按句柄登记的目标等待，不受实例选择/环境默认影响' },
       },
       additionalProperties: false,
     },
@@ -96,7 +96,7 @@ export const TOOLS = [
         options: { type: 'array', items: { type: 'string' }, description: '选中的多个选项（1–20 个）：多选题的多个 value，或多题表单每题一项；多题间选项值重复时写「题号:选项」（题号见 questions[].index）。未提到的题按跳过处理' },
         text: { type: 'string', description: '自由文本回答（最多 4096 字符）；单题表单里作为该题的自定义回答' },
         action: { type: 'string', enum: ['accept', 'decline', 'cancel'], description: 'userInput 类交互的整体动作（如整张表单拒绝）' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
     },
@@ -109,7 +109,7 @@ export const TOOLS = [
       required: ['session_id'],
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
     },
@@ -123,7 +123,7 @@ export const TOOLS = [
       properties: {
         session_ids: { type: 'array', items: { type: 'string' }, description: '会话 ID 数组（1–200 个完整 sess_ ID）' },
         archived: { type: 'boolean', description: '默认 true 归档；false 取消归档' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
     },
@@ -137,9 +137,31 @@ export const TOOLS = [
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
         pinned: { type: 'boolean', description: '默认 true 置顶；false 取消置顶' },
-        device: { type: 'string', description: '可选：目标设备 device_mid（用 zcode_list_devices 查看）；省略则用默认设备' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
+    },
+  },
+  {
+    name: 'zcode_rename_device',
+    description: '给设备起别名（alias），方便按名字辨认三台电脑。alias 只影响回执与页面展示名，不参与路由——选择/发送仍用 device_ref 或完整 device_mid/device_sid。作用域：hub 传输改 hub 的共享别名（scope=hub，同 hub 的 MCP/CLI/手机共享）；direct 传输改本机文件（scope=local），两种作用域互不同步。空字符串 name 清除别名（显示设备原名）；控制字符与双向文字控制字符被拒绝；最长 64 字符（Unicode 码点）。if_revision 可选乐观锁（设备列表/上次 rename 返回的 revision），冲突返回 metadata-conflict 并带当前值。重命名不重新配对、不建连接、不停止会话。',
+    inputSchema: {
+      type: 'object', required: ['device', 'name'], additionalProperties: false,
+      properties: {
+        device: { type: 'string', description: '目标设备：device_ref、完整 device_mid 或完整 device_sid（用 zcode_list_devices 查看；不从默认设备推断）' },
+        name: { type: 'string', description: '别名；空字符串表示清除别名；1–64 字符，允许中文/emoji' },
+        if_revision: { type: 'integer', minimum: 0, description: '可选乐观锁：仅当当前 revision 等于该值时写入' },
+      },
+    },
+  },
+  {
+    name: 'zcode_select_device',
+    description: '把本 MCP 实例的默认设备切换到指定目标（scope=mcp-instance）：之后的会话调用（不带 device 参数）都落到这台。只改当前桥实例——不改 hub 全局默认、不影响其他 MCP 客户端/手机、不写本机持久配置。已开始的长调用保留自己受理时的目标（select 不改变在途请求）。已核实归属的离线设备也可以先选中查看状态，之后会话操作会如实报 device-offline。多在线窗口的设备仍会在会话操作时要求显式 device_sid。',
+    inputSchema: {
+      type: 'object', required: ['device'], additionalProperties: false,
+      properties: {
+        device: { type: 'string', description: '目标设备：device_ref、完整 device_mid 或完整 device_sid（zcode_list_devices 查看）' },
+      },
     },
   },
   {
@@ -156,9 +178,9 @@ export const TOOLS = [
   },
   {
     name: 'zcode_list_devices',
-    description: '列出账号内的配对设备（device_mid、名称、在线状态、is_default）。省略 device 参数的会话工具默认操作 is_default 那台；direct 传输下只返回本机链接绑定的设备。',
+    description: '列出当前可访问的全部设备（hub=账号级；direct=本机登录账号）。每行含 device_ref（稳定标识）、device_mid、device_sid、display_name、alias、original_name、name_source、online_state（online/offline/unknown——unknown 是发现失败，不代表离线）、is_default（transport 原默认）与 is_selected（本实例 select 的设备）。识别设备按名字看 display_name；同一 MID 多个在线窗口时 connections 列出全部窗口，会话操作需显式 device_sid。名称与短码不是路由键。',
     inputSchema: { type: 'object', properties: {
-      device: { type: 'string', description: '可选：device_mid 或 device_sid——校验该设备属于账号（否则 device-not-found），并在回执的 device 字段标注它；列表仍为账号级' },
+      device: { type: 'string', description: '可选：device_ref / 完整 device_mid / 完整 device_sid——校验该设备属于账号（否则 device-not-found / device-ambiguous），并在回执的 device 字段标注它；列表仍为全量' },
     }, additionalProperties: false },
   },
 ];
@@ -171,6 +193,7 @@ export const SERVER_INSTRUCTIONS = [
   'To run a task: zcode_send_message(wait_seconds: 0) returns operation_id; then zcode_wait(operation_id, timeout_ms: 10800000) blocks until the task finishes (completed / input_required / failed / cancelled). One call waits the whole task.',
   'Never poll with sleep + zcode_read_session and never resend because a reply is slow. On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On busy, resend with mode "queue".',
   'completed means the triggered turn ended AND no in-flight work this task left behind (background shells / subagents / active goal); status=working with checkpoint=background-running, or status=stalled, means keep waiting or nudge the session with a short message — resume with the same operation_id, never resend.',
-  'zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
+  'Multiple devices: zcode_list_devices first, identify a machine by display_name, then pass its device_ref (or full device_mid / device_sid) as the per-call device argument — or switch the instance default once with zcode_select_device. Names/aliases are never routing keys. zcode_wait binds to the handle\'s device: omit device, or pass the same device as the send.',
+  'zcode_rename_device sets a display alias only (never a routing key); zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');
 

@@ -81,7 +81,7 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
   const { child, stderr } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
   const call = rpc(child);
   assert.ok((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo);
-  assert.equal((await call('tools/list')).result.tools.length, 13);
+  assert.equal((await call('tools/list')).result.tools.length, 15);
   for (const [name, args] of [
     ['zcode_list_models', {}], ['zcode_create_session', { workspace: '/actual', model: 'provider/ake', text: 'test' }],
     ['zcode_read_session', { session_id: 'sess_12345678' }], ['zcode_send_message', { session_id: 'sess_12345678', text: 'once', mode: 'queue' }],
@@ -205,11 +205,14 @@ test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --d
   assert.equal(requests.at(-1).url, '/v1/sessions?device=dev-x');
   child.stdin.end(); const [code] = await once(child, 'exit'); assert.equal(code, 0); assert.equal(stderr(), '');
 
-  // mcp-config --device：写进 MCP 环境块；不带 --device 时保持原输出
+  // mcp-config --device（R20-G）：--device 写进启动 args（真实生效）；env 只写 ZCODE_REMOTE_HOME
   const config = await run(['mcp-config', '--transport', 'hub', '--device', 'dev-x']);
-  assert.equal(JSON.parse(config.stdout).mcpServers.zcode_bridge.env.ZCODE_HUB_DEVICE, 'dev-x');
-  assert.match((await run(['mcp-config', '--transport', 'hub', '--format', 'toml', '--device', 'dev-x'])).stdout, /ZCODE_HUB_DEVICE = "dev-x"/);
-  assert.equal((await run(['mcp-config', '--transport', 'hub', '--format', 'toml'])).stdout.includes('ZCODE_HUB_DEVICE'), false);
+  const configEntry = JSON.parse(config.stdout).mcpServers.zcode_bridge;
+  assert.deepEqual(configEntry.args.slice(-2), ['--device', 'dev-x'], '--device 是启动 args 的真实一部分');
+  assert.equal(configEntry.env.ZCODE_REMOTE_HOME, home, 'ZCODE_REMOTE_HOME 真实写入 env');
+  assert.equal(configEntry.env.ZCODE_HUB_DEVICE, undefined, 'device 不再写进 env（避免与 args 双源）');
+  assert.match((await run(['mcp-config', '--transport', 'hub', '--format', 'toml', '--device', 'dev-x'])).stdout, /"--device","dev-x"/);
+  assert.equal((await run(['mcp-config', '--transport', 'hub', '--format', 'toml'])).stdout.includes('--device'), false);
 });
 
 test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路径回显、幂等重跑不写）；--client 预览不落盘', () => {

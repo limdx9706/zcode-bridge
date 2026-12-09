@@ -1,4 +1,5 @@
-// S5：真实 stdio MCP 进程 + 受控 hub 端到端 —— tools/list 11 个，新工具逐个走通（codex token）。
+// S5+R20：真实 stdio MCP 进程 + 受控 hub 端到端 —— 全部工具逐个走通（codex token）；
+// R20 select→list/read 与 rename 往返也经真实 stdio 进程验证（T14）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -7,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startControlledStack } from './fixtures/controlled-stack.mjs';
+import { createFixtureChannels } from './fixtures/fixture-services.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin/zcode-remote.mjs');
@@ -35,7 +37,7 @@ function mcpClient(child, timeoutMs = 45_000, { onNotification = null } = {}) {
   });
 }
 
-test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/归档全走通', { timeout: 120_000 }, async t => {
+test('stdio MCP e2e（受控 hub）：15 工具 + 交互/设备/停止/置顶/归档/select/rename 全走通', { timeout: 180_000 }, async t => {
   const stack = await startControlledStack({});
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-mcp-e2e-'));
   const child = spawn(process.execPath, [BIN, 'mcp', '--transport', 'hub'], {
@@ -63,8 +65,8 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   } });
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
   assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_hub_update', 'zcode_list_devices', 'zcode_list_models',
-    'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_resolve_interaction',
-    'zcode_send_message', 'zcode_status', 'zcode_stop_session', 'zcode_wait']);
+    'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_rename_device', 'zcode_resolve_interaction',
+    'zcode_select_device', 'zcode_send_message', 'zcode_status', 'zcode_stop_session', 'zcode_wait']);
   const invoke = async (name, args) => {
     const row = await call('tools/call', { name, arguments: args });
     assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)} ${stderr.slice(-300)}`);
@@ -168,6 +170,39 @@ test('stdio MCP e2e（受控 hub）：11 工具 + 交互/设备/停止/置顶/�
   assert.equal(stack.relay.state.actionRequests.filter(row => row.kind === 'pin').at(-1).value, true);
   await invoke('zcode_archive_sessions', { session_ids: ['sess_fixture-a'], archived: true });
   assert.equal(stack.relay.state.actionRequests.filter(row => row.kind === 'archive').at(-1).value, true);
+
+  // R20：select → list/read 往返 + rename 往返（真实 stdio MCP → 真实 hub，不只测桥内函数）。
+  // 先加一台第二设备，select 切过去后不带 device 的调用落到新默认。
+  const second = await stack.addDevice({ sid: 'e2e-sid-2', mid: 'e2e-mid-2', name: 'e2e 第二台',
+    workspacePath: '/tmp/fixture-e2e-2',
+    workspaces: [{ workspacePath: '/tmp/fixture-e2e-2', label: 'e2e-2' }],
+    channelsFactory: ({ state }) => createFixtureChannels({ state, overrides: { tasks: [
+      { taskId: 'sess_e2e020001', title: 'e2e 第二台的任务', workspacePath: '/tmp/fixture-e2e-2', pinned: false, updatedAt: Date.now() },
+    ] } }) });
+  const selected = await invoke('zcode_select_device', { device: 'e2e-mid-2' });
+  assert.equal(selected.scope, 'mcp-instance');
+  assert.equal(selected.device.device_mid, 'e2e-mid-2');
+  const afterSelect = await invoke('zcode_list_sessions', { limit: 10 });
+  assert.deepEqual(afterSelect.sessions.map(s => s.sessionId), ['sess_e2e020001'], 'select 后默认设备已是第二台');
+  assert.equal(afterSelect.device.device_mid, 'e2e-mid-2');
+  const readSecond = await invoke('zcode_read_session', { session_id: 'sess_e2e020001', limit: 3 });
+  assert.equal(readSecond.device.device_mid, 'e2e-mid-2');
+  // rename 往返：设置 → 列表可见 → if_revision 冲突带当前值 → 清除回原名
+  const renamed = await invoke('zcode_rename_device', { device: 'e2e-mid-2', name: 'e2e 别名机' });
+  assert.equal(renamed.scope, 'hub');
+  assert.equal(renamed.device.revision, 1);
+  const listedAfterRename = await invoke('zcode_list_devices', {});
+  const aliasRow = listedAfterRename.devices.find(d => d.device_mid === 'e2e-mid-2');
+  assert.deepEqual([aliasRow.alias, aliasRow.display_name], ['e2e 别名机', 'e2e 别名机']);
+  const conflict = await raw('zcode_rename_device', { device: 'e2e-mid-2', name: 'x', if_revision: 0 });
+  assert.equal(conflict.isError, true);
+  assert.equal(conflict.value.error, 'metadata-conflict');
+  assert.equal(conflict.value.current.revision, 1);
+  const cleared = await invoke('zcode_rename_device', { device: 'e2e-mid-2', name: '' });
+  assert.deepEqual([cleared.device.alias, cleared.device.display_name], [null, 'e2e 第二台']);
+  assert.ok(second, '第二设备已加入受控栈');
+  // select 回第一台（保持后续用例语义清晰；收尾前不留第二台默认）
+  await invoke('zcode_select_device', { device: stack.mid });
 
   child.stdin.end();
   await new Promise(resolve => child.once('exit', resolve));
