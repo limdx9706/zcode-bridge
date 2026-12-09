@@ -5,11 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { loadAuth, loadLink, localLink, loadHub, saveHub, saveCodexToken, home } from '../lib/auth.mjs';
 import { login } from '../lib/login.mjs';
 import { createBridge, errorResult } from '../lib/bridge.mjs';
+import { runUpgrade, collectUpgradeStatus } from '../lib/upgrade.mjs';
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.8.1';
+const VERSION = '0.8.2';
 const HELP = {
   models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -27,14 +28,15 @@ const HELP = {
   mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
   'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/工具超时），保留其他配置与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
   pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
+  upgrade: 'upgrade [--check] [--yes] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--yes 跳过交互确认（agent 用）；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
   'phone-link': 'phone-link\n输出手机端私密登录链接。',
 };
 const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n兼容入口：zcode-remote；原凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
 
 function parseArgs(argv) {
-  const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--operation', '--timeout-ms', '--client']);
+  const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -95,7 +97,7 @@ async function main() {
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
     wait: ['operation', 'timeout-ms'],
-    devices: ['device'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [],
+    devices: ['device'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'ssh', 'remote-dir', 'timeout'],
   };
   const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin', 'wait'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
@@ -120,6 +122,34 @@ async function main() {
     // P6：收尾提示——agent 看到即执行的接入命令（幂等，可重复跑）
     emit({ ok: true, command, url, codexTokenSaved: true,
       hint: '接入 MCP：zcode-bridge mcp-config --client codex --apply（--client 可选 codex / claude-code / cursor / gemini-cli；幂等可重跑，详见该命令 --help）' }); return;
+  }
+  if (command === 'upgrade') {
+    const hub = loadHub();
+    if (!hub?.url || !hub.adminToken) reject('upgrade-incorrect-hub', '未配对 hub：先 zcode-bridge pair --hub <地址>（管理 token 从标准输入读）');
+    const ssh = args.ssh || 'tencent';
+    const remoteDir = args['remote-dir'] || '/opt/zcode-bridge';
+    const timeoutSec = positive(args.timeout, 900, 'timeout');
+    // --check 只读：仅收集状态（local/hub/desktop/兼容性/可部署性），不部署
+    if (args.check === true) {
+      const status = await collectUpgradeStatus({ hubUrl: hub.url, adminToken: hub.adminToken });
+      emit({ command, action: 'check', ...status });
+      return;
+    }
+    const outcome = await runUpgrade({
+      hubUrl: hub.url, adminToken: hub.adminToken, ssh, remoteDir, timeoutSec,
+      skipConfirm: args.yes === true,
+      confirm: async status => {
+        if (!process.stdin.isTTY) { process.stderr.write('非交互环境：未获 --yes，取消部署\n'); return false; }
+        process.stderr.write(`即将部署 local=${status.local} → ${ssh}:${remoteDir}（hub=${status.hub}）。确认？[y/N] `);
+        const answer = await new Promise(resolve => {
+          let buf = '';
+          const onData = chunk => { buf += chunk; if (buf.includes('\n')) { process.stdin.removeListener('data', onData); resolve(buf.trim().toLowerCase()); } };
+          process.stdin.on('data', onData);
+        });
+        return answer === 'y' || answer === 'yes';
+      },
+    });
+    emit({ command, ...outcome }); return;
   }
   if (command === 'push') { emit({ ok: true, command, ...(await pushToHub()) }); return; }
   if (command === 'phone-link') {

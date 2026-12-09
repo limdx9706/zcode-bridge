@@ -143,6 +143,14 @@ export const TOOLS = [
     },
   },
   {
+    name: 'zcode_hub_update',
+    description: '升级/检查 hub 部署版本。action=check 是只读的，任何 agent 都可以随时调用：返回本地仓库版本、hub 部署版本、桌面端版本与协议兼容性（supported/unverified/unsupported/unknown）以及是否有可部署更新；有更新时 hint 会给出 deploy 指引。action=deploy 执行完整升级（目标校验 → rsync 同步 → 服务器 deploy.sh → 健康检查），需要环境变量 ZCODE_ALLOW_HUB_DEPLOY=1（用户明确授权后才设置，默认关闭；未设置返回 hub-deploy-not-allowed）。升级逻辑在本机仓库执行，不经远控链路。',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { action: { type: 'string', enum: ['check', 'deploy'], description: 'check（默认，只读）| deploy（需 ZCODE_ALLOW_HUB_DEPLOY=1）' } },
+    },
+  },
+  {
     name: 'zcode_list_devices',
     description: '列出账号内的配对设备（device_mid、名称、在线状态、is_default）。省略 device 参数的会话工具默认操作 is_default 那台；direct 传输下只返回本机链接绑定的设备。',
     inputSchema: { type: 'object', properties: {
@@ -158,5 +166,6 @@ export const SERVER_INSTRUCTIONS = [
   'zcode-bridge drives ZCode desktop conversations.',
   'To run a task: zcode_send_message(wait_seconds: 0) returns operation_id; then zcode_wait(operation_id, timeout_ms: 10800000) blocks until the task finishes (completed / input_required / failed / cancelled). One call waits the whole task.',
   'Never poll with sleep + zcode_read_session and never resend because a reply is slow. On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On busy, resend with mode "queue".',
+  'zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');
 

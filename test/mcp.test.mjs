@@ -14,7 +14,7 @@ test('MCP：握手、工具清单与Codex辅助方法均有合法响应', async 
     assert.equal(result.result.serverInfo.name, 'zcode-bridge');
   }
   const tools = (await handle(request('tools/list'))).result.tools;
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['zcode_status', 'zcode_list_sessions', 'zcode_read_session', 'zcode_send_message', 'zcode_list_models', 'zcode_create_session', 'zcode_resolve_interaction', 'zcode_list_devices', 'zcode_stop_session', 'zcode_archive_sessions', 'zcode_pin_session', 'zcode_wait'].sort());
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['zcode_status', 'zcode_list_sessions', 'zcode_read_session', 'zcode_send_message', 'zcode_list_models', 'zcode_create_session', 'zcode_resolve_interaction', 'zcode_list_devices', 'zcode_stop_session', 'zcode_archive_sessions', 'zcode_pin_session', 'zcode_wait', 'zcode_hub_update'].sort());
   const wait = tools.find(tool => tool.name === 'zcode_wait');
   assert.equal(wait.annotations?.readOnlyHint, true, 'zcode_wait 声明只读（W06）');
   assert.match(wait.description, /operation_id/);
