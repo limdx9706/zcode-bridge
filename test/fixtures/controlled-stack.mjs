@@ -68,25 +68,30 @@ export async function startControlledStack({
   const tokens = { admin: randomToken(), codex: randomToken(), phone: randomToken() };
   const port = 19000 + Math.floor(Math.random() * 2000);
   const originsBySid = () => JSON.stringify(Object.fromEntries(deviceEntries.map(entry => [entry.def.sid, entry.httpOrigin])));
-  const hub = spawn(process.execPath, [path.join(ROOT, 'hub/server.mjs')], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      ZCODE_HUB_DATA: dataDir,
-      ZCODE_HUB_PORT: String(port),
-      ZCODE_HUB_ADMIN_TOKEN: tokens.admin,
-      ZCODE_HUB_CODEX_TOKEN: tokens.codex,
-      ZCODE_HUB_PHONE_TOKEN: tokens.phone,
-      ZCODE_RELAY_FIXTURE_ORIGIN: deviceEntries[0].httpOrigin,
-      ZCODE_RELAY_FIXTURE_ORIGINS: originsBySid(),
-      ZCODE_HUB_WEB: webDist, // 页面构建目录（验收用 hub/web-dist；调试可指向 development 模式包）
-      BROKER_DEBUG: process.env.BROKER_DEBUG ?? "1",
-      ZCODE_HUB_DEBUG: process.env.ZCODE_HUB_DEBUG ?? '',
-      ...hubEnv,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  hub.stderr.on('data', chunk => hubLog.push(chunk.toString()));
+  let hub = null;
+  const spawnHub = () => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'hub/server.mjs')], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        ZCODE_HUB_DATA: dataDir,
+        ZCODE_HUB_PORT: String(port),
+        ZCODE_HUB_ADMIN_TOKEN: tokens.admin,
+        ZCODE_HUB_CODEX_TOKEN: tokens.codex,
+        ZCODE_HUB_PHONE_TOKEN: tokens.phone,
+        ZCODE_RELAY_FIXTURE_ORIGIN: deviceEntries[0].httpOrigin,
+        ZCODE_RELAY_FIXTURE_ORIGINS: originsBySid(),
+        ZCODE_HUB_WEB: webDist, // 页面构建目录（验收用 hub/web-dist；调试可指向 development 模式包）
+        BROKER_DEBUG: process.env.BROKER_DEBUG ?? "1",
+        ZCODE_HUB_DEBUG: process.env.ZCODE_HUB_DEBUG ?? '',
+        ...hubEnv,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stderr.on('data', chunk => hubLog.push(chunk.toString()));
+    return child;
+  };
+  hub = spawnHub();
 
   const baseUrl = `http://127.0.0.1:${port}`;
   const headers = token => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
@@ -178,6 +183,19 @@ export async function startControlledStack({
       for (const entry of deviceEntries) entry.relay.close();
       await sleep(150);
       try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 临时目录 */ }
+    },
+    /** F8（0.8.3）：只重启 hub 进程（凭据落盘的 dataDir 与 relay 都不动）——
+     *  用来验证「hub 起来后对已登记目标主动建连」。返回新的 healthz 等待由用例自己做。 */
+    async restartHub() {
+      hub.kill('SIGTERM');
+      await sleep(200);
+      hub = spawnHub();
+      let healthy = false;
+      for (let i = 0; i < 40 && !healthy; i += 1) {
+        await sleep(250);
+        healthy = await fetch(`${baseUrl}/healthz`).then(r => r.ok).catch(() => false);
+      }
+      if (!healthy) throw new Error(`重启后的 hub 未就绪：${hubLog.slice(-10).join('')}`);
     },
   };
   // 单设备兼容字段（首个 = 默认设备）

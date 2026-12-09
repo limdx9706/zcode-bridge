@@ -256,3 +256,24 @@ test('0.8.2 U3-d：可重试错误连续失败时 reconnectAttempts 递增、nex
     await stack.stop();
   }
 }, { timeout: 200_000 });
+
+test('0.8.3 F8：hub 重启后对已登记目标主动建连——无任何业务请求即 connected', async () => {
+  const stack = await startControlledStack({ channelsFactory: ({ state }) => createFixtureChannels({ state }),
+    bootstrapExtras: { desktopAppVersion: '4.2.0' } });
+  try {
+    // 第一段：登记凭据（落盘 targets.json），随后只重启 hub（relay 与 dataDir 不动）
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '首轮连接');
+    await stack.restartHub();
+
+    // 第二段：只发只读状态查询（U3-a 已证明查询不建连）——connected 必须来自启动时的主动建连
+    const startedAt = Date.now();
+    const status = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '重启后无业务请求即 connected');
+    assert.ok(Date.now() - startedAt <= 15000, `启动建连及时（${Date.now() - startedAt}ms）`);
+    assert.equal(status.upstream.desktopAppVersion, '4.2.0', '上游已连上桌面');
+    assert.equal(status.upstream.reconnectAttempts, 0);
+  } finally {
+    await stack.stop();
+  }
+});

@@ -952,4 +952,13 @@ ws2Service = attachWs2Service({
 
 server.listen(PORT, '0.0.0.0', () => {
   process.stderr.write(`zcode-bridge hub ${VERSION} listening on :${PORT}, data ${DATA_DIR}\n`);
+  // F8（0.8.3）：常驻语义覆盖 hub 自身重启——启动后对全部已登记目标主动建连，
+  // 不等第一个业务请求（此前 /v1/status 在首个请求前一直是 connected:false, error:null）。
+  // ZCODE_HUB_ALWAYS_RECONNECT=0 时不做（回到按需连接）。
+  if (process.env.ZCODE_HUB_ALWAYS_RECONNECT !== '0') {
+    for (const target of targetStore.list()) {
+      try { warmUpstream(contextFor(target.ref)); }
+      catch (error) { process.stderr.write(`启动建连失败（${target.ref}）：${error?.message ?? error}\n`); }
+    }
+  }
 });
