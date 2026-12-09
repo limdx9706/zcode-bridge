@@ -241,13 +241,21 @@ test('F3/F9 MCP 面：deploy 永不放行降级（upgrade-downgrade-refused）�
   assert.equal(refused.ok, false, `MCP deploy 降级被拒：${JSON.stringify(refused).slice(0, 200)}`);
   assert.equal(refused.error, 'upgrade-downgrade-refused');
   // check + dry_run：action 'dry-run' + changes 清单（check 不需要 ZCODE_ALLOW_HUB_DEPLOY）
+  // upgradeExec 注入桩：离线测试不得发起真实 rsync/SSH（此前缺注入 → 真实 rsync 预览打生产）
+  const dryExecCalls = [];
   const bridge2 = createBridge({ env: {}, config: cfg,
     fetcher: okFetch({ hubVersion: '0.8.1' }), upgradePreflight: okPreflight,
+    upgradeExec: async (argv, timeoutMs, cwd) => {
+      dryExecCalls.push({ argv, timeoutMs, cwd });
+      return { code: 0, stdout: 'f hub/server.mjs\n', stderr: '' };
+    },
     connect: () => { throw Error('direct forbidden'); } });
   const preview = await bridge2.call('zcode_hub_update', { dry_run: true });
   assert.equal(preview.ok, true, JSON.stringify(preview).slice(0, 200));
   assert.equal(preview.action, 'dry-run');
   assert.ok(Array.isArray(preview.changes), 'dry_run 返回将变更清单');
+  assert.equal(dryExecCalls.length, 1, 'dry-run 恰好一次 rsync 预览（注入桩，零真实网络）');
+  assert.ok(dryExecCalls[0].argv[0].endsWith('rsync') && dryExecCalls[0].argv.includes('-azn'), '预览是 rsync -azn 只读');
   bridge.close(); bridge2.close();
 });
 
