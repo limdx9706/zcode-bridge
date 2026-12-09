@@ -44,7 +44,7 @@ What `zcode_wait` can return:
 `completed` means the triggered turn ended **and** the session has no in-flight
 work this task left behind (background shells / subagents / an active goal).
 Auto-wake turns triggered by background notifications are waited through; the
-`turns` field counts them.
+`turns` field is a timing-based estimate, not an exact turn count or a completion signal.
 
 **Never** substitute `sleep` + `zcode_read_session` for `zcode_wait`. Reading
 history repeatedly pulls ZCode's whole output into your context every round and
