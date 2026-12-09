@@ -205,5 +205,5 @@ Hub 新 capabilities 做能力预检，老 hub 的重命名／新选择语义返
 - 显式 `device=f792332f…` 调 `zcode_list_sessions`：返回该 Windows 设备的 109 个会话（路径 `D:\…`），回执带 `device` 对象。
 - 默认设备不受影响：默认会话上的 send→wait 链路在 0.9.2–0.9.4 上完成四次真实验收（见 `docs/WAIT-RETURN-R21-20261209.md`）。
 
-未在现网执行：真机改名、跨设备发送、手机页真机点击（按规格保留给维护窗口）。两台 Windows 的显示名仍是自动名，可用 `zcode_rename_device` 或手机页「管理设备名」设置。回滚镜像：`rollback-20261209-v092`（0.9.2）、`rollback-20261209-v093`（0.9.3）；release-cleanup 每个仓库只保留最近两个 tag。
+未在现网执行：真机改名、跨设备发送、手机页真机点击（按规格保留给维护窗口）。两台 Windows 的显示名仍是自动名，可用 `zcode_rename_device` 或手机页「管理设备名」设置。回滚镜像：`rollback-20261209-v093`（0.9.3）；release-cleanup 每个仓库只保留最近两个 tag，更早的回滚镜像会被回收，回退到更早版本需从对应提交重新部署（`upgrade --allow-downgrade`）。
 
