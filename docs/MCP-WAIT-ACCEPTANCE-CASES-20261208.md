@@ -1,4 +1,4 @@
-# MCP 等待互通——验收案例流水（2026-12-08 → 2026-12-09）
+# MCP 等待互通——验收案例流水（2026-12-08 → 2026-12-10）
 
 本文是 `docs/MCP-WAIT-INTEROP-PLAN-20261208.md` 第 8 节的历史流水：三轮第一阶段复验（R1–R7）、第二阶段验收（W07/W08）、0.7.0/0.8.0 部署与真实链路实测、R12–R15 的发现-修复-验收全过程。**最终验收状态以计划文档第 8 节为准**，本文只作过程留档（复现证据、逐轮结论、部署参数）。
 
@@ -611,7 +611,7 @@ cleanup 错误分支、降级预览与非法布尔值由离线行为测试覆盖
 - 部署后从 ydt 新启动真实 stdio MCP：initialize serverInfo.version=0.8.4；tools/list=13；tools/call zcode_hub_update(action=check,dry_run=true) 在同版本下正确返回 action=dry-run、changes=[]、deployed=false；force=false,dry_run=false 被接受，返回 action=check、ok=true。此项为新子进程的验证，不冒称已启动的 Codex MCP 进程会热替换其模块。
 - ~/.codex/skills/zcode-bridge/SKILL.md 已同步 turns 的估算说明；本机 MCP 配置未修改。
 
-## 8.17 0.9.1–0.9.4 交付与独立验收（R21 / R22 / R23，2026-12-09）
+## 8.17 0.9.1–0.9.5 交付与独立验收（R21 / R22 / R23 / R24，2026-12-09）
 
 ### 交付
 
@@ -621,10 +621,11 @@ cleanup 错误分支、降级预览与非法布尔值由离线行为测试覆盖
 | 0.9.2 | `db044cd` `ff8d714` | R22：空正文的已完成助手行也是稳定样本，错误回合结算 `failed` |
 | 0.9.3 | `93e5041` `ee4cac5` | R23：驱动接管按完整预算核算，消除预算过半后分类超时引发的无休眠空转；监听器用完即摘 |
 | 0.9.4 | `4f6526b` `19b09c2` | 终止信号与退出码落 `[life]` 日志 |
+| 0.9.5 | `37a6719` `cbbc25d` | R24：回合进行中的界面插话不是回合边界——运行中的前台工作由本次输入发起时继续等待并跨过插话行，结果取回合最后一条输出 |
 
 ### 测试
 
-全量 `npm test` 300/300（R20 的 290 + R21 6 条 + R22 3 条 + R23 1 条）。回归用例在撤掉对应修复时均失败：R21 的驱动者到点（`execution-wait.test.mjs` P3 交还扫描面、`wait-no-progress.test.mjs` R17-a 在驱动不可中止时失败）；R22 空正文 2 条；R23「预算过半后分类 0 次」。
+全量 `npm test` 300/300（R20 的 290 + R21 6 条 + R22 3 条 + R23 1 条）；0.9.5 为 309/309，PW 受控 80/80（2026-12-09 20:58 至 12-10 00:08 按 A→J 顺序执行）。回归用例在撤掉对应修复时均失败：R21 的驱动者到点（`execution-wait.test.mjs` P3 交还扫描面、`wait-no-progress.test.mjs` R17-a 在驱动不可中止时失败）；R22 空正文 2 条；R23「预算过半后分类 0 次」。
 
 ### 真实链路（原生 zcode_wait，默认设备）
 
@@ -634,6 +635,7 @@ cleanup 错误分支、降级预览与非法布尔值由离线行为测试覆盖
 | 0.9.2 | 真实复审任务 `op_ef7ac26f…` | 20:02:52.980 → 20:03:12.086（+19.1 秒） | 单次挂起 563.5 秒 `completed`，期间模型用量 0 条 |
 | 0.9.3 | 后台清理后的续接回合 `op_c8055b7a…` | 20:34:35.691 → 20:34:49.778（+14.1 秒） | `completed` |
 | 0.9.4 | 前台三次全量测试 `op_0f75772d…` | 20:43:03.141 → 20:43:20.421（+17.3 秒） | 单次挂起 287.0 秒 `completed`，期间模型用量 0 条 |
+| 0.9.5 | T1（前台 110 秒）+ guide + T2（queue）等三组，`op_28f7988324f7f641e5fe95c0` 等 | 12-10 00:17:24.832 → 00:17:48.248（+23.4 秒） | 不通过：T1 句柄取到插话前的工具调用行；T2 / T4 / T6（queue）从未执行却报 `completed`。记录在 `.local/acceptance-r24-20261210/NOTES.md`，进入 R25（§8.18） |
 
 预算遵守：`zcode_wait(1000ms)` 1.03 秒返回、`zcode_wait(5000ms)` 5.04 秒返回。0.9.3 / 0.9.4 上线后 Hub 日志无 `[loop]` 卡顿、慢任务、heartbeat-timeout。根因与证据见 `docs/WAIT-RETURN-R21-20261209.md`。
 
@@ -641,3 +643,36 @@ cleanup 错误分支、降级预览与非法布尔值由离线行为测试覆盖
 
 ZCode 对 `076b4d5` `7f830fb` `3594d8a` `db044cd` 的只读复审结论为通过，附两条论证为不影响正确性的观察（在途 classify 无法取消但幂等；迟到 detach 至多造成一次性 classify blocked，下个分片自愈）。
 
+
+## 8.18 0.9.6 交付与验收（R25，2026-12-10）
+
+根因、官方契约依据与现行回执见 `docs/QUEUE-STEER-R25-20261210.md`。本版由 Codex 实现：ZCode 的 `ake_code` 通道额度用尽（403），未派发。
+
+### 交付
+
+| 编号 | 内容 | 位置 |
+|---|---|---|
+| R25-A | 插话行按行元数据恒不作回合边界；归属按全部在途工作比对 | `lib/terminal.mjs`、`lib/execution-wait.mjs` |
+| R25-B | 延迟输入在输入行落盘前不结算：`stalled / queue-held`、`stalled / queue-stuck`、`failed / queued-input-dropped` | `lib/execution-wait.mjs`、`lib/session-service.mjs`、`hub/hub-wait-engine.mjs` |
+| R25-C | 发送撞上游换代：`upstream-reconnecting` / `send-unconfirmed` | `lib/session-service.mjs` |
+| R25-D | hub 传输下 codex 角色的 queue 由 hub 排队（落盘、同会话串行、空闲后发出） | `hub/server.mjs` |
+| R25-E | `input_required` 可恢复：作答后同句柄续等回到等待 | `lib/execution-wait.mjs` |
+
+提交：`1de2716`（修复、测试、工具描述与 README / skill 口径）、`c39e843`（`GET /v1/operations/:id` 补排队等待态）。
+
+### 测试
+
+全量 `npm test` 331/331（`c39e843`，114 秒）：309 + `test/wait-queued-input.test.mjs` 12 条 + `test/wait-interjection.test.mjs` 5 条 + `test/hub-deferred-queue.test.mjs` 5 条。撤掉对应修复时用例失败：去掉 R25-B 守卫 → 4 条；恢复 `input_required` 旧缓存 → R25-E；关掉 hub 排队入口 → 4 条。
+
+PW 受控 80/80：2026-12-10 01:25–02:00 按 A→J 顺序在 `c39e843` 上逐组首轮全过（A3 / B8 / C8 / D10 / E6 / F7 / G12 / H9 / I10 / J7），无重试；80 份 `record.json` 的 `gitSha` 均为 `c39e843`。逐条证据在 `.local/mobile-native/pwc-20261204T103-vzyn/PW-*/attempt-*`，汇总日志 `.local/acceptance-r25-20261210/pw-full.log`。
+
+### 部署与生产探针
+
+- 01:14 由 ydt 目录执行 `upgrade --check / --dry-run --yes / --yes`：preflight / rsync / deploy.sh / healthz / release-cleanup 五步全过，hub 0.9.5 → 0.9.6（`1de2716`），容器 healthy（镜像 `af1e0cb99d10`），`capabilities.deferredQueue: true`，desktop 4.2.0 connected；回滚镜像 `rollback-20261210-v095`（`d754fae74f67`）。
+- 02:00 `upgrade --force --yes`（同版本、代码不同）重新部署 `c39e843`：五步全过，容器 healthy（镜像 `40dcf716177a`），三台设备上游重连完成；回滚镜像 `rollback-20261210-v096-r25`（`af1e0cb99d10`，即 `1de2716`）。
+- 探针（01:15:27，会话空闲，`mode: queue`）：回执 `delivery: startNow`、桌面 ack 受理，句柄 `op_4cc5974995d41bde71a7e4ee`。01:15:28 桌面回合失败（`ake_code` 403「用户额度不足」）；`zcode_wait(180000)` 81 毫秒返回 `failed` + 结构化 `last_error`，Hub 日志 `[wait] … status=failed elapsed=2ms`。上游 403，没有模型用量。失败发生在受理后 0.8 秒，本探针只覆盖空闲直发与错误回执。
+
+### 待额度恢复后的生产复测
+
+1. R25-A：send（前台约 110 秒）进行中发 guide → send 句柄返回回合最终回复。
+2. R25-D：send（长任务）进行中发 queue → 回执 `delivery: deferred`；前一个结算后第二个执行，两个句柄各拿到自己的回复。

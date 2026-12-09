@@ -77,7 +77,7 @@
 > 逐项记录，禁止按组打勾。常规用例执行 controlled 一条结果；live-desktop 档仅 I01～I03（官方基线对照），需 runbook §3 维护窗口。
 > 截图证据目录：`.local/mobile-native/<run-id>/PW-*/attempt-*`。
 > 每条模板字段见主计划 8.1；此处状态表 + 证据索引。
-> 2026-12-09：受控 80 条在 hub 0.9.5（main cbbc25d）整包重跑全绿（A3/B8/C8/D10/E6/F7/G12/H9/I10/J7，逐组首跑记录见各组 attempt）。
+> 2026-12-10：受控 80 条在 hub 0.9.6（main c39e843）按 A→J 顺序整包重跑全绿，逐组首轮全过、无重试（A3/B8/C8/D10/E6/F7/G12/H9/I10/J7，逐组记录见各组 attempt；汇总日志 `.local/acceptance-r25-20261210/pw-full.log`）。
 
 ### 5.1 登录与连接入口
 
