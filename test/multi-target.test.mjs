@@ -261,13 +261,18 @@ test('设备换窗口（SID）后按 mid 选设备：取账号行的在线窗口
     assert.deepEqual([status.body.device.deviceSid, status.body.upstream.connected], ['dev-b-sid-new', true]);
     assert.equal(status.body.device.isDefault, false);
 
-    // devices?device= 标注所选设备；账号外 404；不带 device 的 status 给出默认设备身份
+    // devices?device= 标注所选设备（R20-C：device 对象含规范身份 + is_selected）；账号外 404
     const marked = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices?device=dev-b-mid');
-    assert.deepEqual(marked.body.device, { deviceMid: 'dev-b-mid', deviceSid: 'dev-b-sid-new', isDefault: false });
+    assert.deepEqual(marked.body.device, { deviceMid: 'dev-b-mid', deviceSid: 'dev-b-sid-new', isDefault: false,
+      device_ref: marked.body.device.device_ref, display_name: marked.body.device.display_name, is_selected: true });
+    assert.match(marked.body.device.device_ref, /^dev_[0-9a-f]{64}$/);
     const ghost = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices?device=ghost-mid');
     assert.equal(ghost.status, 404); assert.equal(ghost.body.error, 'device-not-found');
     const plain = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/status');
-    assert.deepEqual(plain.body.device, { ref: a.ref, deviceMid: 'dev-a-mid', deviceSid: 'dev-a-sid', isDefault: true });
+    assert.deepEqual(plain.body.device, { ref: a.ref, deviceMid: 'dev-a-mid', deviceSid: 'dev-a-sid', isDefault: true,
+      device_ref: plain.body.device.device_ref, display_name: plain.body.device.display_name,
+      name_source: plain.body.device.name_source, alias: plain.body.device.alias, account_id: plain.body.device.account_id,
+      device_mid: plain.body.device.device_mid, device_sid: plain.body.device.device_sid });
   } finally {
     await stack.stop(); fresh.close();
   }

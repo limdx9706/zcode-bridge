@@ -65,6 +65,8 @@ test('校验非法工具参数和传输值，网络调用之前拒绝', async ()
 test('direct 同进程串行释放；一次失败不阻塞后续且不自动重试', async () => {
   let active = 0; let peak = 0; let released = 0; let connected = 0;
   const bridge = createBridge({ env: {}, config: config(),
+    // R20-D：direct 会话操作先做账号发现（注入：单在线设备 → 自动选它）；同名目标走同一队列
+    deviceProbe: async () => [{ device_sid: 'dev-s-1', device_mid: 'dev-m-1', online: true, name: '唯一在线' }],
     connect: async (_options, run) => {
       active++; peak = Math.max(peak, active); connected++;
       try { await sleep(10); return await run({ environment: {}, relay: {} }); } finally { active--; released++; }
@@ -73,6 +75,7 @@ test('direct 同进程串行释放；一次失败不阻塞后续且不自动重�
   });
   const results = await Promise.all([bridge.call('zcode_list_sessions'), bridge.call('zcode_list_sessions')]);
   assert.equal(results[0].error, 'device-offline'); assert.equal(results[1].ok, true);
+  assert.equal(results[1].device?.device_mid, 'dev-m-1', '回执附实际设备（R20-C）');
   assert.equal(peak, 1); assert.equal(released, 2); assert.equal(connected, 2);
   bridge.close(); assert.equal((await bridge.call('zcode_list_sessions')).error, 'bridge-closed');
 });
@@ -85,9 +88,11 @@ test('direct 缺登录的 status 可发现；过期登录不连网；关闭会�
   assert.equal((await createBridge({ config: { ...config(), loadAuth: () => ({ expiresAt: 1 }) }, env: {} }).call('zcode_status')).error, 'auth-required');
   let started;
   const ready = new Promise(resolve => started = resolve);
-  const cancellable = createBridge({ config: config(), env: {}, connect: async ({ signal }) => {
-    started(); await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(Error('closed'), { code: 'cancelled' })), { once: true }));
-  } });
+  const cancellable = createBridge({ config: config(), env: {},
+    deviceProbe: async () => [{ device_sid: 'dev-s-1', device_mid: 'dev-m-1', online: true, name: '唯一在线' }],
+    connect: async ({ signal }) => {
+      started(); await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(Error('closed'), { code: 'cancelled' })), { once: true }));
+    } });
   const pending = cancellable.call('zcode_list_sessions'); await ready; cancellable.close();
   assert.equal((await pending).error, 'cancelled');
 });
@@ -515,21 +520,33 @@ test('设备选择：逐次 device 与环境默认进 hub 查询/请求体；dir
   assert.equal(requests.filter(row => row.url === '/v1/status').length, 1);
   bridge.close();
 
-  // direct：本机链接即设备来源；指定其他设备要求 hub，不静默忽略
+  // direct（R20-D）：账号发现不建 WS（list_devices 不触发 connect）；远端设备经账号列表
+  // 解析后可直连（device-requires-hub 已被多设备 direct 取代）；归档/置顶仍明确要求 hub。
+  let directConnects = 0;
   const direct = createBridge({ env: {}, config: {
     ...config(),
     loadLink: () => 'https://zcode.z.ai/remote/v4?sid=sid-bound&mid=mid-bound',
-  }, service: { list: async () => ({ ok: true, sessions: [] }) }, connect: async (_options, run) => run({ environment: {}, relay: {} }) });
+  }, deviceProbe: async () => [
+    { device_sid: 'sid-bound', device_mid: 'mid-bound', online: true, name: '本机' },
+    { device_sid: 'sid-other', device_mid: 'mid-other', online: true, name: '另一台' },
+  ], service: { list: async () => ({ ok: true, sessions: [] }) },
+  connect: async (options, run) => { directConnects += 1; return run({ environment: {}, relay: {} }); } });
   const listed = await direct.call('zcode_list_devices');
-  assert.equal(listed.ok, true); assert.equal(listed.devices[0].device_mid, 'mid-bound'); assert.equal(listed.devices[0].is_default, true);
+  assert.equal(listed.ok, true, JSON.stringify(listed).slice(0, 200));
+  assert.equal(directConnects, 0, '账号级发现不建立 WS 连接');
+  assert.deepEqual(listed.devices.map(d => d.device_mid).sort(), ['mid-bound', 'mid-other']);
+  assert.equal(listed.devices.find(d => d.device_mid === 'mid-bound').is_default, true, '保存链接的设备标 is_default');
   const other = await direct.call('zcode_list_sessions', { device: 'mid-other' });
-  assert.equal(other.error, 'device-requires-hub');
+  assert.equal(other.ok, true, '远端设备经账号列表解析后可直连');
+  assert.equal(other.device?.device_mid, 'mid-other');
   const arch = await direct.call('zcode_archive_sessions', { session_ids: [sid] });
   assert.equal(arch.error, 'transport-unsupported', 'direct 明确不支持归档，不回退');
   const pinned = await direct.call('zcode_pin_session', { session_id: sid });
   assert.equal(pinned.error, 'transport-unsupported');
   const same = await direct.call('zcode_list_sessions', { device: 'mid-bound' });
-  assert.equal(same.ok, true, '同一设备 ID 允许（不要求 hub）');
+  assert.equal(same.ok, true, '本机链接设备允许（走保存的链接）');
+  const ghost = await direct.call('zcode_list_sessions', { device: 'mid-ghost' });
+  assert.equal(ghost.error, 'device-not-found', '账号外目标明确报错，不落默认');
 });
 
 test('停止：canStop+执行ID 门控，executionId 传给桌面；不可停一律 not-running', async () => {
@@ -638,6 +655,7 @@ test('模型发现与原生创建使用准确模型ID；创建不确认时保留
   assert.equal(calls.at(-1).body.model, 'provider/ake'); assert.equal(calls.at(-1).body.effort, 'enabled');
   await assert.rejects(service.create({}, { workspace: '/actual', model: 'missing/model' }), error => error.code === 'model-not-found');
   const bridge = createBridge({ config: config(), env: {}, service,
+    deviceProbe: async () => [{ device_sid: 'dev-s-1', device_mid: 'dev-m-1', online: true, name: '唯一在线' }],
     connect: async (_options, run) => run({ environment: {}, relay: {} }),
   });
   const bad = await bridge.call('zcode_create_session', { workspace: '/actual', model: 'missing/model', text: 'test' });
