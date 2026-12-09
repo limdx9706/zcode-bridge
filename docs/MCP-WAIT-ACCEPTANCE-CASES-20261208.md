@@ -453,3 +453,56 @@ goalActive:      boolean     // snapshot.goal?.status 为 'active' 或 'verifyin
 - 完成后 `npm test` 全量通过；交付说明追加到本文档（8.13）；不提交 `docs/EXECUTOR-ABSORPTION-PLAN.md`。
 - 0.8.3 的生产部署由 Codex 执行，并**使用修好的 `upgrade` 命令**，作为 F1–F9 的真实服务器验证。
 
+
+## 8.13 0.8.3 交付（2026-12-09，R18 + 0.8.2 返修）
+
+提交序列（每个提交对应一个需求批次，测试随批次走）：
+
+| 提交 | 内容 |
+|---|---|
+| `c2c51a2` | R18-1：inspect 带在途工作（background/subagentsRunning/goalActive，同一 detail 快照不加 RPC）；夹具 setBackground 注入与快照透传（形状照 8.10 地面真相） |
+| `fe15d63` | R18-4：输入行滚出窗口后按时间锚点（input_created）续追；sliceFresh 时间锚点切片视同 inputFound；注册带基准行 after_created；boundary-scrolled-out 保留给「输入行从未出现」 |
+| `b4797f0` | R18-2：completed 结算前判在途工作（owned 后台 running / resultPending 未消费 / subagentsRunning / goalActive 任一在途 → waiting_on=background 不结算）；跨 auto-wake 续接回合；failed/cancelled 不看在途；turns / backgroundHistory / preexisting_background 落档 |
+| `6cdf850` | R18-3：等后台读取节奏 `ZCODE_WAIT_BACKGROUND_POLL_MS`（默认 15s）；checkpoint（background-running，锚点送达重置）与 stalled（background-result-unconsumed）两类提前返回，句柄保持 working 可续等；bridge 分片循环立即透传；tasks/get 保持 working 不映射 completed |
+| `c1164de` | R18-5：sweeper 与 R17 并存——waiting_on=background 的条目不判 no-progress；后台签名变化在引擎侧刷新 _lastProgressAt；classify 拿到无在途视图时解除等待态并作废连续锚点 |
+| `04f2ea6` | R18-6：回执与 `GET /v1/operations/:id` 带 turns / background / preexisting_background / waiting_on；zcode_wait 工具描述、SERVER_INSTRUCTIONS、skill、README 中英、CLI wait help 写明 completed 含义与 checkpoint/stalled 处理；LOCAL-OPERATIONS 记 read_session 窗口上限（约 77–80 条） |
+| `3afc59c` | R18-7：受控夹具场景 a/c/d/e/h（真实 hub 进程全链路）+ 引擎场景 b（两轮后台 turns=3）；夹具 setBackground 按官方快照 schema 补必填字段、新增 appendWakeReply |
+| `384ea47` | F1/F3/F4/F5/F6/F7/F9：upgrade 返修（见下） |
+| `e9536df` | F2：devices 兼容性逐行化 |
+| `b6cd7fb` | F8：hub 启动后主动建连 |
+| （版本提交） | 版本统一 0.8.3（package.json / package-lock.json / bin / hub / mcp serverInfo），version-consistency 测试通过 |
+
+### R18 逐项证据
+
+实现口径全部照 §8.10 地面真相：`backgroundWorks` 条目 `{workId, kind, title, status, startedAt, endedAt?, cancellable, anchorRowId}`；消费判定用整个读取窗口；`turns` 只做信息性（相邻助手行间隙 ≥5s 记一个新回合）。
+
+- **R18-1**（`test/wait-background.test.mjs` 前 3 条）：inspect 从 8.10 形状快照带出三字段；`setBackground` 注入后 `emitSnapshot` 条目逐字段一致（含 anchorRowId）。**过程中的硬发现**：官方 store 对快照与 `state.updated` 增量做严格校验——backgroundWorks 条目缺 `anchorRowId`（required nullable）、子代理项缺 `subagentType`/`title`、goal 缺 `objective`/`iteration`/`verifications` 时**整帧被拒**，attach/send 统一 502「原 App 会话或连接已变化」；夹具注入层已按 `zcode-official.mjs` 的 lh/VD/ji schema 归一化。
+- **R18-2/R18-4**（引擎测试 10 条）：回合结束+后台 running 不结算（waiting_on=background）；后台清空后 completed 且 result 取 fresh 末条助手正文；resultPending 被助手行跨过 endedAt → 已消费正常完成（探针 2 形态）、未消费 → 持续 working；subagents/goal 同门；登记前的后台不阻塞且入 `preexisting_background`；auto-wake 唤醒回合（无输入行）跨过后 `turns=2`、正文为唤醒回合回复；failed 结算带 running 后台照直结算且 background 照实入档；任务 120 行、每轮只给最近 40 行全程锚点续追到 completed 不出现 boundary-scrolled-out，输入行从未出现的旧用例仍转 unknown。
+- **R18-3**（引擎 3 条 + `test/wait-slice.test.mjs` 1 条）：后台 running 超过 `ZCODE_WAIT_BACKGROUND_MAX_MS` → `status: working + checkpoint: background-running`（wait_timed_out=false，锚点重置为送达时刻，续等可再挂满一个周期）；resultPending 未消费超过 `ZCODE_WAIT_BACKGROUND_CONSUME_MS` → `status: stalled + stall_reason: background-result-unconsumed + hint`（句柄内部保持 working，提醒后唤醒回合 → completed）；等后台期间 readState 密度按 backgroundPollMs（600ms 窗口 ≤12 次 vs 回合内节奏 ≥30 次）；bridge 分片循环遇 checkpoint/stalled **单次请求立即透传**（不进入下一片）。
+- **R18-5**（2 条）：有在途工作时内容长期不变 no-progress 不触发；在途清空且内容仍长期不变 → 仍按 R17 转 unknown/no-progress；后台签名 running→resultPending 刷新 `_lastProgressAt` 并重置计数。
+- **R18-7**（`test/wait-background-stack.test.mjs` 6/6，真实 hub 进程 + 夹具）：场景 a 全链路（期间 GET 快照 working+waiting_on → 唤醒回合后 completed/turns=2/正文正确/background 入档）；c checkpoint HTTP 透传 + 续等再拿一次 checkpoint + 后台结束后 completed；d stalled HTTP 透传 + 提醒后 completed；e preexisting_background（count+titles）；h failed+last_error+background。
+- **R18-8（生产验收）**：由 Codex 按 §8.11 执行（本轮不部署、不连生产）。
+
+### F1–F9 逐项证据（`test/upgrade.test.mjs` 10/10 + `test/cli.test.mjs` + `test/multi-target.test.mjs` + `test/upstream-loss.test.mjs`）
+
+| # | 实现 | 测试证据 |
+|---|---|---|
+| F1 | `repoRoot` 由 `import.meta.url` 推导；rsync 源 = SYNC_ITEMS 逐项 `path.join(repoRoot, item)`；`runProcess` 固定 `cwd=repoRoot` | F1/F6 测试断言每个源绝对路径且位于仓库根下、`rsyncCall.cwd === repoRoot` |
+| F2 | hub listDevices 每行 `compatibility: desktopCompatibility(snap.desktopAppVersion)`；回执顶层取所选设备行否则 is_default 行；bridge 不再读 `row.version`，兜底 `row.meta?.version`；direct 行自带版本 | `test/multi-target.test.mjs`「F2 devices 兼容性」：A（4.2.0）= supported、B（无版本）= unknown、顶层随 is_default/所选切换 |
+| F3 | 降级判定改为 `!allowDowngrade`（与 skipConfirm 分离）；CLI `--allow-downgrade`；MCP deploy 固定 `allowDowngrade: false` | skipConfirm + local-older → `upgrade-downgrade-refused`；allowDowngrade → 放行且执行 rsync；MCP 面 deploy 撞降级 → refused（零命令执行） |
+| F4 | 相等 → `up-to-date`；不可比版本串 → `local-different` | `updateStatus('0.8.3','0.8.3')` → up-to-date；`('abc','1.2.0')`/`('1.2.0','dev-…')` → local-different |
+| F5 | `force` 参数/`--force`：版本一致也重部署（already-up-to-date 分支加 `&& !force`） | 版本一致默认零命令执行；force=true → deployed:true |
+| F6 | 部署+健康检查通过后 `ssh <host> 'test -x /usr/local/bin/release-cleanup.sh && … || echo release-cleanup-not-found'`；失败/不存在不回滚，结果 `cleanup:{ok,skipped}` + steps 标注 | 成功路径四步全 ok（rsync/deploy.sh/healthz/release-cleanup）；not-found 路径 deployed:true 且 cleanup.skipped:true |
+| F7 | `--check/--force/--allow-downgrade/--dry-run` 登记进 parseArgs 布尔集合与 allowed keys | CLI 层 e2e（`test/cli.test.mjs`「F7 upgrade --check 端到端」）：临时 `ZCODE_REMOTE_HOME` + 本地假 hub，真实 `node bin/zcode-remote.mjs pair` 后 `upgrade --check` exit 0，回执 `action:check, hub:9.9.9, desktop:4.2.0, compatibility:supported, updateAvailableReason:local-older` |
+| F8 | `server.listen` 回调内对 `targetStore.list()` 逐目标 `warmUpstream(contextFor(ref))`；`ZCODE_HUB_ALWAYS_RECONNECT=0` 时不做 | 受控夹具新增 `restartHub()`（只重启 hub 进程，dataDir/relay 不动）；测试：首轮连接 → 重启 → 只发只读状态查询即 `connected:true`（`reconnectAttempts:0`，desktopAppVersion 4.2.0） |
+| F9 | `--dry-run` / MCP `dry_run:true`：目标校验 + `rsync -azn --itemize-changes`（同一条 argv，`-azn`），不执行 deploy.sh；返回 `action:'dry-run'` + `changes[]` | 注入测试：仅 1 条命令、`-azn`+`--itemize-changes`、changes 逐行、message 含「未执行部署」；MCP 面 check+dry_run 返回 changes |
+
+### 全量回归
+
+`npm test`：**250/250**（exit 0，81s）。分套：`test/wait-background.test.mjs` 18/18、`test/wait-background-stack.test.mjs` 6/6、`test/wait-slice.test.mjs` 5/5、`test/upgrade.test.mjs` 10/10、`test/upstream-loss.test.mjs` 8/8（含 F8）、`test/multi-target.test.mjs`（含 F2）、`test/cli.test.mjs`（含 F7 e2e）。自测全部前台运行（交付约束）。
+
+### 未尽事项（如实标注）
+
+- `workflowRuns` 形状本期未取证，未纳入在途判定（§8.11 明确不纳入）。
+- `zcode_read_session` 的 rowsRange 分页读取未做（§8.11 R18-6 只要求记已知限制）。
+- 0.8.3 生产部署由 Codex 执行并用修好的 `upgrade` 命令做 F1–F9 的真实服务器验证；`zcode_hub_update(action: deploy)` 打真实服务器的路径仍未实测（单测全注入），生产首用建议先 `--check` / `--dry-run`。
