@@ -1,1 +1,0 @@
-import{n as e}from"./index-BiF8aPCn.js";export{e as PptxPreviewContent};
