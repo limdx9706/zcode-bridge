@@ -18,6 +18,22 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 const randomToken = () => crypto.randomBytes(24).toString('base64url');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** 有界停子进程：SIGTERM → 等退出 graceMs → SIGKILL → 再等 2s → 仍不退则抛错。
+ *  H06 教训（2026-12-09）：restartHub 换代后的 hub 卡死在同步段不响应 SIGTERM，
+ *  旧 stop() 固定 sleep(150) 就返回——孤儿 hub 拽着 runner 的 stdio 管道把整批挂死。
+ *  收尾的每一段等待必须有界，杀不死就大声失败，绝不静默留孤儿。 */
+export async function killHub(child, { graceMs = 3000 } = {}) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise(resolve => child.once('exit', () => resolve(true)));
+  child.kill('SIGTERM');
+  let dead = await Promise.race([exited, sleep(graceMs).then(() => false)]);
+  if (!dead) {
+    child.kill('SIGKILL');
+    dead = await Promise.race([exited, sleep(2000).then(() => false)]);
+  }
+  if (!dead) throw new Error(`受控 hub 进程未随 SIGTERM/SIGKILL 退出（pid=${child.pid}）`);
+}
 const newState = () => ({
   received: [], subscribes: [], unsubscribes: [], resyncs: [], commands: [], bridgesOpened: 0,
   bridgeDisposes: [], frameListenArgs: [], kicked: false, unhandled: [], unsupported: [],
@@ -142,7 +158,12 @@ export async function startControlledStack({
   });
 
   const stack = {
-    hub, baseUrl, tokens, dataDir, hubLog,
+    /** 当前代 hub 子进程。读写都落到闭包变量：h-recovery 手工换代时会直接
+     *  stack.hub = 新进程，stop()/killHub 必须拿得到最新一代（旧实现闭包与属性
+     *  脱节，teardown 把 SIGTERM 打在已死的 pid 上，新一代 hub 成孤儿挂死整批）。 */
+    get hub() { return hub; },
+    set hub(child) { hub = child; },
+    baseUrl, tokens, dataDir, hubLog,
     devices: deviceEntries.map(publicDevice),
     /** 运行中新增一台设备：起夹具桌面 + 登记配对（不改默认目标）。
      *  顺序约束：先登记夹具源再推配对——PUT credentials 的回执经 targetsSummary 为新目标
@@ -182,16 +203,14 @@ export async function startControlledStack({
     pageUrl: `${baseUrl}/`,
     logs: () => hubLog.join(''),
     async stop() {
-      hub.kill('SIGTERM');
+      await killHub(hub);
       for (const entry of deviceEntries) entry.relay.close();
-      await sleep(150);
       try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 临时目录 */ }
     },
     /** F8（0.8.3）：只重启 hub 进程（凭据落盘的 dataDir 与 relay 都不动）——
      *  用来验证「hub 起来后对已登记目标主动建连」。返回新的 healthz 等待由用例自己做。 */
     async restartHub() {
-      hub.kill('SIGTERM');
-      await sleep(200);
+      await killHub(hub); // 等旧进程确认退出再拉起，避免端口/数据目录被上一代占着
       hub = spawnHub();
       let healthy = false;
       for (let i = 0; i < 40 && !healthy; i += 1) {

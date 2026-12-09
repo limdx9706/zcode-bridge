@@ -28,6 +28,19 @@ export class Blocked extends Error {
   }
 }
 
+/** 有界等待：promise 超时即抛错（带段名）。用于用例预算之外的每一段等待——
+ *  H08 教训（2026-12-09）：browser.newContext 卡死 14 分钟发生在用例预算定时器
+ *  创建之前，预算根本没开始计时；teardown 段同理，卡死会把整批 runner 挂住。 */
+const withTimeout = async (promise, ms, label) => {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`等待超时 ${ms}ms：${label}`)), ms); }),
+    ]);
+  } finally { clearTimeout(timer); }
+};
+
 export const gitSha = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
 export const buildInfo = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'hub/web-dist/build-info.json'), 'utf8'));
 
@@ -141,13 +154,14 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
   const contexts = [];
   const started = Date.now();
   try {
-    browser = await chromium.launch({ executablePath: CHROME, headless: true });
+    // 启动段每段单独有界（用例预算定时器在 setup 前才创建，罩不住这里的等待）
+    browser = await withTimeout(chromium.launch({ executablePath: CHROME, headless: true }), 60_000, 'chromium.launch');
     record.browser = {
       version: browser.version(), viewport: MOBILE.viewport, isMobile: MOBILE.isMobile,
       hasTouch: MOBILE.hasTouch, locale: MOBILE.locale, theme: meta.theme ?? 'dark（官方默认，跟随系统）',
     };
     if (mode === 'controlled' && !noStack) {
-      stack = await startControlledStack(stackOptions ?? {});
+      stack = await withTimeout(startControlledStack(stackOptions ?? {}), 60_000, 'startControlledStack');
       url ??= stack.pageUrl; // 以 / 结尾；下方统一去尾斜杠
       token ??= stack.tokens.phone;
       record.actor = meta.actor ?? 'phone';
@@ -164,7 +178,7 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       const wrapped = wrapPage(page, ev, label);
       return { context, page, ...wrapped };
     };
-    const primary = await newPage('phone-1');
+    const primary = await withTimeout(newPage('phone-1'), 60_000, 'newPage');
 
     // 触屏语义：tap 后把鼠标移开——Playwright 的 click 会把鼠标留在元素上触发 hover 提示框，
     // 真机触屏没有这一步（窄屏下提示框会被挤成一列压住列表）。
@@ -292,11 +306,20 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
       },
     };
 
-    if (setup) await setup(t);
-    await Promise.race([
-      fn(t),
-      new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error(`用例超时 ${timeoutMs}ms`), { code: 'case-timeout' })), timeoutMs)),
-    ]);
+    // 预算罩住 setup + fn 两段（此前 setup 在预算外：prepare/登录门卡死会无限等）。
+    let budgetReject;
+    const budget = new Promise((_, reject) => { budgetReject = reject; });
+    budget.catch(() => {}); // 超时后无人再消费它，避免悬挂 rejection
+    const budgetTimer = setTimeout(
+      () => budgetReject(Object.assign(new Error(`用例超时 ${timeoutMs}ms`), { code: 'case-timeout' })),
+      timeoutMs,
+    );
+    try {
+      await Promise.race([
+        (async () => { if (setup) await setup(t); await fn(t); })(),
+        budget,
+      ]);
+    } finally { clearTimeout(budgetTimer); }
     record.status = 'PASS';
   } catch (error) {
     if (error?.name === 'Blocked') {
@@ -320,9 +343,30 @@ export async function runAttempt({ id, mode = 'controlled', meta = {}, stackOpti
   } finally {
     record.durationMs = Date.now() - started;
     record.evidenceDir = path.relative(ROOT, dir);
-    for (const context of contexts) await context.close().catch(() => {});
-    await browser?.close().catch(() => {});
-    if (stack) await stack.stop();
+    // teardown 的每一段等待都有界（H06/H08 教训：清理段卡死会把整批 runner 挂死）；
+    // 超时不吞掉——记录 fault，PASS 降级为 FAIL，record/hub.log 照常落盘留证。
+    const teardownFaults = [];
+    try { await withTimeout(Promise.all(contexts.map(c => c.close().catch(() => {}))), 15_000, 'context.close'); }
+    catch (error) { teardownFaults.push(String(error.message)); }
+    try { await withTimeout(browser?.close().catch(() => {}) ?? Promise.resolve(), 15_000, 'browser.close'); }
+    catch (error) {
+      teardownFaults.push(String(error.message));
+      try { browser?.process()?.kill('SIGKILL'); } catch { /* 兜底强杀浏览器 */ }
+    }
+    if (stack) {
+      try { await withTimeout(stack.stop(), 20_000, 'stack.stop'); }
+      catch (error) {
+        teardownFaults.push(String(error.message));
+        try { stack.hub?.kill('SIGKILL'); } catch { /* 兜底强杀 hub */ }
+      }
+    }
+    if (teardownFaults.length) {
+      record.teardownFaults = teardownFaults;
+      if (record.status === 'PASS') {
+        record.status = 'FAIL';
+        record.error = { name: 'TeardownTimeout', message: teardownFaults.join('；').slice(0, 1200) };
+      }
+    }
     fs.writeFileSync(path.join(dir, 'record.json'), JSON.stringify(record, null, 2));
     fs.writeFileSync(path.join(dir, 'hub.log'), stack ? stack.logs() : '');
     fs.writeFileSync(path.join(dir, 'fixture-state.json'), JSON.stringify({

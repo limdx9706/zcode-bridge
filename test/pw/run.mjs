@@ -4,8 +4,8 @@
 //   node test/pw/run.mjs --group A --mode controlled    跑 A 组（受控）
 //   node test/pw/run.mjs --case PW-A01,PW-C02           跑指定用例
 //   node test/pw/run.mjs --mode controlled --todo       只跑尚无 PASS 结果的用例（受控）
-//   node test/pw/run.mjs --live --case PW-A01           对真实候选窗口跑 live-desktop 模式（需先开维护窗口）
-// live-desktop 模式从当前维护窗口读候选地址与手机令牌；没有窗口时相关用例记 BLOCKED 而不是伪造。
+//   node test/pw/run.mjs --live --case PW-I01           对真实候选窗口跑 live-desktop 模式（需先开维护窗口）
+// live-desktop 档仅覆盖 I01～I03（官方基线对照）；没有维护窗口时相关用例记 BLOCKED 而不是伪造。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,4 +74,12 @@ for (const row of selected) {
 }
 const counts = summary.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {});
 console.log(`\n${mode}: ${selected.length} 条 → ${JSON.stringify(counts)}`);
-process.exitCode = summary.some(r => r.status !== 'PASS') ? 1 : 0;
+const exitCode = summary.some(r => r.status !== 'PASS') ? 1 : 0;
+process.exitCode = exitCode;
+// 看门狗兜底（unref：不拦正常退出）：汇总已打印=全部用例结束，此后不存在任何合法的长等待；
+// 万一仍有夹具/hub/浏览器句柄泄漏拽住事件循环，10 分钟内强制结束整批并大声提示排查——
+// 退出码不变，结果以已落盘的 index.json/record.json 为准。
+setTimeout(() => {
+  console.error('[runner-watchdog] 汇总后 10 分钟仍未退出（句柄泄漏），强制退出；排查残留：ps 查 hub/server.mjs 与 Chrome');
+  process.exit(exitCode);
+}, 600_000).unref();
