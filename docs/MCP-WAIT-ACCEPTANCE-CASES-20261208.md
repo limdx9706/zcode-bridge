@@ -610,3 +610,34 @@ cleanup 错误分支、降级预览与非法布尔值由离线行为测试覆盖
 - upgrade --yes：preflight / rsync / deploy.sh / healthz / release-cleanup 五步全部 ok，hub=0.8.4、deployed=true；容器 healthy；磁盘余 1.8G。回滚镜像 rollback-20261209-v083。
 - 部署后从 ydt 新启动真实 stdio MCP：initialize serverInfo.version=0.8.4；tools/list=13；tools/call zcode_hub_update(action=check,dry_run=true) 在同版本下正确返回 action=dry-run、changes=[]、deployed=false；force=false,dry_run=false 被接受，返回 action=check、ok=true。此项为新子进程的验证，不冒称已启动的 Codex MCP 进程会热替换其模块。
 - ~/.codex/skills/zcode-bridge/SKILL.md 已同步 turns 的估算说明；本机 MCP 配置未修改。
+
+## 8.17 0.9.1–0.9.4 交付与独立验收（R21 / R22 / R23，2026-12-09）
+
+### 交付
+
+| 版本 | 提交 | 内容 |
+|---|---|---|
+| 0.9.1 | `076b4d5` `7f830fb` `3594d8a` `e2b8834` | R21：waiter 各自遵守预算、驱动可中止并到点交还句柄；bridge 分片硬上限；hub 读取单任务上限与 `[wait]` / 慢任务 / `[loop]` 观测 |
+| 0.9.2 | `db044cd` `ff8d714` | R22：空正文的已完成助手行也是稳定样本，错误回合结算 `failed` |
+| 0.9.3 | `93e5041` `ee4cac5` | R23：驱动接管按完整预算核算，消除预算过半后分类超时引发的无休眠空转；监听器用完即摘 |
+| 0.9.4 | `4f6526b` `19b09c2` | 终止信号与退出码落 `[life]` 日志 |
+
+### 测试
+
+全量 `npm test` 300/300（R20 的 290 + R21 6 条 + R22 3 条 + R23 1 条）。回归用例在撤掉对应修复时均失败：R21 的驱动者到点（`execution-wait.test.mjs` P3 交还扫描面、`wait-no-progress.test.mjs` R17-a 在驱动不可中止时失败）；R22 空正文 2 条；R23「预算过半后分类 0 次」。
+
+### 真实链路（原生 zcode_wait，默认设备）
+
+| 版本 | 场景 | 桌面完成 → Hub 识别 | 结果 |
+|---|---|---|---|
+| 0.9.2 | 错误回合句柄 `op_fbfa10bc…` | 上游 ake_code 通道 503，桌面 19:45:08 结束 | 19:52:15 部署后首次续等 4.2 秒返回 `failed` + `last_error` |
+| 0.9.2 | 真实复审任务 `op_ef7ac26f…` | 20:02:52.980 → 20:03:12.086（+19.1 秒） | 单次挂起 563.5 秒 `completed`，期间模型用量 0 条 |
+| 0.9.3 | 后台清理后的续接回合 `op_c8055b7a…` | 20:34:35.691 → 20:34:49.778（+14.1 秒） | `completed` |
+| 0.9.4 | 前台三次全量测试 `op_0f75772d…` | 20:43:03.141 → 20:43:20.421（+17.3 秒） | 单次挂起 287.0 秒 `completed`，期间模型用量 0 条 |
+
+预算遵守：`zcode_wait(1000ms)` 1.03 秒返回、`zcode_wait(5000ms)` 5.04 秒返回。0.9.3 / 0.9.4 上线后 Hub 日志无 `[loop]` 卡顿、慢任务、heartbeat-timeout。根因与证据见 `docs/WAIT-RETURN-R21-20261209.md`。
+
+### 独立复审
+
+ZCode 对 `076b4d5` `7f830fb` `3594d8a` `db044cd` 的只读复审结论为通过，附两条论证为不影响正确性的观察（在途 classify 无法取消但幂等；迟到 detach 至多造成一次性 classify blocked，下个分片自愈）。
+

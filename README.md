@@ -140,6 +140,8 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 2. `zcode_wait`（CLI `wait --operation op_…`，默认预算 45s；timeout_ms 上限默认 10800000=3 小时，`ZCODE_WAIT_MAX_MS` 可调——长任务单次等待挂满全程，不必按 120s 切片轮询）→ 返回 `status`：`completed`（带本次最终回复，超长截断并声明，完整正文用 `zcode_read_session`）、`input_required`（带 `pending`，用 `zcode_resolve_interaction` 作答后续等同一句柄）、`working`；
 3. `status: working` 且 `wait_timed_out: true` 只是等待预算耗尽、执行仍在跑——用**同一句柄**继续 `zcode_wait`，不要重新发送任务、不要反复读会话或轮询业务文件。
 
+**预算有保证**：整次等待最多为预算 + 宽限（预算的 1/10，夹在 3–20 秒之间）——Hub 未应答时也按时返回 `working + wait_timed_out` 或 `unknown + upstream-unreachable`，不会无限挂起。回合失败（包括上游模型通道 503 这类空正文的收尾）返回 `failed` 并附 `last_error`。
+
 **completed 的含义（R18）**：本次输入触发的回合已结束，**且**会话里没有本次任务留下的在途工作（后台 shell / 子智能体 / 进行中的 Goal）。后台通知触发的自动续接回合（无输入行）会被跨过继续等；`turns` 字段给出经历的回合数，`background` 列出期间出现过的后台工作。两类提前返回（都不是终态，都不重发任务）：
 
 - `status: working` + `checkpoint: background-running`——后台任务仍在运行（如 `npm run dev &` 这种不退出的进程，等后台上限默认 45 分钟，`ZCODE_WAIT_BACKGROUND_MAX_MS` 可调）；用同一句柄续等可再挂满一个周期。

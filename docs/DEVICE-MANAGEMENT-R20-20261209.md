@@ -196,3 +196,14 @@ Hub 新 capabilities 做能力预检，老 hub 的重命名／新选择语义返
 - 手机页为受控 Playwright（真实浏览器点击 + 真实页面构建产物）；真实手机未测（未开维护窗口）。B01 的 live-desktop 分支本次未跑（只跑 controlled 集）。
 - 能力拒绝路径（旧 hub 无 deviceRoutingV2/deviceRename）由单测覆盖，未连真实旧 hub。
 - `device-metadata.json` 旧版（≤0.8.4）不识别该文件、忽略即可；0.8.4 回滚不影响旧配对数据（targets/operations 未改格式，仅新增字段）。
+
+## 11. 部署与现网验收（Codex，2026-12-09）
+
+随 0.9.1 部署（19:35:28，preflight / rsync / deploy.sh / healthz / release-cleanup 五步全过，三台设备在启动后 1.3 秒内全部重连）。现网只读验证：
+
+- `zcode_list_devices`：4 条设备记录——Mac（默认，在线，名来自已保存链接）、两台 Windows（在线，自动名「设备 f792332f」「设备 4642f753」，alias 为空）、一条离线记录（设备 273c55d8）。`zcode_status` 的 capabilities 含 deviceSelection / deviceRoutingV2 / deviceRename。
+- 显式 `device=f792332f…` 调 `zcode_list_sessions`：返回该 Windows 设备的 109 个会话（路径 `D:\…`），回执带 `device` 对象。
+- 默认设备不受影响：默认会话上的 send→wait 链路在 0.9.2–0.9.4 上完成四次真实验收（见 `docs/WAIT-RETURN-R21-20261209.md`）。
+
+未在现网执行：真机改名、跨设备发送、手机页真机点击（按规格保留给维护窗口）。两台 Windows 的显示名仍是自动名，可用 `zcode_rename_device` 或手机页「管理设备名」设置。回滚镜像：`rollback-20261209-v092`（0.9.2）、`rollback-20261209-v093`（0.9.3）；release-cleanup 每个仓库只保留最近两个 tag。
+
