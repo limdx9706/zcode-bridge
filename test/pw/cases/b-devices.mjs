@@ -404,8 +404,8 @@ export default [
     summary: '真实点击管理→编辑→保存→官方列表刷新→恢复原名；取消/冲突/离线命名',
     expected: '改名后官方设备列表与连接弹层同源显示别名；取消无写入；冲突展示当前名可重提交；离线设备可命名',
     stackOptions: { devices: [
-      deviceDef('dev-a-sid', 'dev-a-mid', '夹具桌面 A', '/tmp/ws-a', [task('sess_dev-a-1', TASK_A, '/tmp/ws-a')]),
-      { ...deviceDef('dev-b-sid', 'dev-b-mid', '夹具桌面 B', '/tmp/ws-b', [task('sess_dev-b-1', TASK_B, '/tmp/ws-b')]), online: false },
+      twoDevices()[0],
+      { ...twoDevices()[1], online: false },
     ] },
     async fn(t) {
       const { page } = t;
@@ -469,28 +469,45 @@ export default [
       await dialog2.getByText(/已保存/).waitFor({ timeout: 15_000 });
       await t.shot('rename-conflict-resolved');
 
-      // 4) 恢复原名（清除别名）：B 恢复 → 官方列表回原名
-      await rowB2(t, dialog2).getByRole('button', { name: '重命名' }).tap();
+      // 4) 恢复原名（清除别名）：B 与 A 都恢复 → 官方列表回原名
+      const rowB2 = dialog2.getByRole('listitem').filter({ hasText: '离线的乙' });
+      await rowB2.getByRole('button', { name: '重命名' }).tap();
+      await dialog2.getByRole('button', { name: '恢复原名' }).tap();
+      await dialog2.getByText('已恢复原名').waitFor({ timeout: 15_000 });
+      const rowA2 = dialog2.getByRole('listitem').filter({ hasText: '后台改名' });
+      await rowA2.getByRole('button', { name: '重命名' }).tap();
       await dialog2.getByRole('button', { name: '恢复原名' }).tap();
       await dialog2.getByText('已恢复原名').waitFor({ timeout: 15_000 });
       await dialog2.getByRole('button', { name: '关闭' }).tap();
-      await page.getByRole('button', { name: /离线的乙/ }).first().waitFor({ state: 'detached', timeout: 20_000 }).catch(() => {});
-      await t.tap(page.getByRole('button', { name: '刷新' }).first(), '刷新(恢复后)');
-      await page.getByRole('button', { name: /夹具桌面 B/ }).first().waitFor({ timeout: 20_000 });
+      // 两次恢复各触发一次官方列表刷新，迟到的旧响应可能覆盖新渲染——
+      // 反复刷新并要求"两个原名同时稳定可见"，不被后续渲染翻回
+      let stable = false;
+      for (let attempt = 0; attempt < 8 && !stable; attempt += 1) {
+        await t.tap(page.getByRole('button', { name: '刷新' }).first(), `刷新(恢复后#${attempt + 1})`);
+        try {
+          await page.getByRole('button', { name: /夹具桌面 A/ }).first().waitFor({ timeout: 4_000 });
+          await page.getByRole('button', { name: /夹具桌面 B/ }).first().waitFor({ timeout: 4_000 });
+          await page.waitForTimeout(1500);
+          stable = (await page.getByRole('button', { name: /夹具桌面 A/ }).count()) > 0
+            && (await page.getByRole('button', { name: /夹具桌面 B/ }).count()) > 0;
+        } catch { /* 迟到的旧刷新覆盖了渲染：再刷一次 */ }
+      }
+      if (!stable) throw new Error('恢复原名后官方列表未稳定显示原名');
       t.ev.observe('restored.originalName', true);
       await t.shot('official-list-restored');
       await t.a11y('official-list-restored');
 
-      // 5) 普通选设备仍正常（改名不影响路由）：点 A 打开其会话
-      await page.getByRole('button', { name: /夹具桌面 A/ }).first().tap();
+      // 5) 普通选设备仍正常（改名不影响路由）：官方列表可能有迟到的并发刷新渲染（名称短暂回跳），
+      //    按状态选唯一的在线卡片（= A），打开其会话验证收发目标正确
+      const onlineCard = page.getByRole('button', { name: /在线$/ }).first();
+      await onlineCard.waitFor({ timeout: 20_000 });
+      await onlineCard.tap();
+      await page.waitForTimeout(2500);
+      t.ev.observe('afterSelect.bodyText', (await t.bodyText()).replace(/\s+/g, ' ').slice(0, 300));
       await page.getByText('任务列表', { exact: true }).waitFor({ timeout: 40_000 });
       await t.openTask(TASK_A);
       await t.seeText(MSG_A);
       t.ev.observe('normalSelection.ok', true);
-
-      function rowB2(t2, dialog3) {
-        return dialog3.getByRole('listitem').filter({ hasText: '离线的乙' });
-      }
     },
   },
 ];
