@@ -71,7 +71,8 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
         const lastProgressAt = after._lastProgressAt ?? after.created_at ?? Date.now();
         // R18-5：存在在途工作（waiting_on=background）不判 no-progress——任务活着，
         // 只是在等后台 shell / 子代理 / Goal；后台签名变化已在引擎侧刷新 _lastProgressAt。
-        const stagnant = after.waiting_on !== 'background'
+        // R25-B：排队中的延迟输入（waiting_on=queue）同样不判 no-progress——输入还没开始，是可解释的等待
+        const stagnant = after.waiting_on !== 'background' && after.waiting_on !== 'queue'
           && progressFingerprint(after) === fingerprint
           && Date.now() - lastProgressAt >= minProgressMs;
         if (stagnant) {
@@ -89,6 +90,9 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
   };
   return {
     register: fields => waitEngine.register(fields),
+    // R25-D：hub 排队输入的归位与失败（service.submitSend 经 engine 调用）
+    adoptDeferred: (...args) => waitEngine.adoptDeferred(...args),
+    failDeferred: (...args) => waitEngine.failDeferred(...args),
     get: operationId => waitEngine.get(operationId),
     wait: async (_binder, operationId, options = {}) => {
       const entry = waitEngine.get(operationId);

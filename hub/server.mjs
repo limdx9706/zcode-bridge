@@ -5,7 +5,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createSessionService } from '../lib/session-service.mjs';
 import { desktopCompatibility } from '../lib/compat.mjs';
 import { summarizeMessage } from '../lib/terminal.mjs';
@@ -24,7 +24,7 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.9.5';
+const VERSION = '0.9.6';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -413,7 +413,7 @@ const targetsSummary = () => targetStore.list().map(target => {
  *  旧 deviceSelection=true（0.4.0 的 ?device= MID/SID 参数）不能当成 V2 支持。 */
 /** wait（0.6.0）：POST /v1/operations/wait 的独立等待路由；旧客户端按 capabilities 判断。 */
 const capabilities = () => ({ interactions: true, deviceSelection: true, deviceRoutingV2: true,
-  deviceRename: true, stop: true, taskActions: true, wait: true });
+  deviceRename: true, stop: true, taskActions: true, wait: true, deferredQueue: true });
 /** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
 const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
@@ -582,6 +582,9 @@ const handleSend = (sessionId, body, role, ctx) => {
       transport: 'hub', account_id: receipt.account_id ?? null, device_ref: receipt.device_ref ?? null,
       device_mid: ctx.target.deviceMid, device_sid: ctx.target.deviceSid,
     };
+    // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且 4.2.0 实测不自动消费
+    // 远程排队输入（任务不执行，旧实现还会凭别的回合的回复结算 completed）。手机页保持桌面队列。
+    if (role === 'codex' && body?.mode === 'queue') return deferredSend(sessionId, text, ctx, targetSnapshot);
     const submitted = await call(environment => service.submitSend(environment, {
       session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
       wait_seconds: 0, target: ctx.ref, // 句柄登记所属目标：续等时按原目标路由（设备/窗口隔离，W05）
@@ -596,9 +599,119 @@ const handleSend = (sessionId, body, role, ctx) => {
         : { status: 'timeout', ...(outcome.wait_timed_out ? { waitedMs: outcome.elapsed_ms } : {}) };
     }
     return [200, withDeviceReceipt({ ok: true, session: submitted.session, mode: submitted.mode, ack: submitted.ack,
-      reply, inputId: submitted.inputId, operation_id: submitted.operation_id }, ctx)];
+      reply, inputId: submitted.inputId, operation_id: submitted.operation_id,
+      delivery: submitted.delivery ?? null, ...(submitted.queue ? { queue: submitted.queue } : {}),
+      ...(submitted.warning ? { warning: submitted.warning } : {}) }, ctx)];
   })();
 };
+
+// ---------- R25-D：hub 侧排队（codex 角色的 mode=queue）----------
+// 会话空闲 → 立即按 startNow 发出；忙（或读不到状态）→ 登记 deferred 句柄，派发器在空闲后发出。
+// 句柄（含待发正文）随 operations.json 落盘，hub 重启后继续派发；同一 commandId 重试，桌面按 sourceCommandId 幂等。
+const isIdleState = state => state?.ok === true && (state.activeWorks ?? []).length === 0
+  && (state.pending ?? []).length === 0 && !(state.queue?.count > 0);
+const deferredSend = async (sessionId, text, ctx, targetSnapshot) => {
+  const call = callFor('codex', ctx);
+  let idle = null;
+  try {
+    if (ctx.up.connected || (await ensureUpstream(ctx))) {
+      idle = isIdleState(await call(environment => service.state(environment, { session_id: sessionId })));
+    }
+  } catch { idle = null; }
+  if (idle === true) {
+    const submitted = await call(environment => service.submitSend(environment, {
+      session_id: sessionId, text, mode: 'send', wait_seconds: 0, target: ctx.ref, target_snapshot: targetSnapshot,
+    }));
+    if (submitted.ok) {
+      return [200, withDeviceReceipt({ ok: true, session: submitted.session, mode: 'queue', ack: submitted.ack, reply: null,
+        inputId: submitted.inputId, operation_id: submitted.operation_id, delivery: 'startNow' }, ctx)];
+    }
+    // 发不出且无法确认是否送达：不排队、不重发，交调用方核对
+    if (!['send-not-accepted', 'upstream-reconnecting'].includes(submitted.error)) return [200, submitted];
+  }
+  const commandId = randomUUID();
+  const operation = waitEngine.register({ session_id: sessionId, input_id: commandId, mode: 'queue', delivery: 'deferred',
+    confirmed: true, target: ctx.ref, target_snapshot: targetSnapshot, deferred_text: text });
+  console.log(`[defer] op=${operation.operation_id} session=${sessionId} registered`);
+  return [200, withDeviceReceipt({ ok: true, session: { sessionId }, mode: 'queue', delivery: 'deferred', reply: null,
+    inputId: commandId, operation_id: operation.operation_id,
+    message: '会话忙，已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id' }, ctx)];
+};
+
+// 派发器：同会话严格按登记先后，前一个句柄结算且会话空闲后才发下一条。
+// 上次发送结果不明（连接处置）时，重试前先核对历史与桌面队列，已送达就归位，绝不重复执行。
+let flushingDeferred = false;
+const flushDeferred = async () => {
+  if (flushingDeferred) return;
+  flushingDeferred = true;
+  try {
+    const groups = new Map();
+    for (const operationId of waitEngine.deferredOperationIds()) {
+      const entry = waitEngine.get(operationId);
+      if (!entry?.deferred_text) continue;
+      if (!groups.has(entry.session_id)) groups.set(entry.session_id, []);
+      groups.get(entry.session_id).push(entry);
+    }
+    for (const [sessionId, ops] of groups) {
+      ops.forEach((entry, index) => waitEngine.setDeferredPosition(entry.operation_id, index + 1));
+      const next = ops[0];
+      if (Date.now() - (next.created_at ?? 0) >= waitMaxBudgetMs()) {
+        waitEngine.markUntracked(next.operation_id, 'stale');
+        continue;
+      }
+      // 同会话更早的句柄还在等它的回合：严格串行，等它结算
+      const blocked = waitEngine.workingOperationIds().some(id => {
+        const other = waitEngine.get(id);
+        return other?.session_id === sessionId && (other.created_seq ?? 0) < (next.created_seq ?? 0);
+      });
+      if (blocked) continue;
+      let ctx;
+      try { ctx = contextFor(next.target); } catch { continue; }
+      if (!(ctx.up.connected || (await ensureUpstream(ctx)))) continue;
+      const call = callFor('codex', ctx);
+      let state = null;
+      if ((next._deferAttempts ?? 0) > 0) {
+        const probe = await call(environment => (async () => ({
+          history: await service.history(environment, { session_id: sessionId, limit: 60 }),
+          state: await service.state(environment, { session_id: sessionId }),
+        }))()).catch(() => null);
+        if (!probe) continue;
+        state = probe.state;
+        if ((probe.history?.messages ?? []).some(message => message?.sourceCommandId === next.input_id)) {
+          waitEngine.adoptDeferred(next.operation_id, { delivery: 'startNow' });
+          console.log(`[defer] op=${next.operation_id} already-delivered`);
+          continue;
+        }
+        if ((state?.queue?.items ?? []).some(item => item?.sourceCommandId === next.input_id)) {
+          waitEngine.adoptDeferred(next.operation_id, { delivery: 'queue' });
+          console.log(`[defer] op=${next.operation_id} desktop-queued`);
+          continue;
+        }
+      }
+      if (!state) state = await call(environment => service.state(environment, { session_id: sessionId })).catch(() => null);
+      if (!isIdleState(state)) continue;
+      waitEngine.noteDeferredAttempt(next.operation_id);
+      const sent = await call(environment => service.submitSend(environment, {
+        session_id: sessionId, text: next.deferred_text, mode: 'send', wait_seconds: 0,
+        target: next.target, target_snapshot: next.target_snapshot,
+        command_id: next.input_id, existing_operation_id: next.operation_id,
+      })).catch(error => ({ ok: false, error: errorCode(error) }));
+      if (sent?.ok) {
+        console.log(`[defer] op=${next.operation_id} session=${sessionId} sent delivery=${sent.delivery ?? 'startNow'}`);
+      } else if (['send-not-accepted', 'upstream-reconnecting', 'send-unconfirmed'].includes(sent?.error)) {
+        console.log(`[defer] op=${next.operation_id} retry reason=${sent?.error}`);
+      } else {
+        waitEngine.failDeferred(next.operation_id, { code: 'deferred-send-failed', message: String(sent?.message ?? sent?.error ?? 'send-failed') });
+        console.log(`[defer] op=${next.operation_id} failed reason=${sent?.error}`);
+      }
+    }
+  } catch (error) {
+    console.error('[defer] flush error', errorCode(error));
+  } finally { flushingDeferred = false; }
+};
+const deferTimer = setInterval(() => { void flushDeferred(); }, envMs('ZCODE_HUB_DEFER_FLUSH_MS', 5000));
+deferTimer.unref?.();
+process.once('exit', () => clearInterval(deferTimer));
 
 // 独立等待路由（W02 服务端面）：codex/phone 令牌皆可用；只读等待（不改协作模式、不创建模型回合）。
 // HTTP 超时 = 等待预算 + 槽位余量；预算耗尽返回 ok:true + status=working + wait_timed_out=true（可续等）。

@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createExecutionWait, sliceFresh, turnOwnedByThisInput } from '../lib/execution-wait.mjs';
+import { summarizeMessage } from '../lib/terminal.mjs';
 
 const row = (id, role, text, extra = {}) => ({ id, role, created: 1, completed: 2, text, tools: [], ...extra });
 const INPUT = 'cmd-r24';
@@ -123,5 +124,84 @@ test('R24 inspect：带出运行中前台工作的 sourceCommandId 与最早 sta
   assert.equal(out.running, true);
   assert.equal(out.turnSourceCommandId, 'cmd-1');
   assert.equal(out.turnStartedAt, 150);
+});
+
+// ---- R25-A：插话行按行元数据判定，不再依赖「分类时回合仍在跑」 ----
+// 生产实测（2026-12-10）：工具调用行结束 2.8 秒后回合就结束了，分类晚于回合结束，
+// R24 的补登记来不及——切片止于插话行，结果取到插话前的工具调用行（正文为空）。
+test('R25-A：插话行带元数据时，分类晚于回合结束也取回合最后一条输出（真实行序复刻）', async () => {
+  const engine = makeEngine();
+  const op = engine.register({ session_id: 'sess_r25a', workspace: '/w', input_id: INPUT, confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u1', 'user', '跑全量回归', { sourceCommandId: INPUT, created: 1_000 }),
+      row('a1', 'assistant', '', { completed: 1_010, tools: [{ tool: 'Bash', status: 'completed' }] }),
+      row('u2', 'user', '界面插话', { created: 1_020, steer: true }),
+      row('a2', 'assistant', 'T1 完成', { completed: 1_040 }),
+    ] }),
+    readState: async () => ({ running: false, phase: 'completedSuccess', pending: [] }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 1500 });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.text, 'T1 完成', '结果是回合最后一条输出');
+  assert.equal(out.result.toolCalls, 0);
+});
+
+test('R25-A（反向）：同一行序去掉插话标记 → 切片止于该行，结果是它之前的最后一行', async () => {
+  const engine = makeEngine();
+  const op = engine.register({ session_id: 'sess_r25a_rev', workspace: '/w', input_id: INPUT, confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u1', 'user', '跑全量回归', { sourceCommandId: INPUT, created: 1_000 }),
+      row('a1', 'assistant', '', { completed: 1_010, tools: [{ tool: 'Bash', status: 'completed' }] }),
+      row('u2', 'user', '界面插话', { created: 1_020 }),
+      row('a2', 'assistant', 'T1 完成', { completed: 1_040 }),
+    ] }),
+    readState: async () => ({ running: false, phase: 'completedSuccess', pending: [] }),
+  };
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 1500 });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.id, 'a1', '没有标记时该行仍是回合边界');
+});
+
+test('R25-A：两条插话行都被跨过；插话行之后属于另一任务的用户行仍是边界', () => {
+  const rows = [
+    row('u1', 'user', '跑回归', { sourceCommandId: INPUT }),
+    row('a1', 'assistant', '中间文本'),
+    row('u2', 'user', '插话一', { steer: true }),
+    row('a2', 'assistant', '继续'),
+    row('u3', 'user', '插话二', { steer: true }),
+    row('a3', 'assistant', '最终汇报'),
+    row('u4', 'user', '新任务', { sourceCommandId: 'cmd-other' }),
+    row('a4', 'assistant', '新任务回复'),
+  ];
+  const cut = sliceFresh(rows, { inputId: INPUT });
+  assert.equal(cut.turnClosed, true);
+  assert.equal(cut.nextUserRowId, 'u4');
+  assert.deepEqual(cut.fresh.map(r => r.id), ['a1', 'u2', 'a2', 'u3', 'a3']);
+});
+
+test('R25-A：summarizeMessage 识别五种插话落库形状；普通输入与回退为排队的 steer 不算', () => {
+  const raw = metadata => ({ info: { messageId: 'u', role: 'user', time: {}, metadata }, parts: [{ type: 'text', text: 'x' }] });
+  assert.equal(summarizeMessage(raw({ turnSteerDelivery: 'guide' })).steer, true);
+  assert.equal(summarizeMessage(raw({ inputPresentation: 'user_steer' })).steer, true);
+  assert.equal(summarizeMessage(raw({ conversationInputIntent: { steer: { state: 'guided' } } })).steer, true);
+  assert.equal(summarizeMessage(raw({ conversationInputIntent: { delivery: { admitted: 'guide' } } })).steer, true);
+  assert.equal(summarizeMessage(raw({ inputIntent: { admittedDelivery: 'guide' } })).steer, true);
+  assert.equal(summarizeMessage(raw({ inputIntent: { requestedDelivery: 'startNow', admittedDelivery: 'startNow' },
+    conversationInputIntent: { steer: { state: 'notRequested' }, delivery: { admitted: 'startNow' } } })).steer, false);
+  assert.equal(summarizeMessage(raw({ conversationInputIntent: { steer: { state: 'fellBack' }, delivery: { admitted: 'queue' } } })).steer, false);
+  // 生产原始行（2026-12-10 00:17 的 guide 行）：多个标记同时成立
+  const real = summarizeMessage(raw({ turnSteerDelivery: 'guide', inputPresentation: 'user_steer',
+    inputIntent: { requestedDelivery: 'guide', admittedDelivery: 'guide' },
+    conversationInputIntent: { steer: { state: 'guided' }, delivery: { admitted: 'guide' }, dispatch: { state: 'drained' } } }));
+  assert.equal(real.steer, true);
+});
+
+test('R25-A：归属按全部在途工作比对——插话自己的 turnSteer 工作排在前面时仍认得本次输入', () => {
+  assert.equal(turnOwnedByThisInput({ input_id: 'X' }, { turnSourceCommandIds: ['steer', 'X'], turnStartedAt: 999_999 }), true);
+  assert.equal(turnOwnedByThisInput({ input_id: 'Z' }, { turnSourceCommandIds: ['steer', 'X'], turnStartedAt: 1 }), false);
+  assert.equal(turnOwnedByThisInput({ input_id: 'X', input_created: 1_000 }, { turnSourceCommandIds: [], turnStartedAt: 995 }), true,
+    '没有任何工作带 id 时才按开始时间回退');
 });
 

@@ -40,11 +40,17 @@ What `zcode_wait` can return:
 | `working` + `wait_timed_out` | budget ran out, task continues | `zcode_wait` the same operation_id again |
 | `working` + `checkpoint: background-running` | the turn ended but this task's background work is still running | keep `zcode_wait`-ing the same operation_id |
 | `stalled` | a background work finished but ZCode was not woken to consume the result | send a short nudge message, then `zcode_wait` the same operation_id |
+| `stalled` + `stall_reason: queue-held` / `queue-stuck` | the queued input has not started (desktop queue paused / not drained once idle) | follow `hint`, then `zcode_wait` the same operation_id |
+| `failed` + `last_error.code: queued-input-dropped` | the queued input never ran (neither queued nor in history) | resend the task |
 
 `completed` means the triggered turn ended **and** the session has no in-flight
 work this task left behind (background shells / subagents / an active goal).
 Auto-wake turns triggered by background notifications are waited through; the
 `turns` field is a timing-based estimate, not an exact turn count or a completion signal.
+
+Interjections into a running turn (UI messages or `guide`) never end the turn: the task's own
+handle returns the turn's last output. After `input_required`, answer and `zcode_wait` the same
+handle — it resumes once the interaction is resolved.
 
 **Never** substitute `sleep` + `zcode_read_session` for `zcode_wait`. Reading
 history repeatedly pulls ZCode's whole output into your context every round and
@@ -60,7 +66,10 @@ Take `sessionId`. If the user named a session ID (`sess_…`) use it directly.
 
 `zcode_send_message` with `mode: "send"` fails with busy if ZCode is mid-run.
 Use `mode: "queue"` — the task runs after the current one; its `operation_id`
-covers the queued run. `mode: "guide"` steers the *current* run; its handle only
+covers the queued run. On hub transport the hub holds the input (`delivery: deferred`,
+`waiting_on: deferred`) and sends it once the session is idle, so just keep waiting on the same
+handle. A send that fails with `upstream-reconnecting` was not delivered (retry); `send-unconfirmed`
+carries a `command_id` — check zcode_read_session for that input row before resending. `mode: "guide"` steers the *current* run; its handle only
 waits for the tail of that run, so it's not a way to get an independent answer.
 
 ## Reviewing what ZCode did
