@@ -277,3 +277,179 @@ R14 + R15 通过。「一次调用阻塞到任务完成再退出」与「sweeper
 **全量回归**：`npm test` = **218/218**（204 基线 + R17 4 条 + upstream-loss 改造后 +4、upgrade 6 条、清单断言更新）。工具清单相关断言同步更新（mcp 13、cli tools/list 13、mcp-e2e 清单含 zcode_hub_update）。
 
 **未完成/待办**：无清单内遗留。`zcode_hub_update(action: deploy)` 的真实部署路径（rsync+deploy.sh 打真实服务器）未在本轮实测——单测全注入覆盖了流程与失败分支；生产首次使用时以 `--check` 先行核对。`docs/EXECUTOR-ABSORPTION-PLAN.md` 的未提交改动保持原样（未夹带）。
+## 8.9 0.8.2 验收记录（Codex 独立复核，2026-12-09）
+
+独立重跑 `npm test` = **218/218**（exit 0，82s）；逐项代码审读 + 生产验证。提交 `423b9d3` / `51c2746` / `5a84798` / `374e9dc`。
+
+| 项 | 判定 | 证据 |
+|---|---|---|
+| R17 | 通过 | diff 审读：指纹去 `_stableCount`、加 fresh 条数/末条 id/末条状态；双条件（连续 3 chunk 不变 **且** 距 `_lastProgressAt` ≥10 分钟）；inflight 跳过；3h 转 `stale`。`test/wait-no-progress.test.mjs` 4/4 |
+| U1 | 通过 | 生产：容器网络层切断 hub→中继的全部连接（`ss -K`），期间无任何业务请求。日志：05:51:33.326 `上游连接被动断开（socket-closed），第 1 代结束` → 同毫秒 `连接上游（第 2 代）` → 05:51:34.46 `已连接：desktop=4.2.0`（≈1.1s）。当时仅 1 个页面会话在线，单会话只绑一台设备；**两台设备的上游都在 1.1s 内恢复**，无页面绑定的那台即走默认的常驻重连 |
+| U2 | 通过 | `/v1/status` upstream 与 `/v1/admin/status` 的 upstream、`targets[].upstream` 均带 `lastError/lastLostReason/lastLostAt/reconnectAttempts/nextRetryAt`；恢复后 `lastError=null`、`reconnectAttempts=0`、`nextRetryAt=null`，`lastLostReason=socket-closed`、`lastLostAt` 保留 |
+| U3 | 通过 | `test/upstream-loss.test.mjs` 7/7；状态查询只读（不隐式建连） |
+| U4 | **不通过，返修** | ① `zcode-bridge upgrade --check` 报「未知选项：--check」——`parseArgs` 布尔集合只登记了 `--yes`；② rsync 源是相对路径 `lib vendor …`，依赖进程 cwd，MCP 进程的 cwd 是 Codex 工作区而非仓库根；③ `--yes` 与 MCP deploy 会放行降级；④ 版本相等时 `updateAvailableReason` 叫 `local-different`；⑤ 没有 `--force`（版本相同但代码不同时无法部署）；⑥ 部署后不执行服务器的 `release-cleanup.sh` |
+| U5 | 部分不通过 | `zcode_status` 的 `compatibility=supported`（4.2.0）正确；`zcode_list_devices` 恒为 `unknown`——读的是 `row.version`，实际字段在 `row.meta.version` |
+| U6 | 部分不通过 | check 路径可用（直接调库函数，绕过了 CLI 参数解析）；deploy 路径受 U4-②③ 影响。新工具需重启 Codex 后才出现在会话工具清单里 |
+| U7 | 通过 | README 中英「升级 hub」、LOCAL-OPERATIONS 版本兼容性改写、环境文档 |
+| 新发现 | 返修 | **hub 启动后不主动建连**：部署后 `/v1/status` 为 `connected:false, error:null`，直到首个业务请求（`list_sessions`）才建连。常驻语义应覆盖 hub 自身重启 |
+
+**部署记录**：源码 `374e9dc`（0.8.2），走 LOCAL-OPERATIONS 的手工命令（rsync 排除凭据与 data → `deploy/deploy.sh`，EXIT=0 → `release-cleanup.sh`）。回滚镜像 `zcode-bridge-hub:rollback-20261209-v081`（=0.8.1）。升级工具因 U4 缺陷本次未用于部署。公网 `/healthz` 200、`/v1/status` version 0.8.2、上游 connected（desktop 4.2.0）、磁盘 1.8G free。
+
+## 8.10 实测暴露：回合结束 ≠ 任务结束；历史窗口有上限（2026-12-09，ZCode 4.2.0）
+
+**现象**：0.8.2 任务横跨多个回合，`zcode_wait` 在第一个回合尾部就返回了 `completed`。
+
+| 时间（CST） | 事件 |
+|---|---|
+| 10:01:57 | 回合 A 结束：「全量后台运行中。等待结果后写交付节并提交。」后台测试仍在跑 |
+| 10:03:09 | 测试结束（exit=1），ZCode 被自动唤醒开回合 B，重跑全量 |
+| 10:03:52 | 回合 B 结束：「等全量结果」，后台又在跑 |
+| 10:05:10 | 重跑结束（exit=0），再次被唤醒开回合 C，写交付节、提交 |
+| 10:06:11 | 回合 C 结束：「全部完成」 |
+
+等待引擎只认「本次输入之后的回合尾部」，于是在 10:01:57 报完成。调用方据「回合结束」推断任务被搁置，属于误判——任务全程在正常推进。
+
+**地面真相**（生产直连读原始 detail 快照与历史，两个探针）：
+
+探针 1——后台 `sleep 150`，启动后立即结束回合：
+
+```
+回合结束后 4s 的快照：
+  control:         { phase: "completedSuccess", sessionEnded: true, canStop: false, activeWorks: [] }
+  backgroundWorks: [{ workId: "exec_8808…", kind: "bash", title: "Run 150-second background probe task",
+                      status: "running", startedAt: 1796794864471, cancellable: true, anchorRowId: null }]
+  subagents:       { revision: 1, childSessionIds: [...3], running: [], endedTotal: 3 }
+  queue:           { items: [], autoDrain: true }；pendingCommands: []
+后台结束后（唤醒回合已跑完）的快照：
+  backgroundWorks: [{ ..., status: "resultPending", endedAt: 1796795014309, cancellable: false }]
+  唤醒回合首条助手行 created = 1796795014388（距 endedAt 79ms），completed = 1796795018661
+```
+
+- 现有引擎只读 `control.activeWorks / phase`，把同级的 `backgroundWorks` 丢掉了——而它正是「后台还有活」的权威信号。
+- 启动后台任务的那条工具行在历史里就是普通的 `tool:Bash:completed`，没有任何后台标记：**只读历史分不出来**。
+- 唤醒回合在历史里**没有输入行**（上一条助手行之后直接是新的助手行）：不能靠输入类型识别续接回合。
+- `resultPending` 在结果被唤醒回合处理完之后**仍留在快照里**：不能把 `running|resultPending` 一律当「活着」，否则永远等不到头。
+
+探针 2——后台 `sleep 25` + 前台 `sleep 45`（后台在回合进行中完成）：回合**不被打断**，前台跑满、正常收尾，之后也没有补唤醒回合（收尾后 42s 内会话保持 idle）。所以 `completedInterrupted` 路径不需要为后台通知做特殊处理。
+
+协议定义（vendored 官方协议与 4.2.0 `app.asar` 一致）：
+
+```
+backgroundWorks: [{ workId, kind: "bash"|"subagent"|"workflow", title,
+                    status: "running"|"resultPending"|"failed"|"cancelled",
+                    startedAt, endedAt?, cancellable, anchorRowId? }]
+subagents?: { revision, childSessionIds, running: [...], endedTotal }
+goal?: { status: "active"|"paused"|"verifying"|"verified"|"notSatisfied"|"failed", activeRunStartedAtMs, ... } | null
+queue: { items, autoDrain }；pendingCommands: []
+```
+
+**相邻缺口：历史窗口上限**。`zcode_read_session(limit=200)` 实际只返回 **77 条**——桌面 history RPC 有窗口上限（实测 75–80 条浮动）。等待引擎每轮取最近 60 条，并要求「本次输入行」或「发送前基准行」仍在窗口内，连续 4 轮找不到即判 `unknown/boundary-scrolled-out`（`inputFound` 一旦为真会保留，但 `boundaryPresent` 看的是本轮窗口）。实测：0.8.2 任务的输入行已滚出窗口，中途追加的 R17 要求位于窗口第 4 行、其后 60+ 行。R17 修好后，同规模的长任务会改死于 `boundary-scrolled-out`。
+
+## 8.11 R18 需求：等待绑定到任务（在途工作感知 + 输入行滚出续追），目标版本 0.8.3
+
+**原则**：`completed` 的含义是「本次输入触发的回合已结束，**且**会话里没有本次任务留下的在途工作（后台 shell / 子智能体 / 进行中的 Goal）」。有在途工作就不结算，跨着自动唤醒的续接回合继续等，直到某次回合结束时没有在途工作。
+
+### R18-1 状态读取带在途工作（`lib/session-service.mjs` 的 `inspect`）
+
+`inspect()` 返回值新增（都来自同一个 detail 快照，不增加 RPC）：
+
+```
+background:      [{ workId, kind, title, status, startedAt, endedAt }]   // snapshot.backgroundWorks ?? []
+subagentsRunning: number     // (snapshot.subagents?.running ?? []).length
+goalActive:      boolean     // snapshot.goal?.status 为 'active' 或 'verifying'
+```
+
+`workflowRuns` 的形状本期未取证，不纳入判定。受控夹具的 detail 快照补齐这些字段，形状照 8.10 的地面真相。
+
+### R18-2 完成判据（`lib/execution-wait.mjs` 的 `classify`）
+
+在现有逻辑要 `settle('completed')` 的位置之前先判定在途工作：
+
+```
+属于本操作的后台工作 = backgroundWorks 中 startedAt >= entry.input_created 的条目
+                        （input_created 未知时全部计入）
+未消费（resultPending） = endedAt 已设，且读取窗口内没有任何助手行 r 满足
+                          (r.created <= endedAt <= r.completed) 或 (r.created >= endedAt)
+在途 = 属于本操作 且 (status === 'running' 或 (status === 'resultPending' 且 未消费))
+       ∪ subagentsRunning > 0 ∪ goalActive
+```
+
+- 「未消费」用整个读取窗口的助手行判断（不限于本次输入之后）：后台结果可能被后来的回合处理。
+- 有在途 → 不结算：`entry.waiting_on = 'background'`、`entry.background = [{ kind, title, status, running_ms }]`、`entry.turn_ended_at ??= now`，classify 返回「继续等」。续接回合的开始与结束按既有循环跟踪，结束时重新走本判定。
+- 无在途 → 按现状 `settle('completed')`，结果取 fresh 窗口最后一条助手正文（即最后一个续接回合的回复）。
+- `failed` / `cancelled` 的结算不看在途工作（失败与取消是明确结论），但把当时观察到的 `background` 原样带进回执。
+- `queue.items` / `pendingCommands`（排队输入）**不算**在途：排队消息属于别的操作（例如 mode=queue 的下一条任务），本次操作的边界仍止于下一条用户行。
+
+### R18-3 等后台期间的节奏与两类提前返回
+
+- 处于 `waiting_on: 'background'` 时，历史读取与状态读取按 `ZCODE_WAIT_BACKGROUND_POLL_MS`（默认 15000）的节奏进行，不沿用回合内的 4s 轮询加每轮 classify（attach→detail→detach ≈5s）。回到回合运行后恢复原节奏。
+- `ZCODE_WAIT_BACKGROUND_MAX_MS`（默认 2700000 = 45 分钟）：连续处于等后台（没有回合在跑）超过该时长仍未结束 → 结束本轮驱动，立即向调用方返回 **checkpoint**：
+  `{ status: 'working', checkpoint: 'background-running', background: [...], message: '后台任务仍在运行，任务未完成；用同一 operation_id 继续等待' }`
+  句柄保持 working、可续等；checkpoint 送达后计时锚点重置为送达时刻（续等可再挂满一个周期）。目的：永不退出的后台进程（如 `npm run dev &`）不至于让调用方挂满 3 小时。
+- `ZCODE_WAIT_BACKGROUND_CONSUME_MS`（默认 300000 = 5 分钟）：存在 `resultPending` 且未消费超过该时长（桌面没有被唤醒来处理结果）→ 返回
+  `{ status: 'stalled', stall_reason: 'background-result-unconsumed', background: [...], hint: '后台任务已结束但 ZCode 未被唤醒来处理结果；发一条简短消息提醒它继续，然后用同一 operation_id 续等' }`
+  句柄可续等：续等时状态从 stalled 恢复为 working，提醒消息开启新回合后继续跟踪，在该回合结束时重新判定。
+- 透传：hub 的 `POST /v1/operations/wait` 原样返回这两个形态；`lib/bridge.mjs` 的分片循环遇到 `checkpoint`（任意值）或 `status === 'stalled'` **立即返回**，不进入下一片；`mcp/tasks-2663.mjs` 适配器同步支持（`stalled` 不得映射为 completed）。
+- R17 的 3 小时追踪上限（`unknown/stale`）保持不变。
+
+### R18-4 输入行滚出窗口后的续追（`lib/execution-wait.mjs`）
+
+- 首次在窗口里看到本次输入行时，记录 `entry.input_created`（该用户行的 `created`，桌面时钟）与 `entry.input_row_id`；注册时若已知基准行，同时记录其 `created`。
+- `sliceFresh`：输入行不在窗口、但已有 `input_created` → 用时间锚点切片：fresh = 窗口内 `created > input_created` 的行，止于下一条 `created > input_created` 的用户行；视同 `inputFound`。
+- `boundary-scrolled-out` 只保留给「输入行从未出现过、基准行也不在窗口」的情形。
+- 桌面 history 窗口上限约 77–80 条是既定事实：引擎不依赖更大的窗口，也不加分页 RPC。
+
+### R18-5 与 R17 no-progress 的并存（`hub/hub-wait-engine.mjs`）
+
+- 存在在途工作时不判 no-progress（判定条件追加「无在途工作」）。
+- 后台摘要签名（workId 集合 / 各自 status / endedAt）发生变化时刷新 `_lastProgressAt`。
+
+### R18-6 回执与文档
+
+- 完成回执与 `GET /v1/operations/:id` 增加：`turns`（信息性：fresh 窗口内相邻助手行间隙 ≥5s 记为一个新回合，`turns = 1 + 间隙数`；不参与完成判定）、`background`（本操作期间出现过的后台工作：kind/title/status/startedAt/endedAt）、`preexisting_background`（登记前已在运行的：数量与标题，不阻塞完成）。未完成时带 `waiting_on` 与 `background`。
+- `zcode_wait` 工具描述、SERVER_INSTRUCTIONS（各加一句）、`skills/zcode-bridge/SKILL.md`、README 中英、CLI `wait` 帮助：写明 completed 的含义，以及 `checkpoint` 与 `stalled` 的处理（都是用同一 operation_id 续等，不重发任务）。
+- LOCAL-OPERATIONS 与 README 记一条已知限制：`zcode_read_session` 单次最多返回桌面历史窗口（约 77–80 条），更早的内容需要后续用 rowsRange 分页读取（本期不做）。
+
+### R18-7 测试（受控夹具）
+
+| # | 场景 | 断言 |
+|---|---|---|
+| a | 回合结束 + 后台 running → 后台结束 → 唤醒回合 → 结束 | 期间不出现 completed；最终 completed，`turns: 2`，正文为唤醒回合回复 |
+| b | 两轮后台（测试失败→重跑→通过，同 8.10 时间线） | `turns: 3`，正文为最后一轮 |
+| c | 后台 running 超过 `ZCODE_WAIT_BACKGROUND_MAX_MS` | 返回 checkpoint（working、可续等）；续等后任务结束 → completed |
+| d | `resultPending` 未消费超过 `ZCODE_WAIT_BACKGROUND_CONSUME_MS` | 返回 stalled；新回合开始后续等 → completed |
+| e | 登记前已在运行的后台工作 | 不阻塞完成，回执带 `preexisting_background` |
+| f | `resultPending` 已被后续回合处理（助手行跨过 endedAt，或 endedAt 之后有新助手行） | 视为已消费，正常完成（覆盖探针 2 的形态） |
+| g | 有在途工作时内容长期不变 | no-progress 不触发；在途清空且内容长期不变 → 仍按 R17 判定 |
+| h | 失败 / 取消的回合带着 running 的后台工作 | 结算 failed / cancelled，回执带 background |
+| i | 窗口滚动：任务 120 行、每轮只给最近 40 行 | 全程 working → completed，不出现 boundary-scrolled-out；输入行从未出现的旧用例仍转 unknown |
+| j | 分片循环遇到 checkpoint / stalled | 立即返回给调用方 |
+| k | 等后台期间的读取密度 | 单位时间的 readState 次数低于回合内节奏 |
+| l | 真实形状 | 夹具的 backgroundWorks 条目字段与 8.10 地面真相一致 |
+
+### R18-8 验收标准（部署后由 Codex 在生产执行）
+
+后台探针（后台 `sleep 150` 后立即结束回合）：`zcode_wait` 必须跨过「回合 A 结束 + 150s 后台 + 唤醒回合」才返回，`completed`、`turns: 2`、正文为唤醒回合的回复；**不得在回合 A 结束时返回**。
+
+## 8.12 0.8.2 返修清单（随 0.8.3 一起交付）
+
+| # | 问题 | 要求 |
+|---|---|---|
+| F1 | upgrade 的 rsync 用相对路径，依赖进程 cwd（MCP 进程的 cwd 不是仓库根） | 仓库根由 `import.meta.url` 推导；rsync 源用绝对路径，spawn 固定 `cwd` 为仓库根；测试断言 argv 中的源路径均为仓库根下的绝对路径 |
+| F2 | `zcode_list_devices` 的 compatibility 恒为 unknown | 读 `row.meta.version`；逐行给出 `compatibility`，顶层取所选设备（device 参数命中的行）否则 `is_default` 行 |
+| F3 | `--yes` / MCP deploy 放行降级 | CLI 降级必须显式 `--allow-downgrade`；MCP deploy 永不降级（`upgrade-downgrade-refused`） |
+| F4 | 版本相等时原因名为 `local-different` | 相等 → `up-to-date`；`local-different` 只用于无法按 semver 比较的不同版本串 |
+| F5 | 版本相同但代码不同时无法部署 | 增加 `--force`（CLI）与 `force` 参数（MCP deploy，默认 false） |
+| F6 | 部署后不执行服务器的 `release-cleanup.sh` | 部署成功后若 `/usr/local/bin/release-cleanup.sh` 存在则执行；失败不回滚部署，只在结果里标注 |
+| F7 | `upgrade --check` 报「未知选项」 | `--check` 登记进 parseArgs；**补 CLI 层端到端测试**：临时 `ZCODE_REMOTE_HOME` + 本地假 hub，真实拉起 `node bin/zcode-remote.mjs upgrade --check` |
+| F8 | hub 启动后不主动建连 | `server.listen` 后对全部已登记目标发起建连（`ZCODE_HUB_ALWAYS_RECONNECT=0` 时不做）；测试：hub 起来后无任何请求即 connected |
+| F9 | 部署前无法预览将变更的文件 | 增加 `--dry-run`（CLI）：目标校验 + `rsync -azn --itemize-changes`，不执行 deploy.sh；MCP check 可带 `dry_run: true` 获取同一结果 |
+
+版本统一 **0.8.3**（package.json / package-lock.json / bin / hub / mcp serverInfo；version-consistency 测试覆盖）。
+
+### 交付约束
+
+- R18 与返修分批提交。实现期间自测请**前台**运行：不要把测试放后台后结束回合（生产引擎在 0.8.3 部署前仍会在回合尾部返回 completed）。
+- 完成后 `npm test` 全量通过；交付说明追加到本文档（8.13）；不提交 `docs/EXECUTOR-ABSORPTION-PLAN.md`。
+- 0.8.3 的生产部署由 Codex 执行，并**使用修好的 `upgrade` 命令**，作为 F1–F9 的真实服务器验证。
+
