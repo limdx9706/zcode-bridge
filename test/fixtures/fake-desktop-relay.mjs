@@ -60,13 +60,18 @@ export function createFakeDesktopRelay({
     subscribes: [], unsubscribes: [], resyncs: [], commands: [], received: [],
     frameListenArgs: [], // onDynamic* 监听参数（DEF-006 wire 契约观测）
     kicked: false,
+    deviceLookups: 0,
+    deviceHidden: false,
   };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture');
     if (url.pathname === '/api/v1/remote/device' && req.method === 'GET') {
+      state.deviceLookups += 1; // R-U3：hub 发起的设备探测计数（waitForDevice 轮询/首连）
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ code: 0, data: [{ device_sid: sid, device_mid: mid, online: deviceOnline, name }, ...extraDeviceRows] }));
+      // R-U3：deviceHidden=true 时隐藏本设备 → 上游握手 matches.length!==1 → device-not-owned（不可重试）
+      const rows = state.deviceHidden ? [] : [{ device_sid: sid, device_mid: mid, online: deviceOnline, name }, ...extraDeviceRows];
+      res.end(JSON.stringify({ code: 0, data: rows }));
       return;
     }
     if (url.pathname === '/api/v1/remote/token' && req.method === 'POST') {
@@ -211,6 +216,7 @@ export function createFakeDesktopRelay({
     },
     close() { try { server.close(); } catch { /* 已关 */ } },
     setOnline(value) { deviceOnline = value; },
+    setHidden(value) { state.deviceHidden = Boolean(value); },
     kick() {
       state.kicked = true;
       for (const session of ws2.sessions) {

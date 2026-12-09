@@ -101,16 +101,158 @@ test('DEF-021：设备离线期间持续重连，页面等待态不终结；设�
   }
 });
 
-test('DEF-021：没有页面连接时保持按需连接——空闲不探测，下一次调用照常建连', async () => {
-  const stack = await startControlledStack({ channelsFactory: ({ state }) => createFixtureChannels({ state }) });
+test('0.8.2 U1：没有页面连接时被动断开 → hub 后台自主重连，设备在线时 ≤10s 自动连上', async () => {
+  const stack = await startControlledStack({
+    channelsFactory: ({ state }) => createFixtureChannels({ state }),
+    hubEnv: { ZCODE_HUB_RECONNECT_BUDGET_MS: '3000' }, // 缩短 device-offline 单轮建连预算，便于观察退避字段
+  });
   try {
+    const first = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '首连（首个业务调用触发）');
+    assert.equal(first.upstream.reconnectAttempts, 0, '连上后重连计数归零');
+    assert.equal(first.upstream.nextRetryAt, null);
+
+    // 被动断开；期间只发状态查询，不发任何业务调用——重连必须由 hub 自主完成。
+    // kick 后立即重连的断开窗口（<100ms）轮询未必采样到：感知断开用 lastLostAt（同步落档）断言。
     stack.devices[0].relay.kick();
-    const status = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'), s => s.upstream.connected === false, 5000, '感知断开');
-    assert.equal(status.upstream.connecting, false, '无页面等待时不后台重连');
-    // 按需：下一次 Codex 调用照常建连（夹具对被顶替后的新连接回 matched）
-    const sessions = await fetch(`${stack.baseUrl}/v1/sessions?limit=1`, { headers: headers(stack.tokens.codex) }).then(async r => ({ status: r.status, body: await r.json() }));
-    assert.equal(sessions.status, 200, `按需建连后调用成功：${JSON.stringify(sessions.body).slice(0, 200)}`);
+    const kickAt = Date.now();
+    const reconnected = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true && (s.upstream.lastLostAt ?? 0) >= kickAt - 50,
+      10_000, '断开被感知且已自主重连');
+    assert.ok(reconnected.upstream.lastLostReason, `断开原因入档：${reconnected.upstream.lastLostReason}`);
+    assert.ok(Date.now() - kickAt <= 10_000, `断开到重连成功 ≤10s（实际 ${Date.now() - kickAt}ms）`);
+    assert.equal(reconnected.upstream.lastError, null, '连上后 lastError 清空');
+    assert.equal(reconnected.upstream.reconnectAttempts, 0);
+    assert.ok(reconnected.upstream.lastLostReason, 'lastLost* 保留为历史事实');
+    assert.ok(typeof reconnected.upstream.lastLostAt === 'number');
   } finally {
     await stack.stop();
   }
 });
+
+test('0.8.2 U3-a：状态查询是只读的——重连关闭时查询不触发任何建连（deviceLookups 不增）', async () => {
+  process.env.ZCODE_HUB_ALWAYS_RECONNECT = '0'; // 本栈关闭常驻重连（旧按需行为），恢复于 finally
+  const stack = await startControlledStack({
+    channelsFactory: ({ state }) => createFixtureChannels({ state }),
+    hubEnv: { ZCODE_HUB_RECONNECT_BUDGET_MS: '3000' },
+  });
+  try {
+    // 首连由业务调用触发（状态查询不建连——此刻就能验证）
+    const sessions = await fetch(`${stack.baseUrl}/v1/sessions?limit=1`, { headers: headers(stack.tokens.codex) })
+      .then(async r => ({ status: r.status, body: await r.json() }));
+    assert.equal(sessions.status, 200);
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '首连');
+    const relayState = stack.devices[0].relay.state; // 夹具内部状态（含 deviceLookups 计数）
+    const lookupsBefore = relayState.deviceLookups;
+
+    stack.devices[0].relay.kick();
+    const kickAt = Date.now();
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => (s.upstream.lastLostAt ?? 0) >= kickAt - 50, 5000, '感知断开');
+    const baseline = relayState.deviceLookups;
+
+    // 只发状态查询（重连已关）：断开期间 deviceLookups 不得增加——查询是只读的，不隐式建连
+    for (let i = 0; i < 5; i += 1) {
+      await getJson(stack, stack.tokens.admin, '/v1/admin/status');
+      await getJson(stack, stack.tokens.codex, '/v1/status');
+      await sleep(150);
+    }
+    assert.equal(relayState.deviceLookups, baseline,
+      `状态查询不得触发建连（baseline ${baseline} → ${relayState.deviceLookups}）`);
+    assert.ok(relayState.deviceLookups >= lookupsBefore, '首连确实探测过设备');
+  } finally {
+    delete process.env.ZCODE_HUB_ALWAYS_RECONNECT;
+    await stack.stop();
+  }
+});
+
+test('0.8.2 U3-b：被动断开后首个业务调用不白等——设备在线时 ≤3s 返回 200', async () => {
+  const stack = await startControlledStack({ channelsFactory: ({ state }) => createFixtureChannels({ state }) });
+  try {
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '首连');
+    stack.devices[0].relay.kick();
+    const kickAt = Date.now();
+    // 断开 2s 后才来调用（后台重连此刻应已在途或已恢复）；感知断开用 lastLostAt 断言
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => (s.upstream.lastLostAt ?? 0) >= kickAt - 50, 5000, '感知断开');
+    await sleep(2000);
+    const t0 = Date.now();
+    const sessions = await fetch(`${stack.baseUrl}/v1/sessions?limit=1`, { headers: headers(stack.tokens.codex) })
+      .then(async r => ({ status: r.status, body: await r.json() }));
+    const took = Date.now() - t0;
+    assert.equal(sessions.status, 200, `业务调用成功：${JSON.stringify(sessions.body).slice(0, 200)}`);
+    assert.ok(took <= 3000, `首个业务调用 ≤3s（实际 ${took}ms）`);
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('0.8.2 U3-c：不可重试错误（device-not-owned）停止后台重连；error 保留；请求到来 resume 再报同样错误', async () => {
+  const stack = await startControlledStack({
+    channelsFactory: ({ state }) => createFixtureChannels({ state }),
+    hubEnv: { ZCODE_HUB_RECONNECT_BUDGET_MS: '3000' },
+  });
+  try {
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '首连');
+    // 隐藏设备 → 握手 matches.length!==1 → device-not-owned（不可重试）
+    stack.devices[0].relay.setHidden(true);
+    stack.devices[0].relay.kick();
+    const stopped = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.lastError === 'device-not-owned' && (s.upstream.reconnectAttempts ?? 0) >= 1
+        && s.upstream.nextRetryAt === null,
+      15000, '后台重连停在 device-not-owned');
+    assert.equal(stopped.upstream.error, 'device-not-owned', 'state.error 保留（只表示当前未连接）');
+    const attemptsAtStop = stopped.upstream.reconnectAttempts;
+    await sleep(1200); // 观察窗口：后台重连已停，不再消耗尝试次数
+    const quiet = await getJson(stack, stack.tokens.admin, '/v1/admin/status');
+    assert.equal(quiet.upstream.reconnectAttempts, attemptsAtStop, '停止期间 attempts 不再递增');
+    assert.equal(quiet.upstream.nextRetryAt, null, '不可重试不排退避计划');
+
+    // 下一次请求到来 → resume：同样错误再次冒泡，且重连尝试重新计过
+    const sessions = await fetch(`${stack.baseUrl}/v1/sessions?limit=1`, { headers: headers(stack.tokens.codex) })
+      .then(async r => ({ status: r.status, body: await r.json() }));
+    assert.notEqual(sessions.status, 200, '上游不可用，业务调用失败');
+    assert.match(JSON.stringify(sessions.body), /device-not-owned/, '同一错误再次报出');
+    const resumed = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => (s.upstream.reconnectAttempts ?? 0) > attemptsAtStop, 8000, 'resume 后重连尝试重新开始');
+    assert.equal(resumed.upstream.lastError, 'device-not-owned');
+    assert.equal(resumed.upstream.nextRetryAt, null, '仍不可重试：不排退避');
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('0.8.2 U3-d：可重试错误连续失败时 reconnectAttempts 递增、nextRetryAt 存在（退避计划可见）', async () => {
+  const stack = await startControlledStack({
+    channelsFactory: ({ state }) => createFixtureChannels({ state }),
+    hubEnv: {
+      // 传输超时 4s：设备离线时 waitForDevice 轮询在 4s 被掐 → 单轮尝试快速失败
+      ZCODE_HUB_CONNECT_TIMEOUT_MS: '4000',
+      ZCODE_HUB_RECONNECT_BUDGET_MS: '1500',
+    },
+  });
+  try {
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 15000, '首连');
+    stack.devices[0].relay.setOnline(false);
+    const kickAt = Date.now();
+    stack.devices[0].relay.kick();
+    const backoff = await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => (s.upstream.reconnectAttempts ?? 0) >= 2 && typeof s.upstream.nextRetryAt === 'number'
+        && s.upstream.nextRetryAt > Date.now(),
+      30000, '退避计划可见（≥2 次尝试 + nextRetryAt）');
+    assert.ok(backoff.upstream.lastError, `失败原因入档：${backoff.upstream.lastError}`);
+    assert.ok(backoff.upstream.lastLostAt >= kickAt - 50, '断开已感知');
+    // 恢复设备：即便在退避等待中，到了重试点也会连上
+    stack.devices[0].relay.setOnline(true);
+    await until(async () => getJson(stack, stack.tokens.admin, '/v1/admin/status'),
+      s => s.upstream.connected === true, 140_000, '退避后重连成功（受 120s 上限退避约束）');
+    const done = await getJson(stack, stack.tokens.admin, '/v1/admin/status');
+    assert.equal(done.upstream.nextRetryAt, null);
+  } finally {
+    await stack.stop();
+  }
+}, { timeout: 200_000 });

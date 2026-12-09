@@ -15,7 +15,6 @@ const log = (...parts) => process.stderr.write(`[upstream] ${parts.join(' ')}\n`
 export const PRIORITY = { CODEX: 0, PHONE: 10, PHONE_BACKGROUND: 20 };
 const taskTimeoutError = () => Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout', retryable: true });
 const MAX_QUEUE = 128; // 计划 4.5/PW-F07 默认：待调度业务队列上限，超限拒绝（可重试）
-const BACKGROUND_RECONNECT_DELAY_MS = 10_000; // 后台重连单轮预算耗尽后的退避（DEF-021）
 const positiveInt = (name, fallback) => { const value = Number(process.env[name]); return Number.isInteger(value) && value > 0 ? value : fallback; };
 
 // 调度的两种执行形态（0.5.0）。优先级只决定"下一个派发谁"：
@@ -72,7 +71,11 @@ export class Upstream {
     this.runningExclusive = 0;
     this.graceTimer = null;
     this.closed = false;
-    this.state = { connected: false, connecting: false, desktopAppVersion: null, bridgeWorkspace: null, error: null };
+    // R-U1/U2（0.8.2）：可解释的重连状态。lastError 只表示「当前未连接的原因」，
+    // 不表示不可恢复——后台重连与下一次请求都会继续尝试。lastLost* 记录最近一次被动断开。
+    this.state = { connected: false, connecting: false, desktopAppVersion: null, bridgeWorkspace: null,
+      error: null, lastError: null, lastLostReason: null, lastLostAt: null,
+      reconnectAttempts: 0, nextRetryAt: null };
   }
 
   #buildServices(relay) {
@@ -124,6 +127,12 @@ export class Upstream {
       workspacePath: this.workspacePath,
       upstreamConnectionId: this.upstreamConnectionId,
       error: connected ? null : (this.state.error ?? null),
+      // R-U2（0.8.2）：重连可解释性字段（/v1/status、/v1/admin/status 透出）
+      lastError: connected ? null : (this.state.lastError ?? this.state.error ?? null),
+      lastLostReason: this.state.lastLostReason ?? null,
+      lastLostAt: this.state.lastLostAt ?? null,
+      reconnectAttempts: this.state.reconnectAttempts ?? 0,
+      nextRetryAt: connected ? null : (this.state.nextRetryAt ?? null),
       queued: this.queue.length,
     };
   }
@@ -204,7 +213,8 @@ export class Upstream {
           };
           this.relay = relay;
           this.environment = environment;
-          this.state = { connected: true, connecting: false, desktopAppVersion: relay.bootstrap?.desktopAppVersion ?? null, bridgeWorkspace: relay.bridge?.workspaceKey ?? null, error: null };
+          // R-U1/U2：连上即清 lastError、重连计数归零、nextRetryAt 清空；lastLost* 保留（历史事实）
+          this.state = { ...this.state, connected: true, connecting: false, desktopAppVersion: relay.bootstrap?.desktopAppVersion ?? null, bridgeWorkspace: relay.bridge?.workspaceKey ?? null, error: null, lastError: null, reconnectAttempts: 0, nextRetryAt: null };
           log(`已连接：desktop=${this.state.desktopAppVersion}，bridge=${this.state.bridgeWorkspace}`);
           try { this.onGenerationChanged?.(generation); } catch { /* 观察者不阻断连接 */ }
           return environment;
@@ -213,12 +223,12 @@ export class Upstream {
           const code = error?.code || error?.reason || error?.message || 'unknown';
           if (this.closed || generation !== this.generation) throw lastError;
           if (code === 'auth-required') {
-            this.state = { ...this.state, connecting: false, connected: false, error: 'auth-required' };
+            this.state = { ...this.state, connecting: false, connected: false, error: 'auth-required', lastError: 'auth-required' };
             throw Object.assign(new Error('auth-required'), { code: 'auth-required' });
           }
           const left = deadline - Date.now();
           if (left <= 0) {
-            this.state = { ...this.state, connecting: false, connected: false, error: code };
+            this.state = { ...this.state, connecting: false, connected: false, error: code, lastError: code };
             throw lastError;
           }
           log(`连接失败（${code}），${Math.min(8000, left)}ms 内重试：${String(error?.message || error).slice(0, 120)}`);
@@ -381,6 +391,9 @@ export class Upstream {
       job.reject(error);
       // 连接失败：把断掉的这一代清掉，下一次调用会重建
       if (this.relay && !this.relay.connected) this.#teardown();
+      // R-U1：请求侧失败（含后台重连已停的不可重试错误）→ 恢复后台重连；
+      // 已连接时为无害 no-op（循环条件 !connected 直接退出）
+      this.resumeReconnecting();
       if (['upstream-superseded', 'upstream-closed', 'auth-required'].includes(error?.code)) {
         // 连接级失败：把队列里剩余的全部拒绝，避免挂在半断的连接上
         while (this.queue.length) this.queue.shift().reject(error);
@@ -473,36 +486,60 @@ export class Upstream {
     const code = typeof reason === 'string' && reason ? reason : 'upstream-disconnected';
     log(`上游连接被动断开（${code}），第 ${generation} 代结束`);
     this.#teardown();
-    this.state = { ...this.state, connecting: false, connected: false, error: code };
+    // R-U2：记录最近一次被动断开的原因与时间（连上后保留，作为历史事实）
+    this.state = { ...this.state, connecting: false, connected: false, error: code,
+      lastError: code, lastLostReason: code, lastLostAt: Date.now() };
     try { this.onLost?.(code); } catch { /* 观察者不阻断重连 */ }
     this.#reconnectInBackground();
   }
 
-  /** 后台重连（DEF-021）：有页面在等这台设备（keepReconnecting()）期间持续尝试；
-   *  单轮 connect() 自带 90s 预算（含等待设备上线），失败后退避再来，不可重试的错误即停。 */
+  /** 后台重连（DEF-021 + 0.8.2 R-U1）：keepReconnecting() 为真期间持续尝试（不再以页面在线为前提，
+   *  ZCODE_HUB_ALWAYS_RECONNECT=0 可关）；单轮 connect() 自带 90s 预算（含等待设备上线，期间
+   *  connecting:true 的语义保持不变）。退避：首次失败立即重试一次，之后 10s 起步指数退避到
+   *  上限 120s 并加抖动。可重试错误（device-offline / heartbeat-timeout / socket-closed /
+   *  rpc-degraded / terminal-replaced / connection-timeout / http-failed / desktop-rejected /
+   *  invalid-* 等）持续重试；不可重试（auth-required / device-not-owned，以及生命周期类
+   *  upstream-closed / upstream-superseded）即停——state.error 保留，只表示「当前未连接」，
+   *  不表示不可恢复；下一次请求到来时经 resumeReconnecting() 再次尝试。 */
   #reconnectInBackground() {
     if (this.background || this.closed || !this.keepReconnecting?.()) return;
+    const NON_RETRYABLE = new Set(['auth-required', 'device-not-owned', 'upstream-closed', 'upstream-superseded']);
     this.background = (async () => {
       try {
+        let attempts = this.state.reconnectAttempts ?? 0;
+        let immediate = attempts === 0; // 首轮失败后立即重试一次，之后才进入退避
         while (!this.closed && !this.connected && this.keepReconnecting?.()) {
+          attempts += 1;
+          this.state = { ...this.state, reconnectAttempts: attempts, nextRetryAt: null };
           try {
             await this.connect();
             return;
           } catch (error) {
             const code = error?.code || error?.reason || error?.message || 'unknown';
             if (this.closed || !this.keepReconnecting?.()) return;
-            if (['auth-required', 'upstream-closed', 'upstream-superseded', 'device-not-owned'].includes(code)) {
-              log(`后台重连停止（${code}）`);
+            if (NON_RETRYABLE.has(code)) {
+              log(`后台重连停止（${code}）；error 只表示当前未连接，下次请求到来时会再次尝试`);
               return;
             }
-            log(`后台重连未成功（${code}），${Math.round(BACKGROUND_RECONNECT_DELAY_MS / 1000)}s 后再试`);
-            await delay(BACKGROUND_RECONNECT_DELAY_MS);
+            const backoff = immediate ? 0
+              : Math.min(10_000 * 2 ** (attempts - 2), 120_000) * (1 + Math.random() * 0.25);
+            immediate = false;
+            const nextRetryAt = Date.now() + Math.round(backoff);
+            this.state = { ...this.state, reconnectAttempts: attempts, nextRetryAt };
+            log(`后台重连未成功（${code}），${Math.round(backoff / 1000)}s 后再试（第 ${attempts} 次）`);
+            await delay(backoff);
           }
         }
       } finally {
         this.background = null;
       }
     })();
+  }
+
+  /** R-U1：请求侧恢复入口——后台重连已停（如不可重试错误）时，下一次业务请求到来会经这里
+   *  再启动一轮后台重连；同一错误会再次冒泡给该请求，但重连尝试也重新开始。 */
+  resumeReconnecting() {
+    this.#reconnectInBackground();
   }
 
   close() {

@@ -104,7 +104,13 @@ const contextFor = (ref = null) => {
   if (existing && !existing.up.closed) return existing;
   const entry = { ref: target.ref, target, up: null, broker: null };
   const upstream = new Upstream({
-    jwt: target.creds.jwt, link: target.creds.link, timeoutMs: 90_000, reconnectBudgetMs: 90_000,
+    // R-U1（0.8.2）：单轮建连的传输超时与外层预算都可配（受控测试用短值让 device-offline
+    // 快速失败，从而可观察 reconnectAttempts 递增与退避计划）
+    jwt: target.creds.jwt, link: target.creds.link,
+    timeoutMs: Number(process.env.ZCODE_HUB_CONNECT_TIMEOUT_MS) > 0
+      ? Number(process.env.ZCODE_HUB_CONNECT_TIMEOUT_MS) : 90_000,
+    reconnectBudgetMs: Number(process.env.ZCODE_HUB_RECONNECT_BUDGET_MS) > 0
+      ? Number(process.env.ZCODE_HUB_RECONNECT_BUDGET_MS) : 90_000,
     onGenerationChanged: () => {
       // 该目标上游换代：它的页面桥全部失效（页面走官方恢复），其 broker 托管订阅一并作废。
       entry.broker?.resetForGeneration();
@@ -119,8 +125,9 @@ const contextFor = (ref = null) => {
       ws2Service?.onUpstreamLost(target.ref);
       observer.event('upstream-lost', { target: target.ref, reason });
     },
-    // 有页面连接绑定在这台设备上时，后台持续重连（页面的等待态靠它恢复）。
-    keepReconnecting: () => Boolean(ws2Service?.hasSessions(target.ref)),
+    // R-U1（0.8.2）：后台重连不再以页面在线为前提——桌面端升级/重启后 hub 主动追连，
+    // MCP/Codex 按请求访问的设备也能自动恢复。ZCODE_HUB_ALWAYS_RECONNECT=0 可关（回到旧行为）。
+    keepReconnecting: () => Boolean(ws2Service?.hasSessions(target.ref)) || process.env.ZCODE_HUB_ALWAYS_RECONNECT !== '0',
     ...(relayDepsFor(target) ? { relayDeps: relayDepsFor(target) } : {}),
   });
   entry.up = upstream;
@@ -338,10 +345,22 @@ const callFor = (role, ctx) => (role === 'phone' ? phoneCall.bind(null, ctx) : c
 const defaultInfo = () => {
   try { return contextFor().up.info; } catch (error) { return { connected: false, error: errorCode(error) }; }
 };
-const targetsSummary = () => targetStore.list().map(target => ({
-  ref: target.ref, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
-  provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
-}));
+const targetsSummary = () => targetStore.list().map(target => {
+  // R-U2（0.8.2）：targets[].upstream 带可解释的重连状态（phase/desktop 版本/最近失败/退避计划）
+  let upstream = null;
+  try { upstream = contextFor(target.ref).up.snapshot(); } catch { /* 未装配目标：省略 upstream */ }
+  return {
+    ref: target.ref, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
+    provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
+    ...(upstream ? { upstream: {
+      phase: upstream.phase, connected: upstream.connected,
+      desktopAppVersion: upstream.desktopAppVersion,
+      lastError: upstream.lastError, lastLostReason: upstream.lastLostReason,
+      lastLostAt: upstream.lastLostAt, reconnectAttempts: upstream.reconnectAttempts,
+      nextRetryAt: upstream.nextRetryAt,
+    } } : {}),
+  };
+});
 /** 新工具/新路由能力（S5 起随版本对外声明；旧客户端可据此判断 hub 是否支持）。 */
 /** wait（0.6.0）：POST /v1/operations/wait 的独立等待路由；旧客户端按 capabilities 判断。 */
 const capabilities = () => ({ interactions: true, deviceSelection: true, stop: true, taskActions: true, wait: true });
