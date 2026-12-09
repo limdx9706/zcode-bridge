@@ -32,6 +32,8 @@ zcode-bridge mcp-config --client gemini-cli --apply   # Gemini CLI（~/.gemini/s
 
 不带 `--apply` 只预览目标文件与将要写入的条目。写入内容只有 command/args/工具超时（超时与等待上限同源，默认 3 小时；`timeout_ms` 上限也由 `ZCODE_WAIT_MAX_MS` 控制），不含认证 token；已有 `zcode_bridge` 段只更新这几个字段，用户的其他配置与注释全部保留，写前自动备份 `<file>.bak-<时间戳>`。
 
+`codex` / `claude-code` 的 `--apply` 会同时安装 `zcode-bridge` skill 到 `~/.codex/skills/`（Claude Code 为 `~/.claude/skills/`），内容来自仓库 `skills/zcode-bridge/SKILL.md`，幂等。MCP 的 `initialize` 响应也带 `instructions`（send→wait 工作流、不轮询、不重发）——Codex 会把它注入该 namespace 每个工具的描述，其他客户端按协议读取。两层合起来解决「agent 装了 MCP 但想不到用 `zcode_wait`」：skill 管「什么时候该用」，instructions 和工具描述管「怎么调」。
+
 ### 备选：手工复制配置
 
 输出当前安装位置的配置，复制到 MCP 客户端：
