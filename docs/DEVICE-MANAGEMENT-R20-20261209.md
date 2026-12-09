@@ -147,3 +147,51 @@ Hub 新 capabilities 做能力预检，老 hub 的重命名／新选择语义返
 验证顺序：受影响现有/新增测试 → UI build →受控PW新命名案例及B01/B02/B03/B08相关设备用例（核对实际case编号）→完整npm test一次。全量作为真实原生后台任务运行，等通知续接收尾，Codex用同一zcode_wait跟完整开发工作。不刷sleep探针、不发guide制造句柄、不把启动后台测试当完成。
 
 现网本次只读已完成，不为了验证重命名随意改用户三台真机的名字，也不向其会话发消息。真实多设备发送用受控桌面＋真实stdio协议测试；报告必须区分受控与真实桌面。若需生产部署／跨终端真实发送另留清晰步骤，不能写成已实测。交付列每项需求、代码路径、提交、测试输出和未覆盖边界；不以测试数量代替功能结论。只更新仓库文档，不安装／升级本机环境；如意外涉及实质环境变动，同步桌面维护文档。
+
+## 10. 交付（R20 实现，2026-12-09）
+
+版本 0.9.0；提交序列（基线 451b8eb）：
+
+| 提交 | 内容 |
+|---|---|
+| `14de26a` | R20-A：lib/device-directory.mjs（canonical accountId/device_ref/名称规则/宇宙构建/标识解析/窗口策略）+ lib/device-metadata.mjs（version=1 别名存储、revision、if_revision、.lock 目录锁、原子写）+ 单元 15 条 |
+| `db647da` | R20-B/C hub：POST /v1/devices/rename、GET /v1/devices/resolve、canonical 账号分组探测、列表行新字段、resolveContext 走 R20 路由、会话回执附 device、wait 按 target_snapshot 核对、capabilities `deviceRename`/`deviceRoutingV2`、自动登记复用账号名；execution-wait register 幂等键按 target |
+| `b3e8223` | R20-C/D/E direct：账号级发现（probeRelayDevices，无 link/无 WS）、选择优先级、zcode_select_device（实例短队列）、远端设备合成链接、按 (account,MID,SID) 队列、wait 先查句柄再连句柄目标、旧句柄保守处理、回执附 device；withRelay 透传 deps |
+| `6f639fc` | R20-G：mcp-config 四 harness 的 --device 进 args、ZCODE_REMOTE_HOME 进 env（TOML inline/子表合并、幂等、注释保留）；CLI rename-device、mcp --device→ZCODE_DEVICE；MCP 新两工具 schema；hub select 回执 scope；版本五处 0.9.0；stdio e2e 扩到 15 工具 + select/rename 往返；controlled-stack addDevice 先登记夹具源（修 targetsSummary 预建上游缓存 fallback deps 的竞态） |
+| `d0316ef` | R20-F：web/src/pages/DeviceNameManager.tsx（对话框 + 官方设备页包装：底部安全区工具条、全部设备含离线、alias 编辑/取消/恢复原名、if_revision、冲突展示当前名、role=alert、焦点圈/Escape、390px+桌面、中英文、纯文本渲染）；remoteSession 设备页接包装，改名后 refreshDevices 同源刷新 |
+| `050735d` | 页面构建（buildId `d0316ef62c52-ui6ee88b61` == HEAD d0316ef；后续提交未改 web/ 源码，构建仍有效） |
+| `15d132e` | PW-B09（T15）：真实点击 管理→编辑→保存→官方列表刷新→恢复原名；取消无写入；离线命名；冲突（后台 admin 改名）展示当前名并重提交；恢复后按在线卡片正常选设备开收标记会话 |
+| `2f8619e` | README 中英多设备章节/工具表/0.9.0 能力要求；skill「Picking the machine」；受影响测试对齐（F3/F9 hub 桩版本与仓库版本解耦；OBS-03 回执关键键断言 + device 对象） |
+
+### T01–T16 证据（测试文件 → 结果）
+
+| 编号 | 证据 |
+|---|---|
+| T01 | `test/device-metadata.test.mjs`：中文/emoji/64 码点接受、65/控制字符/双向控制/null/非字符串拒绝、空串=清除；`resolveInUniverse` 名称/短码不可查找（全等不命中） |
+| T02 | 同文件「重启/换进程」「JWT 轮换/账号改名」；`device-routing.test.mjs`（hub restartHub + 重推凭据后 alias 保持）；`device-direct.test.mjs`（新 bridge 实例读同一文件） |
+| T03 | 两账号同 MID 别名隔离（device-metadata + device-routing 跨账号歧义候选）；rename 不改 target ref/默认顺序（device-routing R20-B/T03 断言 refs 与默认会话不变） |
+| T04 | 双 store 实例并行写无丢失、同设备 if_revision 冲突带当前值、损坏文件保留原文件、目录只读→metadata-write-failed、活锁 metadata-busy 不删活锁、崩溃/缺 owner 锁回收（device-metadata）；hub API 并行 rename（device-routing T04） |
+| T05 | hub：`device-routing.test.mjs` T05（三台各自 list/read/send/wait、独立 marker、另两台发送计数 0、句柄 target_snapshot、C:\ 工作区透传）；direct：`device-direct.test.mjs` T05（真实夹具协议，list 不建 WS） |
+| T06 | `device-direct.test.mjs` T06（显式>select>ZCODE_DEVICE>ZCODE_HUB_DEVICE>link 默认；两实例互不影响；无效目标 device-not-found 不回落）；`bridge.test.mjs` 设备选择（env/参数进 hub 查询与请求体） |
+| T07 | `device-direct.test.mjs` T07（无 link 可 list；单在线自动选；多台 device-selection-required；全离线 device-offline；过期 JWT auth-required 不触网；探测失败 discovery_status/error+known_devices 缓存无敏感字段；账号外 device-not-found） |
+| T08 | 同 MID 双在线窗口：hub `device-routing.test.mjs` T08（列表合并 connections、会话操作 device-window-ambiguous 列候选、显式 SID 精确、resolve 多窗口 selected_sid=null、rename 无窗口要求、离线 SID device-offline）+ `device-direct.test.mjs` T08 |
+| T09 | `device-direct.test.mjs` T09（A 发→select B→wait A 完成；显式 B mismatch；MID/ref 核对通过；新实例跨进程续等忽略环境默认；无快照旧句柄有 link 按 link 证明、无 link operation-target-unknown）+ hub wait target_snapshot 核对（device-routing T05 快照断言） |
+| T10 | `device-direct.test.mjs` T10（A 长 wait 期间 B 读/发完成、rename/select 立即用、同目标串行、close 取消等待不取消已受理执行） |
+| T11 | `device-routing.test.mjs` T11（同 session_id+同 workspace 两设备完全隔离、读 A 不改投 B）+ T05 的 Windows 路径透传 |
+| T12 | `device-routing.test.mjs` T12（未认证 401；codex/phone/admin 三角色；if_revision 冲突 409 带当前值；未知设备 404；名称含 HTML 纯文本回读；非法输入 400）+ `bridge.test.mjs` 旧 hub 404→hub-upgrade-required（rename/select 在 NEW_TOOLS）+ CAPABILITY_MIN 0.9.0 能力门（deviceRename/deviceRoutingV2，deviceSelection 不算 V2） |
+| T13 | `test/mcp-config.test.mjs`（四 harness；TOML env 子表合并保留用户键、JSON env、preview==apply、幂等、备份、注释保留）+ `test/cli.test.mjs`（真实子进程：--device 落 args、ZCODE_REMOTE_HOME 落 env、无 --device 时不写） |
+| T14 | `test/mcp-e2e.test.mjs`（真实 stdio MCP 子进程 + 受控 hub：15 工具清单；select→list/read 往返到第二台设备；rename 设置→列表同源→冲突→清除回原名） |
+| T15 | **PW-B09 PASS**（受控，run pwc-20261204T103；真实浏览器点击全流程，截图/aria 证据落 `.local/mobile-native/`）+ 回归 **PW-B01/B02/B03/B08 4/4 PASS** |
+| T16 | R18/R19 既有套件全绿：wait-background 26、wait-background-stack、wait-slice、hub-wait-engine、execution-wait、controlled-send、upgrade 21、version-consistency——全部包含在最终全量 |
+
+### 全量与后台运行
+
+最终全量 `npm test` 以 ZCode 原生后台任务运行（任务 exec_542665f0，结束回合等通知后续接）：**tests 290 / pass 290 / fail 0，exit 0**。此前后台修复轨迹：hub 侧 liveSids 按账号+MID 取（跨账号同 MID 活连接不互相污染）；errorResult 透传 candidates/current；受影响旧测试按新回执形状更新（T05/T11 深比较、multi-target device 形状、OBS-03 关键键+device、F3/F9 版本桩解耦）。
+
+### 受控与真实桌面的边界（如实声明）
+
+- **全部验证在受控环境**（真实 hub/桥/direct 进程 + 夹具桌面边界）与**真实 stdio MCP 子进程**；真实桌面的跨设备发送、真机改名未执行（遵守规格：不部署、不改现网三台真机名字、不向其他真机会话发消息）。Codex 已在现网对三台在线设备完成只读 list/read（§1），本交付不重复。
+- **未部署、未打 tag、未改现有 MCP 客户端配置**。部署时建议先 `zcode-bridge upgrade --check` / `--dry-run`（R19-D SSH preflight 将首次在真实服务器执行）。
+- 手机页为受控 Playwright（真实浏览器点击 + 真实页面构建产物）；真实手机未测（未开维护窗口）。B01 的 live-desktop 分支本次未跑（只跑 controlled 集）。
+- 能力拒绝路径（旧 hub 无 deviceRoutingV2/deviceRename）由单测覆盖，未连真实旧 hub。
+- `device-metadata.json` 旧版（≤0.8.4）不识别该文件、忽略即可；0.8.4 回滚不影响旧配对数据（targets/operations 未改格式，仅新增字段）。
