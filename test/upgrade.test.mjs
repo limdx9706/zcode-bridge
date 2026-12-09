@@ -233,9 +233,9 @@ test('U6 zcode_hub_update（bridge 本地工具）：deploy 默认关闭（hub-d
 test('F3/F9 MCP 面：deploy 永不放行降级（upgrade-downgrade-refused）；check dry_run 返回预览', async () => {
   const cfg = { loadHub: () => ({ url: 'https://hub.example', adminToken: 'admin-token-1' }),
     loadCodexToken: () => null, loadAuth: () => null, loadLink: () => null, authSummary: () => ({}) };
-  // hub 比本地新（0.8.9 > 0.8.3）：MCP deploy 必须拒绝且不执行任何命令
+  // hub 比本地新（假 hub 版本与仓库版本无关，取 9.9.9）：MCP deploy 必须拒绝且不执行任何命令
   const bridge = createBridge({ env: { ZCODE_ALLOW_HUB_DEPLOY: '1' }, config: cfg,
-    fetcher: okFetch({ hubVersion: '0.8.9' }),
+    fetcher: okFetch({ hubVersion: '9.9.9' }),
     connect: () => { throw Error('direct forbidden'); } });
   const refused = await bridge.call('zcode_hub_update', { action: 'deploy' });
   assert.equal(refused.ok, false, `MCP deploy 降级被拒：${JSON.stringify(refused).slice(0, 200)}`);

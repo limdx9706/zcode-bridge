@@ -98,7 +98,9 @@ test('OBS-03：超时回执后动作生效——读回对账确认成功（recon
   try {
     busyDesktop(stack, { applied: ['sess_fixture-a'] });
     const pinned = await post(stack.baseUrl, '/v1/sessions/pin', stack.tokens.codex, { session_id: 'sess_fixture-a', pinned: false });
-    assert.deepEqual(pinned, { ok: true, session_id: 'sess_fixture-a', success: true, pinned: false, reconciled: 'readback' });
+    assert.deepEqual([pinned.ok, pinned.session_id, pinned.success, pinned.pinned, pinned.reconciled],
+      [true, 'sess_fixture-a', true, false, 'readback']);
+    assert.match(pinned.device?.device_ref ?? '', /^dev_[0-9a-f]{64}$/, '回执附实际设备（R20-C）');
     const listed = await fetch(`${stack.baseUrl}/v1/sessions?limit=10`, { headers: { authorization: `Bearer ${stack.tokens.codex}` } }).then(r => r.json());
     assert.equal(listed.sessions.find(session => session.sessionId === 'sess_fixture-a').pinned, false, '任务树读回与回执一致');
   } finally {
@@ -132,7 +134,9 @@ test('OBS-03：非超时类失败不触发读回对账，原样回执', async ()
     stack.relay.state.actionHandler = async () => ({ success: false, error: 'Task pin is unavailable on this desktop.' });
     const started = Date.now();
     const pinned = await post(stack.baseUrl, '/v1/sessions/pin', stack.tokens.codex, { session_id: 'sess_fixture-a', pinned: false });
-    assert.deepEqual(pinned, { ok: false, session_id: 'sess_fixture-a', success: false, error: 'Task pin is unavailable on this desktop.' });
+    assert.deepEqual([pinned.ok, pinned.session_id, pinned.success, pinned.error],
+      [false, 'sess_fixture-a', false, 'Task pin is unavailable on this desktop.']);
+    assert.match(pinned.device?.device_ref ?? '', /^dev_[0-9a-f]{64}$/, '业务错误回执也附实际设备');
     assert.ok(Date.now() - started < 5000, '不进入读回窗口');
   } finally {
     await stack.stop();

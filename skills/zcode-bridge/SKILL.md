@@ -78,6 +78,21 @@ tests ZCode claims pass. The reply is a claim; the repo is the evidence.
 `zcode_resolve_interaction(session_id, interaction_id, option_id | text | action)`,
 then `zcode_wait` the same handle. Answers must be one of the offered options.
 
+## Picking the machine (multiple devices)
+
+The account may have several machines. The flow is always:
+`zcode_list_devices` → identify the machine by `display_name` (the user's alias
+or the device's own name) → pass its `device_ref` (or the full `device_mid` /
+`device_sid`) as the per-call `device` argument — or switch this MCP instance's
+default once with `zcode_select_device`.
+
+Names and aliases are never routing keys; never guess a short code. When one
+machine has several online windows the session call returns
+`device-window-ambiguous` with the window list — pick a full `device_sid`.
+`online_state: "unknown"` means discovery failed, not offline. `zcode_rename_device`
+only changes the display alias. `zcode_wait` is bound to the handle's device:
+omit `device`, or pass the same device you sent to.
+
 ## Stopping
 
 `zcode_stop_session(session_id)` stops the foreground run. Cancelling a

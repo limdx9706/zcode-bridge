@@ -25,6 +25,7 @@ login 会打开专用 Chrome profile 完成官方登录并保存登录态，不�
 
 ```sh
 zcode-bridge mcp-config --client codex --apply        # Codex CLI（~/.codex/config.toml；TOML 文本级编辑，保留注释）
+zcode-bridge mcp-config --client codex --device <ID> --apply  # --device 写进启动 args、ZCODE_REMOTE_HOME 写进 env（预览/apply 一致、幂等）
 zcode-bridge mcp-config --client claude-code --apply  # Claude Code（~/.claude.json；超时字段 timeout，毫秒）
 zcode-bridge mcp-config --client cursor --apply       # Cursor（~/.cursor/mcp.json）
 zcode-bridge mcp-config --client gemini-cli --apply   # Gemini CLI（~/.gemini/settings.json）
@@ -67,7 +68,7 @@ zcode-bridge mcp-config --transport direct --format toml
 | `hub` | 经已配对 hub 的 HTTP API 操作桌面端，适合多个客户端或手机共用一座远控桥 |
 | `auto`（默认） | 发现既有 hub 配对则沿用；新用户使用 direct。部分配对报配置错误，避免意外抢占远控终端 |
 
-`--transport` 优先于 `ZCODE_TRANSPORT`。调用失败不会自动切换传输或重发消息。direct 在同进程内串行操作；不同进程、官方远控网页、常驻 hub 仍共用桌面端的单终端名额，可能互相替换。已有 hub 时建议所有客户端共用 hub。
+`--transport` 优先于 `ZCODE_TRANSPORT`。调用失败不会自动切换传输或重发消息。direct 按目标（账号+设备+窗口）串行：A 设备的长等待不阻塞 B 设备的读写，元数据/选择/列表操作不占连接队列；同一目标的操作仍串行。不同进程、官方远控网页、常驻 hub 仍共用同一桌面的单终端名额，可能互相替换（`terminal-replaced` 明确返回、不反抢）；不同设备之间并发不受此限制。已有 hub 时建议所有客户端共用 hub。
 
 hub 首次配对，管理 token 从 stdin 输入：
 
@@ -77,7 +78,7 @@ zcode-bridge login --push
 zcode-bridge mcp --transport hub
 ```
 
-也可在 MCP 客户端环境中配置 `ZCODE_HUB_URL` 和 `ZCODE_HUB_TOKEN`（工具 token）。已有 `hub.json` / `codex-token` 配对文件原样可用。新建对话与模型目录需要 hub 0.3.0；交互回答/设备选择/停止/归档置顶这五个新工具，以及既有工具的 `device`、`include_state` 参数，需要 hub 0.4.0（旧 hub 会明确报 `hub-upgrade-required`，不会回退 direct，也不会把带 `device` 的调用悄悄落到默认设备）。原四工具兼容更旧 hub。hub 部署源码、手机页和本机运维记录保留在源码仓库，npm 客户端包不含部署数据或手机页。
+也可在 MCP 客户端环境中配置 `ZCODE_HUB_URL` 和 `ZCODE_HUB_TOKEN`（工具 token）。已有 `hub.json` / `codex-token` 配对文件原样可用。新建对话与模型目录需要 hub 0.3.0；交互回答/设备选择/停止/归档置顶这五个新工具，以及既有工具的 `device`、`include_state` 参数，需要 hub 0.4.0；设备命名（`zcode_rename_device`）、实例级选择（`zcode_select_device`）与 `device_ref` 标识需要 hub 0.9.0（能力位 `deviceRename` / `deviceRoutingV2`）（旧 hub 会明确报 `hub-upgrade-required`，不会回退 direct，也不会把带 `device` 的调用悄悄落到默认设备）。原四工具兼容更旧 hub。hub 部署源码、手机页和本机运维记录保留在源码仓库，npm 客户端包不含部署数据或手机页。
 
 ## 工具与命令
 
@@ -90,13 +91,24 @@ zcode-bridge mcp --transport hub
 | `zcode_list_models` | `models` | 当前可用模型的准确 provider/model ID 和思考等级 |
 | `zcode_create_session` | `create --workspace 路径 --model provider/model --text 首条消息` | 创建持久对话并立即启动首条回复 |
 | `zcode_resolve_interaction` | `resolve --session sess_ID --interaction 交互ID (--option ID [--option …] \| --text 回答 \| --action accept\|decline\|cancel)` | 回答待处理的提问/审批（pendingInteractions）；答案须在可选项内 |
-| `zcode_list_devices` | `devices` | 账号内设备（device_mid / 名称 / 在线 / is_default） |
+| `zcode_list_devices` | `devices` | 全部可访问设备（device_ref / display_name / alias / online_state / is_default / is_selected / connections） |
+| `zcode_rename_device` | `rename-device --device ID --name 名称 [--if-revision N]` | 设备别名（展示用；`--name ''` 清除；hub/direct 各自作用域；不参与路由） |
+| `zcode_select_device` | （CLI 用逐次 `--device`） | 切换本 MCP 实例的默认设备（scope=mcp-instance；不改全局默认） |
 | `zcode_stop_session` | `stop --session sess_ID` | 停止正在跑的一轮前台执行（与手机页 Stop 同门控） |
 | `zcode_archive_sessions` | `archive --session sess_ID [--session …] [--unarchive]` | 批量归档/取消归档（需 hub） |
 | `zcode_pin_session` | `pin --session sess_ID [--unpin]` | 置顶/取消置顶（需 hub） |
 | `zcode_wait` | `wait --operation op_句柄 [--timeout-ms 250..10800000]` | 等待一次已投递执行结束（只读；预算耗尽可同句柄续等） |
 
-`zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。所有会话工具接受可选 `device`（CLI `--device`，环境变量 `ZCODE_HUB_DEVICE` 作默认；`mcp --device` 作为该 MCP 进程的默认设备），direct 下只能操作本机链接绑定那台；按 `device_mid` 选设备时取该设备当前在线的窗口。
+`zcode_read_session` 加 `include_state`（CLI `history --state`）可同时取待回答交互与 `canStop`；发送撞上待回答交互时返回 `awaiting-input` 与 `pending` 列表。
+
+### 多设备（R20，0.9.0）
+
+- `zcode_list_devices` 列出当前可访问的全部设备：`device_ref`（稳定标识）、`device_mid`、`device_sid`、`display_name`、`alias`、`online_state`（online/offline/unknown——unknown 是发现失败，不代表离线）、`is_default`（transport 原默认）与 `is_selected`（本实例选择的设备）。同一台电脑开多个窗口时 `connections` 列出全部在线窗口，会话操作需显式 `device_sid`（多个窗口时返回 `device-window-ambiguous` 并附候选）。
+- 选择优先级固定：本次调用 `device` 参数 → `zcode_select_device`（只改本 MCP 实例的默认，不影响其他客户端/手机/持久配置）→ 启动配置（`ZCODE_DEVICE`，其次旧 `ZCODE_HUB_DEVICE`）→ transport 默认目标。无效/离线/歧义目标明确报错（`device-not-found` / `device-ambiguous` / `device-offline`），绝不回落其他设备。
+- `zcode_rename_device` 给设备起别名（`--name ''` 清除；1–64 字符，允许中文/emoji；控制字符拒绝）。alias 只影响展示，**不是路由键**——选择/发送仍用 `device_ref` / 完整 `device_mid` / 完整 `device_sid`，名称与短码不作查找。作用域：hub 传输改 hub 共享别名（`scope=hub`），direct 改本机文件（`scope=local`），互不同步。`if_revision` 乐观锁，冲突返回 `metadata-conflict` 带当前值。手机页设备列表底部「管理设备名称」入口改同一份别名。
+- `zcode_wait` 绑定句柄的发起设备：不带 `device` 完全按句柄目标等待（忽略实例选择/环境默认/后来变化的默认链接）；带 `device` 只做核对（不一致报 `operation-device-mismatch`）。A 发任务→切到 B→wait 仍等 A。
+- **direct 也是多设备**：账号级发现（不要求本机链接、不建 WS）；无保存链接时账号恰有一台在线设备自动选它，多台要求先选择（`device-selection-required`）。远端设备在账号列表核实后合成官方链接连接；保存链接的本机校验只用于 login/saveLink。
+- 所有会话类回执附实际解析的 `device` 对象（含 `device_ref` / `display_name`）；跨设备同名会话/同工作区字符串完全隔离，Windows 工作区路径按远端不透明字符串透传。
 
 代答只处理 userInput（如 AskUserQuestion：agent 主动问你的问题）。会话以完全访问（yolo）运行，工具调用不审批、不弹窗，permission 类不暴露给调用方。答案必须在该交互的可选项内，否则返回 `invalid-option` 并附上可选项：表单题用选项 `value`，多选题或多题表单一次给多个选项（MCP `options`，CLI 重复 `--option`；多题间值重复时写 `题号:选项`，题号见 `pending[].questions[].index`），单题表单的 `text` 作为自定义回答。
 
