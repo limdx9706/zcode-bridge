@@ -164,7 +164,7 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 ### 8.2 最终能力状态
 
 - **一次调用阻塞到完成**：`zcode_wait(timeout_ms ≤ 10800000)` 单次挂到任务终态或 3 小时上限；实测阻塞 31s / 249s 等真实任务完成，无轮询、无读历史。预算耗尽返回 `working + wait_timed_out`，同句柄续等，绝不重发。
-- **权威判据生效**：完成结算 `verdict_source` 为空（弱判据兜底仅在桌面无 detail 能力时触发且带 `quiescence-fallback` 标注）；取消/失败/失联/需要输入各自独立状态，不互相冒充。
+- **权威判据生效**：完成结算必须成功取得权威快照并确认无在途工作；快照读取失败或超时保持等待；取消/失败/失联/需要输入各自独立状态，不互相冒充。
 - **hub 后台推进（sweeper）**：无调用方挂等也把 working 操作推进到终态并落盘（实测 40s）；之后同句柄 `zcode_wait` 70–100ms 秒回缓存；僵尸条目（边界滚出/无进展）首周期自清理；调度新 op 优先。
 - **SEP-2663 Tasks**：modern 协议 + 逐请求 `_meta` 任务化，终态 `notifications/progress` 推送；多客户端配置一键接入（`mcp-config --client <name> --apply`）。
 

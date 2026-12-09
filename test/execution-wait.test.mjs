@@ -542,7 +542,7 @@ test('R12 completedInterrupted 头 + readState 永不返回 → cancelled（S7�
   assert.equal(out.verdict_source, undefined);
 });
 
-test('R12 completedSuccess 头 + readState 永不返回 → completed（同源映射）', async () => {
+test('快照不可用：completedSuccess 头仍须等待后台状态确认', async () => {
   const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60 });
   const handle = engine.register({ session_id: 'sess_r12ok', input_id: 'c-r12o', confirmed: true });
   const readers = {
@@ -553,12 +553,11 @@ test('R12 completedSuccess 头 + readState 永不返回 → completed（同源�
     readState: async () => new Promise(() => {}),
   };
   const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
-  assert.equal(out.status, 'completed');
-  assert.equal(out.result.text, '完成的结果');
-  assert.equal(out.verdict_source, undefined, '回合头是强判据，不标兜底来源');
+  assert.equal(out.status, 'working');
+  assert.equal(out.result, undefined);
 });
 
-test('R14 无回合头且 cap 已到顶、到顶后再超时 2 次 → 静默兜底（弱判据可识别；未到顶不兜底）', async () => {
+test('快照持续超时：文字静默不能证明任务完成', async () => {
   // classifyMaxMs 240：cap 60→120→240（首次到顶重置计数）→ 再超时 2 次才兜底（R14 门）
   const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10, classifyStartMs: 60, classifyMaxMs: 240 });
   const handle = engine.register({ session_id: 'sess_r12fb', input_id: 'c-r12f', confirmed: true });
@@ -569,9 +568,8 @@ test('R14 无回合头且 cap 已到顶、到顶后再超时 2 次 → 静默兜
     readState: async () => new Promise(() => {}),
   };
   const out = await engine.wait(readers, handle.operation_id, { budgetMs: 3000 });
-  assert.equal(out.status, 'completed');
-  assert.equal(out.result.text, '完成的结果');
-  assert.equal(out.verdict_source, 'quiescence-fallback', '兜底结算必须标注，让调用方知道这不是权威分类');
+  assert.equal(out.status, 'working');
+  assert.equal(out.result, undefined);
   const entry = engine._operations.get(handle.operation_id);
   assert.equal(entry._classifyCapMs, 240, 'cap 翻到顶');
   assert.ok(entry._classifyTimeouts >= 2, '到顶后至少再超时 2 次');

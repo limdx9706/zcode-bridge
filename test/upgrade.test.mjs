@@ -109,7 +109,7 @@ test('F1/F6 deploy：rsync 源为仓库根绝对路径且 spawn 固定 cwd；四
   assert.equal(rsyncCall.cwd, repoRoot, 'F1：spawn 固定 cwd 为仓库根');
   assert.equal(sshCall.argv[0], 'ssh');
   assert.equal(sshCall.argv[1], 'tencent');
-  assert.match(sshCall.argv[2], /cd \/opt\/zcode-bridge && bash deploy\/deploy\.sh/);
+  assert.match(sshCall.argv[2], /cd '\/opt\/zcode-bridge' && bash deploy\/deploy\.sh/);
   assert.equal(cleanupCall.argv[1], 'tencent', 'F6：cleanup 走同一 ssh 主机');
   assert.match(cleanupCall.argv[2], /release-cleanup\.sh/);
 });

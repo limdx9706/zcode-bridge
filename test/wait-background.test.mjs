@@ -495,3 +495,30 @@ test('R18-5：后台摘要签名变化（running → resultPending）刷新 _las
     assert.ok((after._lastProgressAt ?? 0) > before, `_lastProgressAt 已刷新（${before} → ${after._lastProgressAt}）`);
   } finally { stop(); }
 }, { timeout: 15000 });
+
+test('审核：权威状态抛错或返回无效值时不把静默文字当作完成', async () => {
+  for (const readState of [async () => { throw Error('offline'); }, async () => null, async () => ({ ok: false })]) {
+    const engine = withRegistry([], { pollStartMs: 2, pollMaxMs: 4 });
+    const op = engine.register({ session_id: OP, input_id: 'review', confirmed: true });
+    const out = await engine.wait({
+      readHistory: async () => ({ messages: [
+        row('u', 'user', 'task', { sourceCommandId: 'review' }), row('a', 'assistant', '后台运行中'),
+      ] }), readState,
+    }, op.operation_id, { budgetMs: 250 });
+    assert.equal(out.status, 'working');
+    assert.equal(out.result, undefined);
+  }
+});
+
+test('审核：长前台任务不触发 background checkpoint', async () => {
+  const engine = withRegistry([], { pollStartMs: 2, pollMaxMs: 4, backgroundMaxMs: 10 });
+  const op = engine.register({ session_id: OP, input_id: 'foreground', confirmed: true });
+  const out = await engine.wait({
+    readHistory: async () => ({ messages: [
+      row('u', 'user', 'task', { sourceCommandId: 'foreground' }), row('a', 'assistant', '阶段性输出'),
+    ] }), readState: async () => ({ running: true, phase: 'running', background: [] }),
+  }, op.operation_id, { budgetMs: 250 });
+  assert.equal(out.status, 'working');
+  assert.equal(out.checkpoint, undefined);
+  assert.equal(out.wait_timed_out, true);
+});
