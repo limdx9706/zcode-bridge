@@ -49,7 +49,7 @@ Codex 里直接调这四个工具（已注册为 MCP server `zcode_bridge`）：
 | 工具 | 作用 |
 | --- | --- |
 | `zcode_list_sessions` | 按工作区 / 标题关键字列会话，拿会话 ID |
-| `zcode_read_session` | 读某会话最近的正文、工具调用、思考过程 |
+| `zcode_read_session` | 读某会话最近的正文、工具调用、思考过程。已知限制：单次最多返回桌面历史窗口（实测约 77–80 条），更早内容需 rowsRange 分页（本期不做） |
 | `zcode_send_message` | 往已有对话发消息，可等回复；`mode` 为 `send` / `queue` / `guide` |
 | `zcode_status` | 看 hub 是否持有凭据 |
 

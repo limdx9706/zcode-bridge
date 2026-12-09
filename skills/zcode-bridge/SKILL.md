@@ -38,6 +38,13 @@ What `zcode_wait` can return:
 | `failed` / `cancelled` | run errored / user stopped | read `last_error`, decide whether to resend |
 | `unknown` | handle untrackable or desktop unreachable | read `message`; `zcode_read_session` to check manually; don't resend blindly |
 | `working` + `wait_timed_out` | budget ran out, task continues | `zcode_wait` the same operation_id again |
+| `working` + `checkpoint: background-running` | the turn ended but this task's background work is still running | keep `zcode_wait`-ing the same operation_id |
+| `stalled` | a background work finished but ZCode was not woken to consume the result | send a short nudge message, then `zcode_wait` the same operation_id |
+
+`completed` means the triggered turn ended **and** the session has no in-flight
+work this task left behind (background shells / subagents / an active goal).
+Auto-wake turns triggered by background notifications are waited through; the
+`turns` field counts them.
 
 **Never** substitute `sleep` + `zcode_read_session` for `zcode_wait`. Reading
 history repeatedly pulls ZCode's whole output into your context every round and

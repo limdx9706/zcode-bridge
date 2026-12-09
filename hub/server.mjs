@@ -845,7 +845,16 @@ const server = http.createServer(async (req, res) => {
         result: entry.result_expired === true ? null : entry.result,
         result_expired: entry.result_expired === true || undefined,
         pending: entry.pending ?? null, last_error: entry.last_error ?? null,
-        created_at: entry.created_at, confirmed: entry.confirmed });
+        created_at: entry.created_at, confirmed: entry.confirmed,
+        // R18-6：回合数（信息性）/ 出现过的后台工作 / 登记前已在运行的后台 / 等待后台态
+        ...(entry.turns != null ? { turns: entry.turns } : {}),
+        ...(Array.isArray(entry.backgroundHistory) && entry.backgroundHistory.length
+          ? { background: entry.backgroundHistory } : {}),
+        ...(Array.isArray(entry.preexisting_background) && entry.preexisting_background.length
+          ? { preexisting_background: { count: entry.preexisting_background.length,
+            titles: entry.preexisting_background.map(item => item.title ?? item.workId) } } : {}),
+        ...(entry.state === 'working' && entry.waiting_on === 'background'
+          ? { waiting_on: 'background', background: entry.background ?? [] } : {}) });
     }
     if (route === 'POST /v1/operations/wait') {
       // R5：连接断开即取消等待（引擎停止轮询、不结算；底层执行继续，可同句柄续等）

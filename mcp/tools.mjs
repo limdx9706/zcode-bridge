@@ -70,7 +70,7 @@ export const TOOLS = [
   },
   {
     name: 'zcode_wait',
-    description: '等待一次已投递执行结束（标准路径：zcode_send_message(wait_seconds: 0) → 保存返回的 operation_id → zcode_wait）。单次调用一直挂到终态或等待上限（默认 3 小时，可用 ZCODE_WAIT_MAX_MS 调整）；预算耗尽返回仍为 working 且执行继续，用同一 operation_id 续等——绝不重新发送任务，也不要用 sleep + zcode_read_session 轮询代替等待。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。完成后 result 带本次最终回复（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。mode=guide 的句柄语义：guide 是对当前回合插话（steer），其 operation_id 等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复请用 mode=send/queue。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
+    description: '等待一次已投递执行结束（标准路径：zcode_send_message(wait_seconds: 0) → 保存返回的 operation_id → zcode_wait）。单次调用一直挂到终态或等待上限（默认 3 小时，可用 ZCODE_WAIT_MAX_MS 调整）；预算耗尽返回仍为 working 且执行继续，用同一 operation_id 续等——绝不重新发送任务，也不要用 sleep + zcode_read_session 轮询代替等待。只在本次执行完成、失败、取消、需要输入（pending）或等待预算耗尽时返回；阶段性文字与新输出不唤醒。completed 的含义：本次输入触发的回合已结束，且会话里没有本次任务留下的在途工作（后台 shell / 子智能体 / 进行中的 Goal）——后台通知触发的自动续接回合会被跨过继续等，turns 字段给出经历的回合数。两类提前返回：status=working + checkpoint=background-running（后台任务仍在运行，用同一 operation_id 续等）与 status=stalled（后台已结束但 ZCode 未被唤醒处理结果，发一条简短消息提醒它继续后用同一 operation_id 续等）——都不要重发任务。完成后 result 带本次最终回复；background 字段列出期间出现过的后台工作。（超长截断并声明，完整正文用 zcode_read_session）。需要输入时返回 pending，用 zcode_resolve_interaction 作答后再续等同一句柄。mode=guide 的句柄语义：guide 是对当前回合插话（steer），其 operation_id 等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复请用 mode=send/queue。只读等待：不创建模型回合、不改变协作模式、不停止执行（停止用 zcode_stop_session）。',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -166,6 +166,7 @@ export const SERVER_INSTRUCTIONS = [
   'zcode-bridge drives ZCode desktop conversations.',
   'To run a task: zcode_send_message(wait_seconds: 0) returns operation_id; then zcode_wait(operation_id, timeout_ms: 10800000) blocks until the task finishes (completed / input_required / failed / cancelled). One call waits the whole task.',
   'Never poll with sleep + zcode_read_session and never resend because a reply is slow. On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On busy, resend with mode "queue".',
+  'completed means the triggered turn ended AND no in-flight work this task left behind (background shells / subagents / active goal); status=working with checkpoint=background-running, or status=stalled, means keep waiting or nudge the session with a short message — resume with the same operation_id, never resend.',
   'zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');
 

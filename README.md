@@ -127,9 +127,16 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 2. `zcode_wait`（CLI `wait --operation op_…`，默认预算 45s；timeout_ms 上限默认 10800000=3 小时，`ZCODE_WAIT_MAX_MS` 可调——长任务单次等待挂满全程，不必按 120s 切片轮询）→ 返回 `status`：`completed`（带本次最终回复，超长截断并声明，完整正文用 `zcode_read_session`）、`input_required`（带 `pending`，用 `zcode_resolve_interaction` 作答后续等同一句柄）、`working`；
 3. `status: working` 且 `wait_timed_out: true` 只是等待预算耗尽、执行仍在跑——用**同一句柄**继续 `zcode_wait`，不要重新发送任务、不要反复读会话或轮询业务文件。
 
+**completed 的含义（R18）**：本次输入触发的回合已结束，**且**会话里没有本次任务留下的在途工作（后台 shell / 子智能体 / 进行中的 Goal）。后台通知触发的自动续接回合（无输入行）会被跨过继续等；`turns` 字段给出经历的回合数，`background` 列出期间出现过的后台工作。两类提前返回（都不是终态，都不重发任务）：
+
+- `status: working` + `checkpoint: background-running`——后台任务仍在运行（如 `npm run dev &` 这种不退出的进程，等后台上限默认 45 分钟，`ZCODE_WAIT_BACKGROUND_MAX_MS` 可调）；用同一句柄续等可再挂满一个周期。
+- `status: stalled` + `stall_reason: background-result-unconsumed`——后台已结束但 ZCode 未被唤醒来处理结果（默认 5 分钟，`ZCODE_WAIT_BACKGROUND_CONSUME_MS` 可调）；发一条简短消息提醒会话继续，然后用同一句柄续等。
+
 `mode=guide` 的句柄语义：guide 是对当前回合插话（steer），其句柄等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复用 send/queue。完成/取消/失败分别以 `status: completed / cancelled / failed`（失败附 `last_error`）返回，不再把用户中断误报为完成；桌面失联（连续读取失败）返回 `status: unknown + error: upstream-unreachable`，恢复后同句柄续等。
 
 只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行；调用方断开（MCP EOF / HTTP abort）即取消本次等待，执行不受影响。
+
+已知限制：`zcode_read_session` 单次最多返回桌面历史窗口（实测约 77–80 条），更早的内容需要后续用 rowsRange 分页读取（本期不做）。等待引擎不依赖更大窗口：输入行滚出窗口后按其时间锚点（`input_created`）继续切片追踪，不产生误报。
 
 ### 升级 hub
 
