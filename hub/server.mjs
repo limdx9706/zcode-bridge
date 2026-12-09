@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { createSessionService } from '../lib/session-service.mjs';
+import { desktopCompatibility } from '../lib/compat.mjs';
 import { summarizeMessage } from '../lib/terminal.mjs';
 import { Upstream, PRIORITY } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
@@ -255,6 +256,8 @@ const listDevices = async () => {
         name: name || fallbackName,
         ...(snap?.desktopAppVersion ? { version: snap.desktopAppVersion } : {}),
       },
+      // F2：逐行兼容性（读 snap.desktopAppVersion——与 meta.version 同源）
+      compatibility: desktopCompatibility(snap?.desktopAppVersion ?? null),
       connections: onlineRows.map(([sid]) => ({ device_sid: sid, terminal_sid: 'upstream', created_at: 0, meta: {} })),
     };
   }).sort((a, b) => Number(b.online) - Number(a.online) || a.created_at - b.created_at);
@@ -825,7 +828,12 @@ const server = http.createServer(async (req, res) => {
         if (!snap.connected && !snap.connecting) void primary.up.connect().catch(() => { /* 结果由快照反映 */ });
       } catch { /* 无配对：列表为空 */ }
       const devices = await listDevices();
-      return send(res, 200, { ok: true, ...(selected ? { device: selected } : {}), devices, connected: devices.some(device => device.online) });
+      // F2：顶层 compatibility 取所选设备（device 参数命中的行），否则 is_default 行
+      const pickedRow = devices.find(row => selected && row.device_mid === selected.deviceMid)
+        ?? devices.find(row => row.is_default) ?? null;
+      return send(res, 200, { ok: true, ...(selected ? { device: selected } : {}), devices,
+        connected: devices.some(device => device.online),
+        compatibility: pickedRow?.compatibility ?? 'unknown' });
     }
     if (route === 'GET /v1/sessions') return send(res, ...(await handleListSessions(url.searchParams, role, await resolveContext(url))));
     if (route === 'GET /v1/models') return send(res, 200, await callFor(role, await resolveContext(url))(environment => service.models(environment)));

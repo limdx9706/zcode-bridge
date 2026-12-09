@@ -307,3 +307,26 @@ test('目标存储：凭据校验、身份推导、旧版单凭据迁移、默�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// F2（0.8.3）：zcode_list_devices 的兼容性——逐行读桌面版本（meta.version 同源的
+// snap.desktopAppVersion），顶层取所选设备（device 参数命中）否则 is_default 行。
+test('F2 devices 兼容性：A 有版本 → supported；B 无版本 → unknown；顶层随所选/is_default 行', async () => {
+  const stack = await startControlledStack({ devices: [
+    { ...deviceA, bootstrapExtras: { desktopAppVersion: '4.2.0' } },
+    { ...deviceB }, // 未带版本：compatibility 应为 unknown（不再恒 unknown 的是有版本那台）
+  ] });
+  try {
+    const all = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices');
+    assert.equal(all.status, 200);
+    const rowA = all.body.devices.find(d => d.device_mid === 'dev-a-mid');
+    const rowB = all.body.devices.find(d => d.device_mid === 'dev-b-mid');
+    assert.equal(rowA.compatibility, 'supported', `A 行（4.2.0）：${JSON.stringify(rowA.meta)}`);
+    assert.equal(rowB.compatibility, 'unknown', 'B 行从未连上/无版本 → unknown');
+    assert.equal(all.body.compatibility, 'supported', '顶层 = is_default 行（A 先登记）');
+    // 显式选 B：顶层随所选行 → unknown
+    const byB = await getJson(stack.baseUrl, stack.tokens.codex, '/v1/devices?device=dev-b-mid');
+    assert.equal(byB.status, 200);
+    assert.equal(byB.body.device?.deviceMid, 'dev-b-mid');
+    assert.equal(byB.body.compatibility, 'unknown', '顶层 = 所选设备行（B）');
+  } finally { await stack.stop(); }
+});
