@@ -506,3 +506,43 @@ goalActive:      boolean     // snapshot.goal?.status 为 'active' 或 'verifyin
 - `workflowRuns` 形状本期未取证，未纳入在途判定（§8.11 明确不纳入）。
 - `zcode_read_session` 的 rowsRange 分页读取未做（§8.11 R18-6 只要求记已知限制）。
 - 0.8.3 生产部署由 Codex 执行并用修好的 `upgrade` 命令做 F1–F9 的真实服务器验证；`zcode_hub_update(action: deploy)` 打真实服务器的路径仍未实测（单测全注入），生产首用建议先 `--check` / `--dry-run`。
+
+## 8.14 0.8.3 独立验收与生产验证（2026-12-09）
+
+验收基线 4f70187，补充修复 75c8aee。审核覆盖 R18、F1–F9 的提交与实现、ZCode 最终交付和本机 Codex JSONL 执行记录。
+
+### 完成判据与调用纪律
+
+- completed 必须成功读取权威快照并确认没有需要等待的后台工作；快照失败、无效或超时保持等待。回合成功或文字静默不能替代此判据。
+- background checkpoint 仅在 waiting_on=background 时触发，长前台任务不受该阈值影响。
+- bridge 分片回执的 elapsed_ms 是本次调用累计时间，wait_budget_ms 是调用方总预算。
+- upgrade 远端路径按 shell 参数引用；release-cleanup 使用 sudo -n，存在但执行失败与脚本不存在分别报告。
+- 本任务之前的执行记录显示：旧句柄返回 boundary-scrolled-out 后，调用方改用了 sleep + read_session，并且在定时命令尚未退出时就读取会话。工具的 yield 只是暂时返回控制权，不是计时结束，也不是远端完成。后续正常路径只使用 send → 一次 zcode_wait；unknown 只表示追踪失败，不能据此宣称任务结束或重新发送进度插话获取新句柄。
+- 已将上述完成判据覆盖进测试，原有允许静默兜底 completed 的测试改为保持 working。独立全量回归 **252/252，exit 0，74.4s**。输入行滚动 120 行、窗口仅 40 行的续追为受控测试证据；本次没有宣称该路径另做了生产长输出测试。
+
+### 升级工具真实执行
+
+从 /Users/lidongxin/Desktop/ydt 执行 bridge CLI（不在 bridge 仓库 cwd）：
+upgrade --check 正确报告 local=0.8.3 / hub=0.8.2 / desktop=4.2.0；
+upgrade --dry-run --yes 返回 15 项待变更（排除凭据和 data）；
+upgrade --yes 返回 deployed=true，rsync / deploy.sh / healthz / release-cleanup 全部 ok。
+线上 hub=0.8.3，容器 healthy，桌面 4.2.0 connected，系统盘余 1.8G；回滚镜像 rollback-20261209-v082。
+
+### Codex 原生工具真实链路
+
+operation_id = op_9b9ba2c1a0875f7406ac3484。只发送一次：后台 sleep 320，启动后结束回合，后台完成通知唤醒后回复。
+随后只调用 **一次 zcode_wait(timeout_ms=10800000)**，实测阻塞 **350076ms**。
+等待期间没有 read_session、重新发送或 guide 插话。执行环境的 wait(cell_id) 仅挂回同一个尚未完成的工具调用，不触发新的 ZCode MCP 请求。
+
+后台 startedAt=1796801981954、endedAt=1796802301795（319841ms）。
+首个助手回合结束时没有提前返回；后台结束后自动唤醒，最终返回：
+status=completed、wait_timed_out=false、turns=2、result.text=R18后台续跑验收通过。
+生产证据保存本地 .local/r18-live-acceptance.json。
+完成后一次 read_session 核对：只有一条探针用户输入，助手启动回执及唤醒后最终回复；会话 idle。
+
+### 客户端版本与证据边界
+
+当前 Codex 常驻 MCP 进程在升级前已启动：本次原生回执的 elapsed_ms=109984 / wait_budget_ms=240000 仍是旧客户端末片统计。350076ms 为外层工具调用的墙钟计时，不能把末片值当总耗时。
+新启动 CLI 读取同一句柄的缓存结果，elapsed_ms=186、wait_budget_ms=10800000，正确表示该次缓存读取耗时与预算。重新加载 MCP 后新客户端描述及累计统计生效；本次后台续跑等待已经通过，无须为等待本身重启服务端。
+
+resultPending 的消费识别依赖助手行与 endedAt 的时间关系，turns 是估计字段；它们不能证明任意业务验收已通过。completed 后仍需验收交付。持续服务进程、未消费结果等按 checkpoint/stalled 返回可续等状态，不承诺所有工具调用永不提前返回。
