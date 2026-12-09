@@ -4,6 +4,9 @@
   "description": "ZCode desktop conversations as a portable CLI and stdio MCP server, with direct relay and shared hub transports.",
   "type": "module",
   "license": "AGPL-3.0-only",
+  "repository": { "type": "git", "url": "git+https://github.com/limdx9706/zcode-bridge.git" },
+  "bugs": { "url": "https://github.com/limdx9706/zcode-bridge/issues" },
+  "homepage": "https://github.com/limdx9706/zcode-bridge#readme",
   "engines": {
     "node": ">=22"
   },

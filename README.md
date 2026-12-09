@@ -6,11 +6,12 @@
 
 ## 安装与登录
 
-需要 Node.js 22 或更新版本、已开启 Web 远程控制的 ZCode 桌面端，以及 Chrome。当前提供源码和可安装 tarball：
+需要 Node.js 22 或更新版本、已开启 Web 远程控制的 ZCode 桌面端，以及 Chrome。源码在 [GitHub](https://github.com/limdx9706/zcode-bridge)（AGPL-3.0），没有运行时 npm 依赖：克隆后可直接运行 `node bin/zcode-remote.mjs`，也可打包安装：
 
 ```sh
-npm pack
-npm install --global ./zcode-bridge-0.3.0.tgz
+git clone https://github.com/limdx9706/zcode-bridge.git
+cd zcode-bridge
+npm pack && npm install --global ./zcode-bridge-*.tgz
 zcode-bridge login --link '<从 ZCode 桌面端复制的官方远控链接>'
 zcode-bridge status --transport direct
 ```

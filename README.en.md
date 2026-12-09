@@ -5,8 +5,9 @@ A portable CLI and stdio MCP server for existing ZCode desktop conversations. Us
 ## Install from the source package
 
 ```sh
-npm pack
-npm install --global ./zcode-bridge-0.3.0.tgz
+git clone https://github.com/limdx9706/zcode-bridge.git
+cd zcode-bridge
+npm pack && npm install --global ./zcode-bridge-*.tgz
 zcode-bridge login --link '<official desktop remote-control URL>'
 zcode-bridge mcp-config --transport direct
 ```
