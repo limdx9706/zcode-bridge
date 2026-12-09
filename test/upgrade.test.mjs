@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { desktopCompatibility, compareVersions, updateStatus, SUPPORTED_DESKTOP } from '../lib/compat.mjs';
-import { verifyTarget, collectUpgradeStatus, runUpgrade, localVersion, repoRoot, SYNC_ITEMS } from '../lib/upgrade.mjs';
+import { createHash } from 'node:crypto';
+import { verifyTarget, collectUpgradeStatus, runUpgrade, localVersion, repoRoot, SYNC_ITEMS,
+  sha256Fingerprint, sshPreflight } from '../lib/upgrade.mjs';
 import { createBridge } from '../lib/bridge.mjs';
 const require_localVersion = localVersion;
 
@@ -18,6 +20,8 @@ const okFetch = ({ hubVersion = '0.8.1', desktopVersion = '4.2.0', status }) => 
 };
 const failFetch = async () => { throw new Error('fetch failed'); };
 const HUB = { hubUrl: 'https://hub.example', adminToken: 'admin-token-1' };
+/** R19-D：测试用 preflight 桩（离线——绝不起真实 ssh）。 */
+const okPreflight = async () => sha256Fingerprint('admin-token-1');
 
 test('U5 compat：supported / unverified / unsupported / unknown 与版本比较', () => {
   assert.deepEqual(SUPPORTED_DESKTOP, { '4.1': 'supported', '4.2': 'supported' });
@@ -89,11 +93,12 @@ test('F1/F6 deploy：rsync 源为仓库根绝对路径且 spawn 固定 cwd；四
     }
     throw new Error(`unexpected ${p}`);
   };
-  const out = await runUpgrade({ ...HUB, localVersion: '0.8.2', fetcher, exec, skipConfirm: true, timeoutSec: 30 });
+  const out = await runUpgrade({ ...HUB, localVersion: '0.8.2', fetcher, exec, preflight: okPreflight, skipConfirm: true, timeoutSec: 30 });
   assert.equal(out.deployed, true);
   assert.equal(out.hub, '0.8.2');
   assert.equal(out.cleanup?.ok, true, 'F6：release-cleanup 已执行');
-  assert.equal(out.steps.filter(s => s.ok).length, 4, 'rsync / deploy.sh / 健康检查 / release-cleanup 四步都成功');
+  assert.equal(out.steps.filter(s => s.ok).length, 5, 'preflight / rsync / deploy.sh / 健康检查 / release-cleanup 五步都成功');
+  assert.equal(out.steps[0].name, 'preflight', 'R19-D：preflight 是第一步');
   const [rsyncCall, sshCall, cleanupCall] = calls;
   const rsyncArgv = rsyncCall.argv;
   assert.equal(rsyncArgv[0], 'rsync');
@@ -137,7 +142,7 @@ test('F3/F5：--yes 不放行降级（须 --allow-downgrade）；版本一致 --
     exec: async argv => { calls += 1;
       if (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? '')) deployedNow = true;
       return { code: 0, stdout: '', stderr: '' }; },
-    skipConfirm: true, allowDowngrade: true, timeoutSec: 30 });
+    skipConfirm: true, allowDowngrade: true, preflight: okPreflight, timeoutSec: 30 });
   assert.equal(downgraded.deployed, true, 'F3：--allow-downgrade 放行降级部署');
   assert.ok(calls >= 2, `降级部署执行了 rsync+ssh（${calls} 次命令）`);
   // 版本一致：默认 already-up-to-date 零命令；force=true 强制重部署
@@ -150,7 +155,7 @@ test('F3/F5：--yes 不放行降级（须 --allow-downgrade）；版本一致 --
   assert.equal(execCalls, 0, '无需部署时零命令执行');
   const forced = await runUpgrade({ ...HUB, localVersion: '0.8.1',
     fetcher: okFetch({ hubVersion: '0.8.1' }), exec: async () => ({ code: 0, stdout: '', stderr: '' }),
-    skipConfirm: true, force: true, timeoutSec: 30 });
+    skipConfirm: true, force: true, preflight: okPreflight, timeoutSec: 30 });
   assert.equal(forced.deployed, true, 'F5：force 强制重部署');
 });
 
@@ -158,7 +163,7 @@ test('F9 dry-run：目标校验 + rsync -azn --itemize-changes 预览，不执�
   const calls = [];
   const exec = async argv => { calls.push(argv); return { code: 0, stdout: 'f lib/foo.mjs\nf hub/server.mjs\n', stderr: '' }; };
   const out = await runUpgrade({ ...HUB, localVersion: '0.8.2',
-    fetcher: okFetch({ hubVersion: '0.8.1' }), exec, skipConfirm: true, dryRun: true });
+    fetcher: okFetch({ hubVersion: '0.8.1' }), exec, preflight: okPreflight, skipConfirm: true, dryRun: true });
   assert.equal(out.action, 'dry-run');
   assert.equal(out.deployed, false);
   assert.deepEqual(out.changes, ['f lib/foo.mjs', 'f hub/server.mjs']);
@@ -175,7 +180,8 @@ test('U4 deploy 远端失败 / 目标校验失败 / cleanup 不存在只标注',
     ? { code: 0, stdout: '', stderr: '' }
     : { code: 1, stdout: '', stderr: 'deploy boom' };
   await assert.rejects(runUpgrade({ ...HUB, localVersion: '0.8.2',
-    fetcher: okFetch({ hubVersion: '0.8.1' }), exec: flakyExec, skipConfirm: true, timeoutSec: 30 }),
+    fetcher: okFetch({ hubVersion: '0.8.1' }), exec: flakyExec, preflight: okPreflight,
+    skipConfirm: true, timeoutSec: 30 }),
     error => error.code === 'upgrade-remote-failed');
   // 目标校验失败 → upgrade-incorrect-hub（rsync 都不会执行）
   let execCalls2 = 0;
@@ -199,7 +205,7 @@ test('U4 deploy 远端失败 / 目标校验失败 / cleanup 不存在只标注',
   };
   const out = await runUpgrade({ ...HUB, localVersion: '0.8.3', fetcher: fetcher2,
     exec: async argv => { if (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? '')) deployedNow2 = true; return cleanupExec(argv); },
-    skipConfirm: true, timeoutSec: 30 });
+    preflight: okPreflight, skipConfirm: true, timeoutSec: 30 });
   assert.equal(out.deployed, true, 'cleanup 脚本不存在不回滚部署');
   assert.equal(out.cleanup?.skipped, true);
 });
@@ -236,7 +242,7 @@ test('F3/F9 MCP 面：deploy 永不放行降级（upgrade-downgrade-refused）�
   assert.equal(refused.error, 'upgrade-downgrade-refused');
   // check + dry_run：action 'dry-run' + changes 清单（check 不需要 ZCODE_ALLOW_HUB_DEPLOY）
   const bridge2 = createBridge({ env: {}, config: cfg,
-    fetcher: okFetch({ hubVersion: '0.8.1' }),
+    fetcher: okFetch({ hubVersion: '0.8.1' }), upgradePreflight: okPreflight,
     connect: () => { throw Error('direct forbidden'); } });
   const preview = await bridge2.call('zcode_hub_update', { dry_run: true });
   assert.equal(preview.ok, true, JSON.stringify(preview).slice(0, 200));
@@ -254,14 +260,14 @@ test('R19-A：版本相等/本地较旧时 dry-run 仍返回预览（不走 alre
   };
   // 版本相等：不得返回 alreadyUpToDate，必须是 dry-run 预览
   const equal = await runUpgrade({ ...HUB, localVersion: '0.8.1',
-    fetcher: okFetch({ hubVersion: '0.8.1' }), exec, skipConfirm: true, dryRun: true });
+    fetcher: okFetch({ hubVersion: '0.8.1' }), exec, preflight: okPreflight, skipConfirm: true, dryRun: true });
   assert.equal(equal.action, 'dry-run');
   assert.equal(equal.deployed, false);
   assert.equal(equal.alreadyUpToDate, undefined, '同版本也必须执行只读预览');
   assert.deepEqual(equal.changes, ['f hub/server.mjs']);
   // 本地较旧（降级差异）：允许预览，不触发 upgrade-downgrade-refused
   const older = await runUpgrade({ ...HUB, localVersion: '0.8.0',
-    fetcher: okFetch({ hubVersion: '0.8.2' }), exec, skipConfirm: true, dryRun: true });
+    fetcher: okFetch({ hubVersion: '0.8.2' }), exec, preflight: okPreflight, skipConfirm: true, dryRun: true });
   assert.equal(older.action, 'dry-run');
   assert.equal(older.updateAvailableReason, 'local-older');
   // 不同 cwd：rsync 源为绝对路径且固定 cwd=repoRoot（与调用方进程 cwd 无关）
@@ -297,7 +303,7 @@ test('R19-B：cleanup exec reject / 退出非零 / 脚本缺失 / 成功——de
       throw new Error(`unexpected ${p}`);
     };
     return runUpgrade({ ...HUB, localVersion: localV, fetcher, exec,
-      skipConfirm: true, timeoutSec: 30 });
+      preflight: okPreflight, skipConfirm: true, timeoutSec: 30 });
   };
   // ① exec reject（SSH 中断/超时）：部署结论不变，cleanup.ok=false + error
   const rejected = await run(() => Promise.reject(Object.assign(new Error('ssh: connection reset'), { code: 'upgrade-timeout' })));
@@ -329,4 +335,118 @@ test('R19-B：cleanup exec reject / 退出非零 / 脚本缺失 / 成功——de
     assert.ok(!JSON.stringify(outcome.steps).includes('admin-token-1'), 'steps 不携带凭据');
     assert.ok(!JSON.stringify(outcome.cleanup).includes('admin-token-1'), 'cleanup 不携带凭据');
   }
+});
+
+// R19-D（0.8.4）：SSH preflight——远端部署身份与已配对 hub 的令牌指纹绑定
+test('R19-D/preflight 行：指纹匹配才放行；ssh 主机/remoteDir/令牌脚本形状正确，明文不进 argv', async () => {
+  assert.equal(sha256Fingerprint('abc'), createHash('sha256').update('abc', 'utf8').digest('hex'));
+  const token = 'tok-' + 'x'.repeat(36);
+  const FP = sha256Fingerprint(token);
+  const calls = [];
+  const flipState = { deployed: false };
+  const exec = async argv => {
+    calls.push(argv);
+    if (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? '')) flipState.deployed = true;
+    return { code: 0, stdout: `${FP}\n`, stderr: '' };
+  };
+  const fetcher = async url => {
+    const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+    if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+    if (p === '/v1/admin/status') return { status: 200, json: async () => ({ ok: true,
+      hub: { version: flipState.deployed ? '0.8.4' : '0.8.3' },
+      targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
+    throw new Error(`unexpected ${p}`);
+  };
+  const out = await runUpgrade({ hubUrl: 'https://hub.example', adminToken: token,
+    localVersion: '0.8.4', fetcher,
+    exec, preflight: sshPreflight, skipConfirm: true, timeoutSec: 30 });
+  assert.equal(out.deployed, true, '指纹匹配 → 放行部署');
+  const [preflightArgv, rsyncArgv] = calls;
+  assert.equal(preflightArgv[0], 'ssh');
+  assert.equal(preflightArgv[1], 'tencent');
+  assert.match(preflightArgv[2], /hub\/admin\.token/, '远端读部署目录的令牌文件');
+  assert.match(preflightArgv[2], /sha256sum/, '只回传指纹');
+  assert.ok(!preflightArgv.join(' ').includes(token), '令牌明文不进 argv');
+  assert.ok(!JSON.stringify(out.steps).includes(token), 'steps 不含令牌明文');
+  assert.equal(rsyncArgv[0], 'rsync', 'preflight 在 rsync 之前');
+  assert.equal(out.steps[0].name, 'preflight');
+});
+
+test('R19-D/拒绝路径：指纹不匹配 / 远端文件缺失 / SSH 失败 / 参数注入 → upgrade-incorrect-hub 且零 rsync', async () => {
+  const run = async ({ stdout = '', reject = null, code = 0, ssh = 'tencent', remoteDir = '/opt/zcode-bridge', adminToken = 'admin-token-1' } = {}) => {
+    const execCalls = [];
+    const exec = async argv => {
+      execCalls.push(argv);
+      if (reject) return reject();
+      return { code, stdout, stderr: '' };
+    };
+    const outcome = await runUpgrade({ hubUrl: 'https://hub.example', adminToken, ssh, remoteDir,
+      localVersion: '0.8.4', fetcher: okFetch({ hubVersion: '0.8.3' }),
+      exec, preflight: sshPreflight, skipConfirm: true, timeoutSec: 30 })
+      .then(value => ({ value }), error => ({ error }));
+    return { ...outcome, rsyncCalls: execCalls.filter(argv => argv[0] === 'rsync').length,
+      execCalls: execCalls.length };
+  };
+  // 指纹不匹配（远端是另一台部署）
+  const mismatch = await run({ stdout: `${'0'.repeat(64)}\n` });
+  assert.equal(mismatch.error?.code, 'upgrade-incorrect-hub');
+  assert.match(mismatch.error.message, /不一致/);
+  assert.equal(mismatch.rsyncCalls, 0, '不匹配 → 零 rsync');
+  // 远端文件缺失（MISSING）
+  const missing = await run({ stdout: 'MISSING\n' });
+  assert.equal(missing.error?.code, 'upgrade-incorrect-hub');
+  assert.match(missing.error.message, /缺少管理令牌/);
+  assert.equal(missing.rsyncCalls, 0);
+  // SSH 退出非零
+  const nonzero = await run({ code: 255, stdout: '' });
+  assert.equal(nonzero.error?.code, 'upgrade-incorrect-hub');
+  assert.equal(nonzero.rsyncCalls, 0);
+  // exec reject（连接失败/超时）
+  const rejected = await run({ reject: () => Promise.reject(Object.assign(new Error('timeout'), { code: 'upgrade-timeout' })) });
+  assert.equal(rejected.error?.code, 'upgrade-incorrect-hub');
+  assert.equal(rejected.rsyncCalls, 0);
+  // 参数注入：ssh 主机以 - 开头 / remoteDir 含换行 → 零 exec 调用
+  const injectHost = await run({ ssh: '-oProxyCommand=evil' });
+  assert.equal(injectHost.error?.code, 'upgrade-incorrect-hub');
+  assert.equal(injectHost.execCalls, 0, 'ssh 选项注入在 exec 之前被拒');
+  const injectDir = await run({ remoteDir: '/opt/a\nrm -rf /' });
+  assert.equal(injectDir.error?.code, 'upgrade-incorrect-hub');
+  assert.equal(injectDir.execCalls, 0, 'remoteDir 换行注入在 exec 之前被拒');
+  // 令牌缺失（本地未配对）→ 同样拒绝
+  const noToken = await run({ adminToken: null });
+  assert.equal(noToken.error?.code, 'upgrade-incorrect-hub');
+  assert.equal(noToken.rsyncCalls, 0);
+});
+
+test('R19-D/.env 兜底：admin.token 缺失时读 .env 的 ZCODE_HUB_ADMIN_TOKEN（指纹一致即放行）', async () => {
+  const token = 'env-' + 'y'.repeat(32);
+  const FP = sha256Fingerprint(token);
+  const scripts = [];
+  const exec = async argv => {
+    if (argv[0] === 'ssh') {
+      scripts.push(argv[2]);
+      // 模拟远端只有 .env：脚本里 admin.token 分支返回空 → 用 .env 分支的指纹
+      return { code: 0, stdout: `${FP}\n`, stderr: '' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const flipState = { deployed: false };
+  const fetcher = async url => {
+    const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+    if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+    if (p === '/v1/admin/status') return { status: 200, json: async () => ({ ok: true,
+      hub: { version: flipState.deployed ? '0.8.4' : '0.8.3' },
+      targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
+    throw new Error(`unexpected ${p}`);
+  };
+  const exec2 = async argv => {
+    if (argv[0] === 'ssh' && /deploy\.sh/.test(argv[2] ?? '')) flipState.deployed = true;
+    return exec(argv);
+  };
+  const outcome = await runUpgrade({ hubUrl: 'https://hub.example', adminToken: token,
+    localVersion: '0.8.4', fetcher,
+    exec: exec2, preflight: sshPreflight, skipConfirm: true, timeoutSec: 30 })
+    .then(value => value, error => ({ error }));
+  assert.equal(outcome.deployed, true, '.env 兜底路径指纹一致 → 放行');
+  assert.match(scripts[0], /ZCODE_HUB_ADMIN_TOKEN=/, '脚本包含 .env 分支');
 });
