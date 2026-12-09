@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildBasicRows } from '../../fixtures/snapshot-builders.mjs';
 import { createFixtureChannels } from '../../fixtures/fixture-services.mjs';
+import { TOOL_NAMES } from '../../../lib/bridge.mjs';
 
 const MCP_BIN = fileURLToPath(new URL('../../../bin/zcode-remote.mjs', import.meta.url));
 
@@ -286,8 +287,15 @@ export default [
         const call = mcpSession(child);
         const init = await call('initialize', { protocolVersion: '2025-06-18' });
         const list = await call('tools/list');
-        t.ev.observe('j09.mcpTools', list.result?.tools?.length);
-        if (list.result?.tools?.length !== 11) throw new Error(`stdio tools/list 数量 ${list.result?.tools?.length}`);
+        // 工具清单与 lib/bridge.mjs 的 TOOL_NAMES 精确对齐（少一个、多一个、名字不同都算失败）
+        const expectedTools = [...TOOL_NAMES].sort();
+        const listedTools = (list.result?.tools ?? []).map(tool => tool.name).sort();
+        t.ev.observe('j09.mcpTools', listedTools.length);
+        if (JSON.stringify(listedTools) !== JSON.stringify(expectedTools)) {
+          const missing = expectedTools.filter(name => !listedTools.includes(name));
+          const extra = listedTools.filter(name => !expectedTools.includes(name));
+          throw new Error(`stdio tools/list 与 TOOL_NAMES 不一致（缺:${missing} 多:${extra}）`);
+        }
         const listed = JSON.parse((await call('tools/call', { name: 'zcode_list_devices', arguments: {} })).result.content[0].text);
         t.ev.observe('j09.mcpDevicesOk', listed.ok === true && listed.devices?.length >= 1);
         if (listed.ok !== true) throw new Error('stdio zcode_list_devices 失败');
