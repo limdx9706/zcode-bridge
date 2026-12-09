@@ -279,7 +279,8 @@ test('R15 无进展降级：连续 3 个 chunk 指纹无变化 → unknown（no-
     } }),
   });
   const op = hubEngine.register({ session_id: 'sess_np', workspace: '/w', input_id: 'cmd-np', confirmed: true });
-  const stop = hubEngine.startSweeper({ intervalMs: 25, chunkMs: 150 });
+  // R17：no-progress 还需「距上次真实进展 ≥ noProgressMinMs」——测试里给小阈值快速触发
+  const stop = hubEngine.startSweeper({ intervalMs: 25, chunkMs: 150, noProgressMinMs: 300 });
   try {
     const deadline = Date.now() + 6000;
     let entry = null;

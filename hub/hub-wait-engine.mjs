@@ -2,7 +2,7 @@
 // 可独立导入测试；server.mjs 用 contextFor 注入目标解析。
 // P3（0.8.0）：startSweeper 后台推进器——无调用方挂等也把 working 操作推进到终态并落盘
 //（调用方断开重连秒回、tasks/get 与 GET /v1/operations/:id 直读缓存快照）。间隔 ZCODE_WAIT_SWEEP_MS。
-import { waitSweepIntervalMs } from '../lib/execution-wait.mjs';
+import { waitSweepIntervalMs, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 
 export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {}) {
   // 按句柄登记目标构造读者（wait 与 sweeper 共用一份路由逻辑）
@@ -17,33 +17,53 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
   };
   let sweeperTimer = null;
   let sweeping = false;
-  // R15：无进展指纹——同一 op 连续 3 个 chunk 这些字段全无变化 → 标 unknown（no-progress），
-  // 不无限重试。仅对「没有 waiter 在驱动」的孤儿条目计数（workingOperationIds 已排除 inflight），
-  // 客户端正在挂等（inflight 驱动中）的条目永不进入此逻辑。
+  // R15/R17：无进展降级。指纹含 fresh 内容信号（条数/末条 id/末条状态）与分类字段，但**不含
+  // _stableCount**（静默重复计数的变化不算进展——流式任务里它被反复重置，曾致活任务被误判）。
+  // 判定条件（R17-3）：连续 NO_PROGRESS_CHUNKS 个 chunk 指纹不变 **且** 距上次真实进展
+  // （entry._lastProgressAt，writeBack 随 fresh 变化刷新）≥ ZCODE_WAIT_NO_PROGRESS_MS（默认 10 分钟）。
   const NO_PROGRESS_CHUNKS = 3;
+  const noProgressMinMs = () => {
+    const raw = Number(process.env.ZCODE_WAIT_NO_PROGRESS_MS);
+    return Number.isInteger(raw) && raw > 0 ? raw : 600_000;
+  };
   const noProgressCounts = new Map();
   const progressFingerprint = entry =>
-    `${entry.state}|${entry._classifyTimeouts ?? ''}|${entry._classifyCapMs ?? ''}|${entry._stableCount ?? ''}|${entry.verdict_source ?? ''}`;
-  const sweepOnce = async ({ chunkMs }) => {
+    `${entry.state}|${entry._classifyTimeouts ?? ''}|${entry._classifyCapMs ?? ''}|${entry.verdict_source ?? ''}|${entry._freshCount ?? ''}|${entry._freshLastId ?? ''}|${entry._freshLastStatus ?? ''}`;
+  const sweepOnce = async ({ chunkMs, noProgressMinMs: minProgressMs = noProgressMinMs(), maxTrackMs = waitMaxBudgetMs() } = {}) => {
     if (sweeping) return; // 上轮未结束不重入（大量长任务时防止 tick 堆积）
     sweeping = true;
     try {
       // workingOperationIds 已排除正在被 waiter 驱动（inflight）的条目；单条失败不阻断其余。
       // R15：按注册先后倒序（新 op 优先，created_seq 决胜同毫秒）——旧僵尸条目不再排在新 op 前面拖死整轮推进。
+      const inflight = new Set(waitEngine.inflightOperationIds());
       const ordered = waitEngine.workingOperationIds()
         .map(id => waitEngine.get(id))
         .filter(Boolean)
         .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0) || (b.created_seq ?? 0) - (a.created_seq ?? 0))
         .map(entry => entry.operation_id);
       for (const operationId of ordered) {
+        // R17-2：竞态防御——取集合与本条目处理之间的窗口里若有 waiter 开始驱动，跳过本 tick：
+        // 客户端挂等中的条目绝不参与 no-progress 计数（ sweeper 自己驱动造成的 inflight 不影响
+        // 「驱动前/驱动后」指纹比较的既有结构）。
+        if (inflight.has(operationId) || waitEngine.inflightOperationIds().includes(operationId)) continue;
         const entry = waitEngine.get(operationId);
         if (!entry) continue;
+        // R17-3 上限保护：单个句柄自 created_at 起最长追踪 3 小时（与 ZCODE_WAIT_MAX_MS 同源），
+        // 超时转 unknown/stale（不是 completed——追踪超时不代表执行完成）。
+        if (Date.now() - (entry.created_at ?? 0) >= maxTrackMs) {
+          waitEngine.markUntracked(operationId, 'stale');
+          noProgressCounts.delete(operationId);
+          continue;
+        }
         const fingerprint = progressFingerprint(entry);
         try { await waitEngine.wait(readersFor(entry), operationId, { budgetMs: chunkMs }); }
         catch { /* 读取失败下轮再试 */ }
         const after = waitEngine.get(operationId);
         if (!after || after.state !== 'working') { noProgressCounts.delete(operationId); continue; }
-        if (progressFingerprint(after) === fingerprint) {
+        const lastProgressAt = after._lastProgressAt ?? after.created_at ?? Date.now();
+        const stagnant = progressFingerprint(after) === fingerprint
+          && Date.now() - lastProgressAt >= minProgressMs;
+        if (stagnant) {
           const count = (noProgressCounts.get(operationId) ?? 0) + 1;
           noProgressCounts.set(operationId, count);
           if (count >= NO_PROGRESS_CHUNKS) {
@@ -69,9 +89,9 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
      *  R14：chunkMs 默认 30000——真实桌面实测 readHistory ≈3s、readState（attach→detail）≈4.7–5.6s，
      *  首次推进还含 cap 阶梯（2000/4000 超时）与轮询退避，一轮完整推进 ≈10–25s；chunk 必须
      *  容得下它，否则条目永远推进不到终态（调用方重连无法秒回缓存）。 */
-    startSweeper({ intervalMs = waitSweepIntervalMs(), chunkMs = 30000 } = {}) {
+    startSweeper({ intervalMs = waitSweepIntervalMs(), chunkMs = 30000, noProgressMinMs, maxTrackMs } = {}) {
       this.stopSweeper();
-      sweeperTimer = setInterval(() => { void sweepOnce({ chunkMs }).catch(() => {}); }, intervalMs);
+      sweeperTimer = setInterval(() => { void sweepOnce({ chunkMs, noProgressMinMs, maxTrackMs }).catch(() => {}); }, intervalMs);
       sweeperTimer.unref?.();
       return () => this.stopSweeper();
     },

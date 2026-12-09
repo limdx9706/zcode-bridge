@@ -241,3 +241,20 @@ R14 本身通过；R15 修复后复验 sweeper 的「推进后秒回」在不清
 单次 `zcode_wait(timeout_ms=10800000)` 阻塞等 ZCode 完成 R15 修复：**249s** 返回 `completed`，result 内含完整交付文本（提交号、测试结果、逐项自验），`verdict_source: null`。过程中无轮询、无读历史。
 
 R14 + R15 通过。「一次调用阻塞到任务完成再退出」与「sweeper 后台推进、重连秒回」在生产上均成立。
+
+## 8.7 R17：sweeper no-progress 误判活任务（2026-12-09，0.8.2）
+
+**现象（生产）**：用户发起 0.8.2 任务后用 `zcode_wait` 挂等，会话持续正常干活（工具连续执行、status=running），约 10 分钟后等待引擎返回 `unknown / unknown_reason: no-progress`——任务活着，引擎却放弃了跟踪。
+
+**根因（两个）**：
+1. `progressFingerprint` 只含 `state|_classifyTimeouts|_classifyCapMs|_stableCount|verdict_source`。流式任务输出持续变化会把 `_stableCount` 反复重置，指纹跨 chunk 恒定 → 被判 no-progress。「本次输入之后有没有真实进展」的信号（fresh 消息数/末条 id/末条状态）完全没进指纹。
+2. 注释声称 inflight 排除，但 R16 分片续等的片间空窗（两个 240s HTTP 片之间 hub 侧 inflight 短暂为空）让「正在被 waiter 驱动」的条目也进了 sweeper 的 no-progress 计数。
+
+**修复**：
+- 引擎 `writeBack` 暴露 fresh 进展信号：`entry._freshCount/_freshLastId/_freshLastStatus/_freshSig`，内容变化即刷新 `entry._lastProgressAt`（真实进展锚点）。
+- 指纹改为 `state|_classifyTimeouts|_classifyCapMs|verdict_source|_freshCount|_freshLastId|_freshLastStatus`——**不含 `_stableCount`**（静默重复计数的变化不算进展）。
+- 判定加双条件：连续 3 chunk 指纹不变 **且** 距 `_lastProgressAt` ≥ `ZCODE_WAIT_NO_PROGRESS_MS`（默认 600000）。
+- 引擎新增 `inflightOperationIds()`；sweeper 每条目处理前跳过 inflight（竞态防御），保持「驱动前/后」指纹比较。
+- 上限保护：句柄自 `created_at` 起追踪超过 `waitMaxBudgetMs()`（3h）→ `unknown/stale`，绝不冒充 completed。
+
+**证据**：`test/wait-no-progress.test.mjs` 4 条——a) fresh 每轮变化 + 阈值 100ms × 30 chunk 仍 working；b) 真静默 + 权威 running，`_stableCount` 确实变化但指纹不算进展，超阈值转 no-progress；c) 客户端挂等 1.2s（阈值 100ms）不被计数；d) created_at 拨回 4h → stale。修复前同形的 R15 用例（静态内容 + running）会把活任务误判；修复后 R15 用例需显式传小 `noProgressMinMs` 才触发（语义 = 真静默才降级）。
