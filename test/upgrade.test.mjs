@@ -271,3 +271,62 @@ test('R19-A：版本相等/本地较旧时 dry-run 仍返回预览（不走 alre
   // 零写操作：没有 deploy.sh、没有 cleanup（只有 rsync 预览这一类命令）
   assert.equal(calls.length, 2, `共两次调用（相等/降级各一次预览）：${calls.length}`);
 });
+
+// R19-B（0.8.4）：cleanup 异常不改变部署结论——exec rejects / 退出非零 / 脚本缺失 / 成功 四态
+test('R19-B：cleanup exec reject / 退出非零 / 脚本缺失 / 成功——deployed 均为 true，cleanup 分别标注', async () => {
+  const make = cleanupExec => async url => {
+    const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+    if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+    if (p === '/v1/admin/status') return { status: 200, json: async () => ({ ok: true,
+      hub: { version: cleanupExec.localV }, targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
+    throw new Error(`unexpected ${p}`);
+  };
+  const run = async (cleanupBehavior) => {
+    let deployedNow = false;
+    const localV = '0.8.4';
+    const exec = async argv => {
+      if (argv[0] === 'rsync') return { code: 0, stdout: '', stderr: '' };
+      if (/deploy\.sh/.test(argv[2] ?? '')) { deployedNow = true; return { code: 0, stdout: '', stderr: '' }; }
+      return cleanupBehavior(exec);
+    };
+    const fetcher = async url => {
+      const p = String(url).replace(/^https?:\/\/[^/]+/, '');
+      if (p === '/healthz') return { status: 200, json: async () => ({ ok: true }) };
+      if (p === '/v1/admin/status') return { status: 200, json: async () => ({ ok: true,
+        hub: { version: deployedNow ? localV : '0.8.3' }, targets: [{ upstream: { desktopAppVersion: '4.2.0' } }] }) };
+      throw new Error(`unexpected ${p}`);
+    };
+    return runUpgrade({ ...HUB, localVersion: localV, fetcher, exec,
+      skipConfirm: true, timeoutSec: 30 });
+  };
+  // ① exec reject（SSH 中断/超时）：部署结论不变，cleanup.ok=false + error
+  const rejected = await run(() => Promise.reject(Object.assign(new Error('ssh: connection reset'), { code: 'upgrade-timeout' })));
+  assert.equal(rejected.deployed, true, 'exec reject 不得把成功部署报成失败');
+  assert.equal(rejected.cleanup.ok, false);
+  assert.equal(rejected.cleanup.error, 'cleanup-timeout');
+  const rejectedPlain = await run(() => Promise.reject(new Error('spawn ENOENT')));
+  assert.equal(rejectedPlain.deployed, true);
+  assert.equal(rejectedPlain.cleanup.ok, false);
+  assert.match(rejectedPlain.cleanup.error, /ENOENT/);
+  // ② 退出非零：deployed:true，cleanup.ok=false + exitCode
+  const nonzero = await run(() => ({ code: 3, stdout: '', stderr: 'cleanup boom' }));
+  assert.equal(nonzero.deployed, true);
+  assert.equal(nonzero.cleanup.ok, false);
+  assert.equal(nonzero.cleanup.exitCode, 3);
+  assert.equal(nonzero.cleanup.skipped, false);
+  // ③ 脚本缺失：deployed:true，cleanup.skipped=true
+  const missing = await run(() => ({ code: 0, stdout: 'release-cleanup-not-found\n', stderr: '' }));
+  assert.equal(missing.deployed, true);
+  assert.equal(missing.cleanup.skipped, true);
+  assert.equal(missing.cleanup.ok, false);
+  // ④ 成功：cleanup.ok=true
+  const ok = await run(() => ({ code: 0, stdout: 'cleaned\n', stderr: '' }));
+  assert.equal(ok.deployed, true);
+  assert.equal(ok.cleanup.ok, true);
+  assert.equal(ok.cleanup.skipped, false);
+  // steps 里的清理环节不携带凭据
+  for (const outcome of [rejected, nonzero, missing, ok]) {
+    assert.ok(!JSON.stringify(outcome.steps).includes('admin-token-1'), 'steps 不携带凭据');
+    assert.ok(!JSON.stringify(outcome.cleanup).includes('admin-token-1'), 'cleanup 不携带凭据');
+  }
+});
