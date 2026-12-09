@@ -402,6 +402,10 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         pendingInteractions: task?.pendingInteractions ?? [],
         seq,
         revision: seq,
+        // R18-1：在途工作（detail 快照与 initial 快照同源）
+        backgroundWorks: task?.backgroundWorks ?? [],
+        subagents: task?.subagents ?? { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
+        goal: task?.goal ?? null,
       }),
     }), { deliveryKind, only });
   };
@@ -468,6 +472,28 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     task.pendingInteractions = (task.pendingInteractions ?? []).filter(item => item.interactionId !== interactionId);
     state.updateState?.(sessionId, { pendingInteractions: task.pendingInteractions });
     return true;
+  };
+
+  // R18-1：在途工作注入（形状照 8.10 地面真相）。只覆盖给出的键；backgroundWorks 条目
+  // {workId, kind, title, status, startedAt, endedAt?, cancellable}；subagentsRunning 是在跑子代理数组；
+  // goal 是完整 goal 对象（传 null 表示无 Goal）。快照与 state.updated 同步生效（detail 立即可读）。
+  state.setBackground = (sessionId, { backgroundWorks, subagentsRunning, goal } = {}) => {
+    const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
+    if (!task) throw new Error(`setBackground: task ${sessionId} 不存在`);
+    if (backgroundWorks !== undefined) task.backgroundWorks = backgroundWorks;
+    if (subagentsRunning !== undefined) {
+      task.subagentsRunning = subagentsRunning;
+      task.subagents = { revision: (task.subagents?.revision ?? 0) + 1,
+        childSessionIds: subagentsRunning.map(row => row?.childSessionId ?? `sub-${Math.random().toString(36).slice(2, 8)}`),
+        running: subagentsRunning, endedTotal: task.subagents?.endedTotal ?? 0 };
+    }
+    if (goal !== undefined) task.goal = goal;
+    state.updateState?.(sessionId, {
+      ...(backgroundWorks !== undefined ? { backgroundWorks: task.backgroundWorks } : {}),
+      ...(subagentsRunning !== undefined ? { subagents: task.subagents } : {}),
+      ...(goal !== undefined ? { goal: task.goal } : {}),
+    });
+    return { backgroundWorks: task.backgroundWorks ?? [], subagents: task.subagents, goal: task.goal ?? null };
   };
 
   /** 追加一条助手回复行（不新增用户行），用于"已受理输入稍后回复"的时序。 */

@@ -20,6 +20,12 @@ export function buildConversationSnapshot(sessionId, {
   logEpoch = 'fixture-epoch-1',
   seq = 1,
   revision = 1,
+  // R18-1（形状照 8.10 地面真相）：backgroundWorks 条目 {workId, kind, title, status:
+  // running|resultPending|failed|cancelled, startedAt, endedAt?, cancellable, anchorRowId?}；
+  // subagents.running 是在跑子代理数组；goal.status 含 active/verifying 等。
+  backgroundWorks = [],
+  subagents = { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
+  goal = null,
 } = {}) {
   const running = phase === 'running';
   const allowed = { allowed: true };
@@ -63,9 +69,9 @@ export function buildConversationSnapshot(sessionId, {
     queue: { items: [], autoDrain: true },
     pendingInteractions,
     pendingCommands: [],
-    backgroundWorks: [],
-    subagents: { revision: 0, childSessionIds: [], running: [], endedTotal: 0 }, // 真实捕获必有
-    goal: null,
+    backgroundWorks,
+    subagents,
+    goal,
     plan: null,
     workspaceHookAdmission: null,
     workspaceMcpAdmission: null,
