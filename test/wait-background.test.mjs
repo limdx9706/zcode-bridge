@@ -175,3 +175,158 @@ test('R18-4：输入行从未出现过、基准行也不在窗口 → 仍转 unk
   assert.equal(outcome.status, 'unknown');
   assert.equal(outcome.unknown_reason, 'boundary-scrolled-out');
 });
+
+// ---- R18-2：完成判据绑定在途工作 ----
+
+test('R18-2/a-引擎：回合结束 + 后台 running → 不结算（waiting_on=background）；后台清空 → completed', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18a', workspace: '/w', input_id: 'cmd-a',
+    after_message_id: 'old', confirmed: true });
+  const history = [
+    row('u', 'user', '跑任务', { created: 1000, sourceCommandId: 'cmd-a' }),
+    row('a1', 'assistant', '回合回复', { created: 1010, completed: 1020 }),
+  ];
+  const state = { running: false, background: [{ workId: 'w1', kind: 'bash', status: 'running',
+    title: '探针', startedAt: 1005 }] };
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: history }),
+    readState: async () => ({ running: state.running, phase: null, lastError: null, pending: [],
+      background: state.background, subagentsRunning: 0, goalActive: false }),
+  };
+  const first = await engine.wait(readers, handle.operation_id, { budgetMs: 500 });
+  assert.equal(first.status, 'working', `回合结束但后台仍在跑：不得 completed（${JSON.stringify(first).slice(0, 150)}）`);
+  const entry = engine.get(handle.operation_id);
+  assert.equal(entry.state, 'working');
+  assert.equal(entry.waiting_on, 'background');
+  assert.deepEqual(entry.background.map(item => item.kind), ['bash']);
+  assert.ok(entry.turn_ended_at > 0, '连续等后台的锚点已落');
+  state.background = []; // 后台结束（无唤醒需求）
+  const second = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(second.status, 'completed');
+  assert.equal(second.result?.text, '回合回复', '结果取 fresh 窗口最后一条助手正文');
+});
+
+test('R18-2/h：回合失败（phase=error）时带着 running 后台 → 直接结算 failed，background 照实入档', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18h', workspace: '/w', input_id: 'cmd-h',
+    after_message_id: 'old', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-h' }),
+      row('a1', 'assistant', '中途失败', { created: 1010, completed: 1020 })] }),
+    readState: async () => ({ running: false, phase: 'error', lastError: 'boom', pending: [],
+      background: [{ workId: 'w-run', kind: 'bash', status: 'running', title: '遗留后台', startedAt: 1008 }],
+      subagentsRunning: 0, goalActive: false }),
+  };
+  const outcome = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(outcome.status, 'failed', '失败是明确结论，不看在途工作');
+  assert.equal(outcome.last_error, 'boom');
+  const entry = engine.get(handle.operation_id);
+  assert.deepEqual(entry.backgroundHistory.map(item => item.workId), ['w-run'], '当时观察到的 background 已入档');
+});
+
+test('R18-2/f：resultPending 已被助手行消费（行跨过 endedAt）→ 视为已消费，正常完成（探针 2 形态）', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18f', workspace: '/w', input_id: 'cmd-f',
+    after_message_id: 'old', confirmed: true });
+  const readers = {
+    // a2 跨过 endedAt=2000（created 1990 ≤ 2000 ≤ completed 2010）→ 唤醒回合已处理结果
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-f' }),
+      row('a1', 'assistant', '回合回复', { created: 1010, completed: 1020 }),
+      row('a2', 'assistant', '唤醒回合已处理后台结果', { created: 1990, completed: 2010 })] }),
+    readState: async () => ({ running: false, phase: null, lastError: null, pending: [],
+      background: [{ workId: 'w2', kind: 'bash', status: 'resultPending',
+        title: '后台', startedAt: 1005, endedAt: 2000 }],
+      subagentsRunning: 0, goalActive: false }),
+  };
+  const done = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(done.status, 'completed', `后台结果已被唤醒回合消费 → 正常完成：${JSON.stringify(done).slice(0, 150)}`);
+  assert.equal(engine.get(handle.operation_id).waiting_on, undefined, '从未进入等待后台态');
+});
+
+test('R18-2/f-未消费：endedAt 之后窗口里没有任何助手行 → 持续 working 不结算', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18f2', workspace: '/w', input_id: 'cmd-f2',
+    after_message_id: 'old', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-f2' }),
+      row('a1', 'assistant', '回合回复', { created: 1010, completed: 1020 })] }),
+    readState: async () => ({ running: false, phase: null, lastError: null, pending: [],
+      background: [{ workId: 'w3', kind: 'bash', status: 'resultPending', title: '后台',
+        startedAt: 1005, endedAt: 5000 }], // endedAt 在窗口所有行之后：没人消费
+      subagentsRunning: 0, goalActive: false }),
+  };
+  const held = await engine.wait(readers, handle.operation_id, { budgetMs: 400 });
+  assert.equal(held.status, 'working');
+  assert.equal(engine.get(handle.operation_id).waiting_on, 'background');
+});
+
+test('R18-2：subagentsRunning>0 / goalActive → 不结算；清零后完成', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18sub', workspace: '/w', input_id: 'cmd-sub',
+    after_message_id: 'old', confirmed: true });
+  const state = { subagents: 1, goal: true };
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-sub' }),
+      row('a1', 'assistant', '回合回复', { created: 1010, completed: 1020 })] }),
+    readState: async () => ({ running: false, phase: null, lastError: null, pending: [],
+      background: [], subagentsRunning: state.subagents, goalActive: state.goal }),
+  };
+  const held = await engine.wait(readers, handle.operation_id, { budgetMs: 300 });
+  assert.equal(held.status, 'working', '子代理/Goal 在途 → 不结算');
+  state.subagents = 0; state.goal = false;
+  const done = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(done.status, 'completed');
+});
+
+test('R18-2/e：登记前已在跑的后台（startedAt < input_created）不阻塞完成，且被记为 preexisting', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18pre', workspace: '/w', input_id: 'cmd-pre',
+    after_message_id: 'old', confirmed: true });
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-pre' }),
+      row('a1', 'assistant', '回合回复', { created: 1010, completed: 1020 })] }),
+    readState: async () => ({ running: false, phase: null, lastError: null, pending: [],
+      background: [{ workId: 'w-old', kind: 'bash', status: 'running', title: '别人的后台',
+        startedAt: 900 }], // 900 < input_created=1000：不是本操作留下的
+      subagentsRunning: 0, goalActive: false }),
+  };
+  const outcome = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(outcome.status, 'completed', '登记前的后台不阻塞完成');
+  const entry = engine.get(handle.operation_id);
+  assert.deepEqual(entry.preexisting_background?.map(item => item.workId), ['w-old'],
+    '登记前已在运行的后台已入档（信息性）');
+});
+
+test('R18-2/a-引擎：等后台期间出现新行（auto-wake 续接回合）→ 解除等待态、锚点作废；该回合结束后重新判定 → completed（turns=2）', async () => {
+  const engine = withRegistry([], { pollStartMs: 5, pollMaxMs: 10 });
+  const handle = engine.register({ session_id: 'sess_r18wake', workspace: '/w', input_id: 'cmd-w',
+    after_message_id: 'old', confirmed: true });
+  const history = [
+    row('u', 'user', '跑长任务', { created: 1000, sourceCommandId: 'cmd-w' }),
+    row('a1', 'assistant', '回合 A 回复', { created: 1010, completed: 1020 }),
+  ];
+  const state = { background: [{ workId: 'w5', kind: 'bash', status: 'running', title: '后台探针',
+    startedAt: 1005, endedAt: null }] };
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: [...history] }),
+    readState: async () => ({ running: false, phase: null, lastError: null, pending: [],
+      background: state.background, subagentsRunning: 0, goalActive: false }),
+  };
+  const held = await engine.wait(readers, handle.operation_id, { budgetMs: 300 });
+  assert.equal(held.status, 'working');
+  assert.equal(engine.get(handle.operation_id).waiting_on, 'background');
+  // auto-wake 续接回合：唤醒回合的助手行（无输入行）落到切片里，间隙 ≥5s → turns=2
+  history.push(row('a2', 'assistant', '唤醒回合：后台结果已处理，全部通过。', { created: 6520, completed: 6600 }));
+  state.background = [];
+  const done = await engine.wait(readers, handle.operation_id, { budgetMs: 5000 });
+  assert.equal(done.status, 'completed');
+  assert.equal(engine.get(handle.operation_id).turns, 2, `唤醒回合记为新回合（turns 在 R18-6 进回执）：${JSON.stringify(engine.get(handle.operation_id).turns)}`);
+  assert.equal(done.result?.text, '唤醒回合：后台结果已处理，全部通过。', '正文为唤醒回合回复');
+  const entry = engine.get(handle.operation_id);
+  assert.deepEqual(entry.backgroundHistory.map(item => item.workId), ['w5'], '期间出现过的后台工作入档');
+});
