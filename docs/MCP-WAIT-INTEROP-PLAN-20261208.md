@@ -223,3 +223,16 @@ Bridge 当前只声明三个较早的协议版本及 `tools` 能力：[mcp/serve
 分片续等后单次 HTTP 连接 ≤240s，低于代理 300s 回收阈值；跨片对调用方透明。
 
 回执字段瑕疵（非阻断）：终态返回的 `elapsed_ms` 是最后一片的耗时（10041），非跨片累计；R16-3 要求累计。功能不受影响，下次触碰 bridge 时一并修。
+
+
+### 8.7 Codex 原生工具路径复测（2026-12-09，v0.8.1）
+
+重启 Codex 后，本会话 `zcode_bridge` MCP 直接暴露 12 个工具（含 `zcode_wait`），`zcode_status` 返回 `hub.version: 0.8.1`。
+
+| 步骤 | 结果 |
+|---|---|
+| `zcode_send_message(mode=queue, wait_seconds=0)` | 10.7s 受理，返回 `operation_id` + `inputId` |
+| `zcode_wait(timeout_ms=10800000)`（**Codex 原生工具调用**） | **阻塞 501.4s**，`completed`，`error: null`，`verdict_source: null`，`structuredContent.status: completed`，文本「原生路径通过」 |
+| Codex MCP 调用层 | 301s 处未被掐断；`tool_timeout_sec = 10800` 生效，R16 分片续等（≤240s/片）在原生路径成立 |
+
+本轮开发目标全部达成：单次 `zcode_wait` 调用阻塞到任务完成再返回，在 Codex 原生工具路径上实测 501s。
