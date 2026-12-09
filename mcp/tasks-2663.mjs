@@ -108,6 +108,10 @@ export function createTasksAdapter({ engine = null, getEntry = null, call, drive
     ttlMs,
     ...(entry?.state === 'unknown' ? { statusMessage: '桌面连接不可达或回执未确认；句柄保留，恢复后 tasks/get 可续查，不要重新发送任务' } : {}),
     ...(entry?.state === 'input_required' ? { statusMessage: '会话等待交互回答；用 zcode_resolve_interaction 作答后重新 tasks/get' } : {}),
+    // R18-3：等后台不是终态——tasks/get 保持 working（stalled/checkpoint 只出现在 zcode_wait
+    // 的等待回执里，绝不映射为 completed）；statusMessage 提示后台仍在跑
+    ...(entry?.state === 'working' && entry?.waiting_on === 'background'
+      ? { statusMessage: '回合已结束但本次任务的后台工作仍在运行；任务未完成，继续 tasks/get 直到 completed' } : {}),
     pollIntervalMs: TASK_POLL_INTERVAL_MS,
   });
 

@@ -112,3 +112,33 @@ test('R16 abort 贯穿分片循环：桥关闭（MCP EOF）后立即返回 abort
   assert.equal(out.wait_timed_out, false);
   assert.match(out.message, /可同句柄续等/);
 });
+
+// R18-3/j：checkpoint / stalled 两类提前返回立即透传给调用方，不进入下一片
+test('R18-3/j：hub 返回 checkpoint / stalled → bridge 立即原样返回（单次请求，不分片续等）', async t => {
+  const checkpoint = { ok: true, structured: true, status: 'working', checkpoint: 'background-running',
+    waiting_on: 'background', wait_timed_out: false, elapsed_ms: 40,
+    background: [{ kind: 'bash', title: 'npm run dev &', status: 'running', running_ms: 40 }],
+    operation: { operation_id: OP, session_id: 'sess_r16' },
+    message: '后台任务仍在运行，任务未完成；用同一 operation_id 继续等待' };
+  const stalled = { ok: true, structured: true, status: 'stalled', stall_reason: 'background-result-unconsumed',
+    waiting_on: 'background', wait_timed_out: false, elapsed_ms: 40,
+    background: [{ kind: 'bash', title: '测试已结束', status: 'resultPending', running_ms: 40 }],
+    operation: { operation_id: OP, session_id: 'sess_r16' },
+    hint: '后台任务已结束但 ZCode 未被唤醒来处理结果；发一条简短消息提醒它继续，然后用同一 operation_id 续等' };
+  for (const [label, payload] of [['checkpoint', checkpoint], ['stalled', stalled]]) {
+    let requests = 0;
+    const url = await hub(t, (req, res) => {
+      requests += 1;
+      req.on('data', () => {});
+      req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(payload)); });
+    });
+    const bridge = createBridge({ env: { ZCODE_WAIT_SLICE_MS: '50' }, config: config(url, 'fixture-token'),
+      connect: () => { throw Error('direct forbidden'); } });
+    const out = await bridge.call('zcode_wait', { operation_id: OP, timeout_ms: 60000 });
+    assert.equal(out.status, label === 'checkpoint' ? 'working' : 'stalled', `${label} 原样透传`);
+    assert.equal(requests, 1, `${label} 不得进入下一片（实际 ${requests} 次请求）`);
+    if (label === 'checkpoint') assert.equal(out.checkpoint, 'background-running');
+    else assert.equal(out.stall_reason, 'background-result-unconsumed');
+    bridge.close();
+  }
+});
