@@ -546,3 +546,30 @@ status=completed、wait_timed_out=false、turns=2、result.text=R18后台续跑�
 新启动 CLI 读取同一句柄的缓存结果，elapsed_ms=186、wait_budget_ms=10800000，正确表示该次缓存读取耗时与预算。重新加载 MCP 后新客户端描述及累计统计生效；本次后台续跑等待已经通过，无须为等待本身重启服务端。
 
 resultPending 的消费识别依赖助手行与 endedAt 的时间关系，turns 是估计字段；它们不能证明任意业务验收已通过。completed 后仍需验收交付。持续服务进程、未消费结果等按 checkpoint/stalled 返回可续等状态，不承诺所有工具调用永不提前返回。
+
+## 8.15 0.8.4 交付（2026-12-09，R19：review 收口 A–D）
+
+提交序列（基线 ee122eb，75c8aee 的五项修复全部保留、未重复实现）：
+
+| 提交 | 内容 |
+|---|---|
+| `3ede599` | R19-A：dry-run 独立于部署决策——预览分支移到 already-up-to-date/降级门之前，版本相等或本地较旧也能只读预览（`-azn --itemize-changes`，零 deploy.sh/cleanup 写操作）；CLI `--dry-run` 与 MCP `dry_run:true` 分支不再需要 `--force`/`--allow-downgrade` |
+| `b7a8196` | R19-B：cleanup 异常不改变部署结论——exec reject（超时/SSH 中断/启动失败）捕获并标注 `cleanup.ok=false + error`（超时标 `cleanup-timeout`），退出非零标 `exitCode`，脚本缺失标 `skipped`；部署结论恒 `deployed:true`，不重跑部署；steps/cleanup 不携带凭据 |
+| `8e5b3f4` | R19-C：`zcode_hub_update` 的 `force`/`dry_run` 按布尔校验——显式 `false` 与省略等价，数字/字符串/null 仍拒 `invalid-arguments`；action 校验、deploy 环境开关、降级保护不变 |
+| `a752fcc` | R19-D：SSH preflight——任何 rsync（含预览）前把远端部署与已配对 hub 绑定：远端读 `hub/admin.token`（或 `hub/.env` 的 `ZCODE_HUB_ADMIN_TOKEN`）只回传 SHA-256 指纹，与本地已配对 admin token 指纹比较；不匹配/远端文件缺失/SSH 失败/exec 失败/参数形如选项注入（`-` 开头、含换行）→ `upgrade-incorrect-hub`，零 rsync、零 deploy、零 cleanup；令牌明文不进 argv、不入日志；`preflight`/`exec` 可注入，bridge 增加 `upgradePreflight` 注入点 |
+| `68610ae` | 版本统一 0.8.4（package.json / package-lock.json / bin / hub / mcp serverInfo，version-consistency 通过）；README 中英升级流程同步（dry-run 独立预览、SSH 身份绑定、cleanup 只标注）+ CLI upgrade help |
+
+### 逐项测试证据
+
+- **R19-A**（`test/upgrade.test.mjs`「R19-A」）：版本相等 → `action:'dry-run'` + changes，`alreadyUpToDate` 不再出现；本地较旧（降级差异）→ 同样可预览且 `updateAvailableReason:'local-older'`；两次预览 exec 均为 `rsync -azn --itemize-changes` 且 `cwd === repoRoot`（绝对源路径）；调用数恰 2——零 deploy.sh、零 cleanup。
+- **R19-B**（「R19-B」）：四态全部 `deployed:true`——① exec reject（`upgrade-timeout` → `cleanup.error:'cleanup-timeout'`；普通 Error → error 带原因）② 退出非零 → `cleanup.exitCode:3`、`skipped:false` ③ 脚本缺失 → `cleanup.skipped:true` ④ 成功 → `cleanup.ok:true`；steps/cleanup JSON 不含管理令牌明文。
+- **R19-C**（`test/bridge.test.mjs`「R19-C」）：`{}`/`force:false`/`force:true`/`dry_run:false`/`dry_run:true` 全部通过；`0/1/'false'/'true'/'yes'/null/{}` 对两个字段都拒 `invalid-arguments`；`action:'reboot'` 仍拒。
+- **R19-D**（「R19-D/preflight 行」「R19-D/拒绝路径」「R19-D/.env 兜底」）：指纹匹配 → 放行且 `steps[0].name==='preflight'`、preflight ssh 先于 rsync、脚本含 `hub/admin.token` 与 `sha256sum`、令牌明文不在 argv/steps；不匹配/MISSING/退出非零/exec reject → `upgrade-incorrect-hub` 且零 rsync；`ssh:'-oProxyCommand=evil'`、`remoteDir` 含换行 → exec 调用数为 0（在 exec 之前被拒）；`adminToken:null` 拒绝；`.env` 兜底分支指纹一致即放行。
+
+### 全量回归（原生后台任务）
+
+按 R19 交付约束，最终 `npm test` 用 ZCode 原生后台任务机制运行（`exec_0399b793-7730-4286-984c-38ad45686d18`），提交后启动、结束回合等通知，唤醒后查结果：**258/258 通过（exit 0，84.5s）**——250（0.8.3 基线）+ R19-A/B/C/D 新增 8 条。测试期间无 sleep 探针、无空等待。
+
+### 与 Codex 验收的衔接
+
+Codex send 一次并用同一 `zcode_wait` 跨整个修复与后台测试续接，收到本交付后验收；生产部署由 Codex 执行（preflight 在真实服务器上的首次运行即 R19-D 的真实路径验证，建议先 `--check` / `--dry-run`）。未尽项：无新增遗留（0.8.3 的 deploy 真实路径未实测一项由本次部署动作覆盖）。
