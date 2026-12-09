@@ -10,7 +10,7 @@ import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.8.3';
+const VERSION = '0.8.4';
 const HELP = {
   models: 'models [--transport auto|direct|hub]\n列出桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--transport auto|direct|hub]\n创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -28,7 +28,7 @@ const HELP = {
   mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 作为全部会话工具的默认设备。',
   'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/工具超时），保留其他配置与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
   pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
-  upgrade: 'upgrade [--check] [--dry-run] [--yes] [--force] [--allow-downgrade] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查 → release-cleanup。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级，显式 --allow-downgrade 才放行）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--dry-run 预览将变更的文件（rsync -azn --itemize-changes，不部署）；--yes 跳过交互确认（agent 用，不放行降级）；--force 版本一致但代码不同时强制重部署；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
+  upgrade: 'upgrade [--check] [--dry-run] [--yes] [--force] [--allow-downgrade] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → SSH 身份绑定（preflight，远端令牌指纹比对，防部署到错误服务器）→ rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查 → release-cleanup（异常只标注，不改部署结论）。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级，显式 --allow-downgrade 才放行）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--dry-run 预览将变更的文件（rsync -azn --itemize-changes，同版本/降级差异也能预览，不部署）；--yes 跳过交互确认（agent 用，不放行降级）；--force 版本一致但代码不同时强制重部署；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
   'phone-link': 'phone-link\n输出手机端私密登录链接。',
 };

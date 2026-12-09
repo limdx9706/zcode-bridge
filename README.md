@@ -144,10 +144,13 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 ```sh
 zcode-bridge upgrade --check          # 只读：报告本地仓库 / hub / 桌面端版本 + 兼容性 + 是否有可部署更新
-zcode-bridge upgrade --yes            # 部署：目标校验 → rsync 同步 → 服务器 deploy/deploy.sh → 健康检查
+zcode-bridge upgrade --dry-run        # 只读预览：rsync -azn 列出将变更的文件（同版本/降级差异也能预览，不部署）
+zcode-bridge upgrade --yes            # 部署：目标校验 → SSH 身份绑定 → rsync 同步 → deploy/deploy.sh → 健康检查 → release-cleanup
 ```
 
-同步范围与 [docs/LOCAL-OPERATIONS.md](docs/LOCAL-OPERATIONS.md) 的手工命令一致（`lib vendor hub deploy bin mcp web .dockerignore README.md`，排除 `hub/.env`、`hub/*.token`、`hub/codex-token`、`hub/phone-token`、`data/`）；`--ssh`/`--remote-dir` 可改目标（默认 `tencent`、`/opt/zcode-bridge`）。MCP 入口：`zcode_hub_update(action: check)` 只读随时可调；`action: deploy` 需环境变量 `ZCODE_ALLOW_HUB_DEPLOY=1`（用户明确授权后才设置）。
+同步范围与 [docs/LOCAL-OPERATIONS.md](docs/LOCAL-OPERATIONS.md) 的手工命令一致（`lib vendor hub deploy bin mcp web .dockerignore README.md`，排除 `hub/.env`、`hub/*.token`、`hub/codex-token`、`hub/phone-token`、`data/`）；`--ssh`/`--remote-dir` 可改目标（默认 `tencent`、`/opt/zcode-bridge`）。MCP 入口：`zcode_hub_update(action: check)` 只读随时可调（`dry_run: true` 附带将变更清单）；`action: deploy` 需环境变量 `ZCODE_ALLOW_HUB_DEPLOY=1`（用户明确授权后才设置）。
+
+部署安全（0.8.4）：任何 rsync（含预览）之前做一次只读 **SSH 身份绑定（preflight）**——远端读取部署目录里的管理令牌（`hub/admin.token` 或 `hub/.env` 的 `ZCODE_HUB_ADMIN_TOKEN`）、只回传 SHA-256 指纹，与本地已配对 hub 的管理令牌指纹比较；不匹配、远端文件缺失、SSH 失败或参数形如选项注入 → `upgrade-incorrect-hub`，零 rsync、零部署（令牌明文既不进 argv 也不进日志）。部署后自动执行服务器的 `release-cleanup.sh`（存在才执行；清理环节的任何异常都只标注 `cleanup`，不改变「已成功部署」的结论）。
 
 ### 生产实测数据（真实桌面，2026-12-09）
 
