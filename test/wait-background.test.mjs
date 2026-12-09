@@ -15,6 +15,7 @@ const row = (id, role, text, { created, completed = 2, tools, sourceCommandId } 
   id, role, created: created ?? 1, completed, text, tools: tools ?? [], reasoningChars: 0,
   ...(sourceCommandId ? { sourceCommandId } : {}),
 });
+const OP = 'sess_r18_hub';
 const withRegistry = (entries = [], overrides = {}) => createExecutionWait({
   load: () => entries, persist: () => {}, ...overrides });
 
@@ -413,3 +414,84 @@ test('R18-3/k：等后台期间读取密度远低于回合内节奏（readState 
   assert.ok(stateReads <= 12, `等后台期间 readState 次数应 ≤12（实际 ${stateReads}，回合内节奏会 ≥30）`);
   assert.ok(stateReads >= 2, `确实按节奏读取了（${stateReads} 次）`);
 });
+
+// ---- R18-5：sweeper 与 R17 no-progress 的并存 ----
+import { createHubWaitEngine } from '../hub/hub-wait-engine.mjs';
+
+/** 构造 hub 引擎（同 test/wait-no-progress.test.mjs 的 makeHub）：history/inspect 动态注入。 */
+function makeHub({ historyOf, inspectOf }) {
+  const engine = createExecutionWait({ load: () => [], persist: () => {}, pollStartMs: 20, pollMaxMs: 40,
+    backgroundPollMs: 15 }); // 测试 chunk 60ms：节奏按 15ms 才能在片内 classify（生产 chunk 30s > 15s 无此问题）
+  const fakeEnv = {};
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async (_env, args) => ({ ok: true, messages: historyOf(args.session_id), session: { sessionId: args.session_id } }),
+      inspect: async (_env, args) => inspectOf(args.session_id),
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task) => task(fakeEnv),
+      call: async (_priority, task) => task(fakeEnv),
+    } }),
+  });
+  return { engine, hubEngine };
+}
+
+test('R18-5/g：有在途工作时内容长期不变 → no-progress 不触发；在途清空且内容长期不变 → 仍按 R17 判定', async () => {
+  const state = { background: [{ workId: 'wg', kind: 'bash', status: 'running', title: '后台', startedAt: 1005 }],
+    running: false };
+  const { engine, hubEngine } = makeHub({
+    historyOf: () => [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-g' }),
+      row('a1', 'assistant', '内容长期不变', { completed: 2 })],
+    inspectOf: () => ({ running: state.running, phase: null, lastError: null, pending: [],
+      background: state.background, subagentsRunning: 0, goalActive: false }),
+  });
+  const op = hubEngine.register({ session_id: OP, workspace: '/w', input_id: 'cmd-g', confirmed: true });
+  const stop = hubEngine.startSweeper({ intervalMs: 10, chunkMs: 60, noProgressMinMs: 100 });
+  try {
+    await sleep(800);
+    const entry = engine.get(op.operation_id);
+    assert.equal(entry.state, 'working', `在途工作期间不判 no-progress：${JSON.stringify({ state: entry.state, reason: entry.unknown_reason })}`);
+    assert.equal(entry.unknown_reason, undefined);
+    assert.equal(entry.waiting_on, 'background');
+
+    // 在途清空、回合又跑起来但卡住（running + 内容不变）→ 等待态解除 → R17 判定恢复生效
+    state.background = [];
+    state.running = true;
+    const deadline = Date.now() + 6000;
+    let done = null;
+    while (Date.now() < deadline) {
+      done = engine.get(op.operation_id);
+      if (done.state !== 'working') break;
+      await sleep(30);
+    }
+    assert.equal(done.state, 'unknown', `在途清空后内容长期不变 → no-progress：${JSON.stringify({ state: done.state, reason: done.unknown_reason })}`);
+    assert.equal(done.unknown_reason, 'no-progress');
+  } finally { stop(); }
+}, { timeout: 15000 });
+
+test('R18-5：后台摘要签名变化（running → resultPending）刷新 _lastProgressAt，重置 no-progress 计数', async () => {
+  const state = { background: [{ workId: 'ws', kind: 'bash', status: 'running', title: '后台', startedAt: 1005, endedAt: null }] };
+  const { engine, hubEngine } = makeHub({
+    historyOf: () => [
+      row('u', 'user', '做', { created: 1000, sourceCommandId: 'cmd-s2' }),
+      row('a1', 'assistant', '静态内容', { completed: 2 })],
+    inspectOf: () => ({ running: false, phase: null, lastError: null, pending: [],
+      background: state.background, subagentsRunning: 0, goalActive: false }),
+  });
+  const op = hubEngine.register({ session_id: OP, workspace: '/w', input_id: 'cmd-s2', confirmed: true });
+  const stop = hubEngine.startSweeper({ intervalMs: 10, chunkMs: 60, noProgressMinMs: 100 });
+  try {
+    await sleep(400);
+    const before = engine.get(op.operation_id)._lastProgressAt;
+    // 后台状态变化：签名变化 = 真实进展
+    await sleep(150);
+    state.background = [{ workId: 'ws', kind: 'bash', status: 'resultPending', title: '后台',
+      startedAt: 1005, endedAt: Date.now() }];
+    await sleep(400);
+    const after = engine.get(op.operation_id);
+    assert.equal(after.state, 'working', '签名变化刷新进展锚点，不降级');
+    assert.ok((after._lastProgressAt ?? 0) > before, `_lastProgressAt 已刷新（${before} → ${after._lastProgressAt}）`);
+  } finally { stop(); }
+}, { timeout: 15000 });

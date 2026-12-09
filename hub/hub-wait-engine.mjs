@@ -61,7 +61,10 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
         const after = waitEngine.get(operationId);
         if (!after || after.state !== 'working') { noProgressCounts.delete(operationId); continue; }
         const lastProgressAt = after._lastProgressAt ?? after.created_at ?? Date.now();
-        const stagnant = progressFingerprint(after) === fingerprint
+        // R18-5：存在在途工作（waiting_on=background）不判 no-progress——任务活着，
+        // 只是在等后台 shell / 子代理 / Goal；后台签名变化已在引擎侧刷新 _lastProgressAt。
+        const stagnant = after.waiting_on !== 'background'
+          && progressFingerprint(after) === fingerprint
           && Date.now() - lastProgressAt >= minProgressMs;
         if (stagnant) {
           const count = (noProgressCounts.get(operationId) ?? 0) + 1;
