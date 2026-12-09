@@ -4,15 +4,23 @@
 //（调用方断开重连秒回、tasks/get 与 GET /v1/operations/:id 直读缓存快照）。间隔 ZCODE_WAIT_SWEEP_MS。
 import { waitSweepIntervalMs, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 
+// R21：等待引擎读取的单任务上限。引擎 2–15s 就放弃一次读取，但被放弃的 RPC 仍占该目标的独占执行位
+//（attach→detail→detach 是临界区，不能并发），原先要占到默认上限 90s——下一轮读取排在它后面，
+// 桌面一慢完成检测就拖到分钟级。读取上限与引擎预算对齐：history 20s（常规 2–3s），状态读取 = 本轮预算 + 5s。
+export const WAIT_READ_HISTORY_TIMEOUT_MS = 20_000;
+export const WAIT_READ_STATE_SLACK_MS = 5_000;
+
 export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {}) {
   // 按句柄登记目标构造读者（wait 与 sweeper 共用一份路由逻辑）
   const readersFor = entry => {
     const targetCtx = getContextByRef(entry.target);
     return {
       readHistory: op => targetCtx.up.callRead(`hist-summ:${op.session_id}`, 20,
-        environment => service.history(environment, { session_id: op.session_id, limit: 60 })),
+        environment => service.history(environment, { session_id: op.session_id, limit: 60 }),
+        { timeoutMs: WAIT_READ_HISTORY_TIMEOUT_MS }),
       readState: (op, { budgetMs } = {}) => targetCtx.up.call(10,
-        environment => service.inspect(environment, { session_id: op.session_id, budgetMs: budgetMs ?? null })),
+        environment => service.inspect(environment, { session_id: op.session_id, budgetMs: budgetMs ?? null }),
+        { timeoutMs: Math.ceil(Number(budgetMs) > 0 ? Number(budgetMs) : WAIT_READ_HISTORY_TIMEOUT_MS) + WAIT_READ_STATE_SLACK_MS }),
     };
   };
   let sweeperTimer = null;

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 常驻共享桥 hub：Codex 与手机复用同一远控连接；业务与 direct 模式共用。
 import http from 'node:http';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -600,10 +601,16 @@ const handleOperationWait = async (body, abortSignal = null) => {
   const entry = hubEngine.get(operationId);
   if (!entry) return [404, { ok: false, error: 'operation-unknown',
     message: '等待句柄不存在：句柄属于登记它的传输侧（hub 重启后可按落盘句柄续等；direct 句柄请走 direct）' }];
+  const startedAt = Date.now();
   // 读取按句柄登记的目标路由（entry.target，见 hubEngine.wait）；不依赖调用方传 device。
   // R5：调用方断开（res close 且未写完）→ abort 本次等待：引擎停止轮询不结算，底层执行不受影响。
   const outcome = await hubEngine.wait(null, operationId, { budgetMs: timeoutMs,
     requestedBudgetMs: Number(body?.timeout_ms) || null, signal: abortSignal });
+  // R21：等待路由的可追踪回执——终态、失联、或超出预算 2s 的等待才记日志，与 Nginx / MCP 侧按句柄对账
+  const elapsed = Date.now() - startedAt;
+  if (outcome?.status !== 'working' || outcome?.checkpoint || elapsed - timeoutMs > 2_000) {
+    process.stderr.write(`[wait] op=${operationId} budget=${timeoutMs}ms status=${outcome?.status ?? 'none'} timed_out=${outcome?.wait_timed_out === true} elapsed=${elapsed}ms result_at=${hubEngine.get(operationId)?.result_at ?? '-'}\n`);
+  }
   return [200, outcome];
 };
 
@@ -1078,6 +1085,14 @@ ws2Service = attachWs2Service({
 
 server.listen(PORT, '0.0.0.0', () => {
   process.stderr.write(`zcode-bridge hub ${VERSION} listening on :${PORT}, data ${DATA_DIR}\n`);
+  // R21：事件循环停顿观测——上游心跳看门狗 15s；多台设备同时 heartbeat-timeout 说明循环卡住而非单设备掉线。
+  const loopLag = monitorEventLoopDelay({ resolution: 50 });
+  loopLag.enable();
+  setInterval(() => {
+    const maxMs = loopLag.max / 1e6;
+    if (maxMs >= 1_000) process.stderr.write(`[loop] event-loop lag max=${Math.round(maxMs)}ms p99=${Math.round(loopLag.percentile(99) / 1e6)}ms (10s window)\n`);
+    loopLag.reset();
+  }, 10_000).unref();
   // F8（0.8.3）：常驻语义覆盖 hub 自身重启——启动后对全部已登记目标主动建连，
   // 不等第一个业务请求（此前 /v1/status 在首个请求前一直是 connected:false, error:null）。
   // ZCODE_HUB_ALWAYS_RECONNECT=0 时不做（回到按需连接）。

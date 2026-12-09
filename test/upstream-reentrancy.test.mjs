@@ -16,6 +16,21 @@ function makeUpstream({ taskTimeoutMs = 400 } = {}) {
   return up;
 }
 
+test('R21 单任务上限可按任务下发：卡住的读取按自身上限释放执行位，不占到默认上限', async () => {
+  const up = makeUpstream({ taskTimeoutMs: 5000 });
+  const startedAt = Date.now();
+  const stuck = up.call(PRIORITY.CODEX, () => new Promise(() => {}), { timeoutMs: 80 });
+  await assert.rejects(stuck, error => error?.code === 'upstream-task-timeout');
+  assert.ok(Date.now() - startedAt < 1000, `按任务上限 80ms 收口（实际 ${Date.now() - startedAt}ms）`);
+  const next = await up.call(PRIORITY.CODEX, async () => 'released');
+  assert.equal(next, 'released', '执行位已释放，后续任务正常派发');
+  assert.equal(up.queueStats().running, 0);
+  // 超过默认上限的任务上限被夹到 taskTimeoutMs
+  const clamped = up.call(PRIORITY.CODEX, () => new Promise(() => {}), { timeoutMs: 60_000 });
+  await assert.rejects(clamped, error => error?.code === 'upstream-task-timeout');
+  assert.ok(Date.now() - startedAt >= 5000 && Date.now() - startedAt < 7000, '按默认上限 5s 收口');
+});
+
 test('重入：任务内再 call() 同一队列必须内联完成，不自锁、不残留队列', async () => {
   const up = makeUpstream();
   const order = [];

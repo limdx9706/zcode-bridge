@@ -64,6 +64,32 @@ test('R11 hub 面：readHistory 慢（1.5s）耗尽预算 → working+timed_out 
     `classify 的 readState 预算不得超出剩余：${JSON.stringify(inspected)}`);
 });
 
+test('R21 等待读取按任务下发上限：history 20s；状态读取 = 本轮预算 + 5s（放弃的读取不占执行位到 90s）', async () => {
+  const calls = [];
+  const engine = createExecutionWait({ load: () => [], persist: () => {} });
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async () => ({ ok: true, messages: [
+        row('u1', 'user', '做', { sourceCommandId: 'cmd-r21' }),
+        row('a1', 'assistant', 'hub 面结果', { completed: 2 }),
+      ], session: { sessionId: 'sess_hub_r21' } }),
+      inspect: async () => ({ running: false, phase: null, lastError: null, pending: [] }),
+    },
+    getContextByRef: () => ({ up: {
+      callRead: async (_key, _priority, task, options) => { calls.push({ kind: 'history', options }); return task({}); },
+      call: async (_priority, task, options) => { calls.push({ kind: 'state', options }); return task({}); },
+    } }),
+  });
+  const op = hubEngine.register({ session_id: 'sess_hub_r21', workspace: '/w', input_id: 'cmd-r21', confirmed: true });
+  const out = await hubEngine.wait(null, op.operation_id, { budgetMs: 8000 });
+  assert.equal(out.status, 'completed');
+  assert.ok(calls.some(c => c.kind === 'history' && c.options?.timeoutMs === 20000), 'history 任务上限 20s');
+  const stateTimeouts = calls.filter(c => c.kind === 'state').map(c => c.options?.timeoutMs);
+  assert.ok(stateTimeouts.length > 0 && stateTimeouts.every(ms => ms > 5000 && ms <= 20000),
+    `状态读取上限 = 预算 + 5s，且不超过 20s：${JSON.stringify(stateTimeouts)}`);
+});
+
 test('P3 无 waiter：sweeper 把 working 操作推进到终态并落盘（persist 收到终态条目）', async () => {
   const persisted = [];
   const engine = createExecutionWait({

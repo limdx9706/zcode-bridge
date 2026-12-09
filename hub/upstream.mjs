@@ -245,8 +245,10 @@ export class Upstream {
 
   // 所有调用都经这里进入：先确保连接，再在共享桥上执行。
   // priority 数值小的先派发；相同优先级按到达顺序。
-  // options.concurrent：无状态透传（页面 RPC / 页面命令），见文件头；options.label：观测用标签（通道.方法）。
-  call(priority, task, { concurrent = false, label = null } = {}) {
+  // options.concurrent：无状态透传（页面 RPC / 页面命令），见文件头；options.label：观测用标签（通道.方法）；
+  // options.timeoutMs：本任务的单任务上限（不超过 taskTimeoutMs）。R21：等待引擎的读取由引擎按预算放弃，
+  // 被放弃的读取不应继续占到默认上限（90s）才释放执行位。
+  call(priority, task, { concurrent = false, label = null, timeoutMs = null } = {}) {
     if (this.closed) return Promise.reject(Object.assign(new Error('upstream-closed'), { code: 'upstream-closed' }));
     // 重入（DEF-011）：已在任务内 → 同一工作单元，内联执行（沿用外层优先级与同一代 environment）。
     const parent = this.taskContext.getStore();
@@ -262,7 +264,8 @@ export class Upstream {
       return Promise.reject(Object.assign(new Error('queue-full'), { code: 'queue-full', retryable: true }));
     }
     return new Promise((resolve, reject) => {
-      this.queue.push({ priority, seq: Upstream.#seq++, task, resolve, reject, concurrent, label, enqueuedAt: Date.now() });
+      const jobTimeoutMs = Number.isInteger(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, this.taskTimeoutMs) : this.taskTimeoutMs;
+      this.queue.push({ priority, seq: Upstream.#seq++, task, resolve, reject, concurrent, label, timeoutMs: jobTimeoutMs, enqueuedAt: Date.now() });
       this.queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
       void this.#drain();
     });
@@ -283,11 +286,11 @@ export class Upstream {
   }
 
   /** 重复读合并（DEV-09）：同 key 在途读共享一次上游调用；过期手机刷新不再各自打上游。 */
-  callRead(key, priority, task) {
+  callRead(key, priority, task, options = {}) {
     const inflight = this.reads?.get(key);
     if (inflight) return inflight;
     this.reads ??= new Map();
-    const promise = this.call(priority, task).finally(() => this.reads?.delete(key));
+    const promise = this.call(priority, task, options).finally(() => this.reads?.delete(key));
     this.reads.set(key, promise);
     return promise;
   }
@@ -375,7 +378,7 @@ export class Upstream {
       let timer;
       try {
         const result = await new Promise((resolveTask, rejectTask) => {
-          timer = setTimeout(() => { slot.state = 'timedOut'; rejectTask(taskTimeoutError()); }, this.taskTimeoutMs);
+          timer = setTimeout(() => { slot.state = 'timedOut'; rejectTask(taskTimeoutError()); }, job.timeoutMs ?? this.taskTimeoutMs);
           this.taskContext.run(slot, () => Promise.resolve().then(() => job.task(environment)).then(resolveTask, rejectTask));
         });
         if (slot.state === 'active') slot.state = 'settled';
@@ -401,8 +404,11 @@ export class Upstream {
     } finally {
       this.running -= 1;
       if (job.concurrent) this.runningConcurrent -= 1; else this.runningExclusive -= 1;
+      const ranMs = Date.now() - startedAt;
+      // R21：慢任务直接落日志（队列 timing 窗口会滚动丢失）——与等待路由回执、上游心跳超时按时间对账
+      if (ranMs >= 10_000) log(`慢任务 priority=${job.priority} concurrent=${job.concurrent} limit=${job.timeoutMs}ms ran=${ranMs}ms ok=${ok}${job.label ? ' ' + job.label : ''}`);
       this.timing.record({ at: startedAt, label: job.label, priority: job.priority, concurrent: job.concurrent,
-        waitedMs: startedAt - job.enqueuedAt, ranMs: Date.now() - startedAt, ok });
+        waitedMs: startedAt - job.enqueuedAt, ranMs, ok });
       this.#drain();
     }
   }
