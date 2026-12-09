@@ -244,3 +244,30 @@ test('F3/F9 MCP 面：deploy 永不放行降级（upgrade-downgrade-refused）�
   assert.ok(Array.isArray(preview.changes), 'dry_run 返回将变更清单');
   bridge.close(); bridge2.close();
 });
+
+// R19-A（0.8.4）：dry-run 独立于部署决策——版本相等/本地较旧也能只读预览；不同 cwd；零写操作
+test('R19-A：版本相等/本地较旧时 dry-run 仍返回预览（不走 already-up-to-date / 降级拒绝），零 deploy/cleanup', async () => {
+  const calls = [];
+  const exec = async (argv, _timeout, cwd) => {
+    calls.push({ argv, cwd });
+    return { code: 0, stdout: 'f hub/server.mjs\n', stderr: '' };
+  };
+  // 版本相等：不得返回 alreadyUpToDate，必须是 dry-run 预览
+  const equal = await runUpgrade({ ...HUB, localVersion: '0.8.1',
+    fetcher: okFetch({ hubVersion: '0.8.1' }), exec, skipConfirm: true, dryRun: true });
+  assert.equal(equal.action, 'dry-run');
+  assert.equal(equal.deployed, false);
+  assert.equal(equal.alreadyUpToDate, undefined, '同版本也必须执行只读预览');
+  assert.deepEqual(equal.changes, ['f hub/server.mjs']);
+  // 本地较旧（降级差异）：允许预览，不触发 upgrade-downgrade-refused
+  const older = await runUpgrade({ ...HUB, localVersion: '0.8.0',
+    fetcher: okFetch({ hubVersion: '0.8.2' }), exec, skipConfirm: true, dryRun: true });
+  assert.equal(older.action, 'dry-run');
+  assert.equal(older.updateAvailableReason, 'local-older');
+  // 不同 cwd：rsync 源为绝对路径且固定 cwd=repoRoot（与调用方进程 cwd 无关）
+  assert.ok(calls.every(({ argv, cwd }) => argv[0] === 'rsync' && cwd === repoRoot));
+  assert.ok(calls.every(({ argv }) => argv[1] === '-azn' && argv.includes('--itemize-changes')),
+    '预览只用 -azn（只读）');
+  // 零写操作：没有 deploy.sh、没有 cleanup（只有 rsync 预览这一类命令）
+  assert.equal(calls.length, 2, `共两次调用（相等/降级各一次预览）：${calls.length}`);
+});

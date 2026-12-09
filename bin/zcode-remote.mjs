@@ -137,8 +137,9 @@ async function main() {
     }
     // --dry-run（F9）：目标校验 + rsync 预览将变更的文件，不执行 deploy.sh
     if (args['dry-run'] === true) {
+      // R19-A：预览只读、独立于部署决策（同版本/降级差异都可预览，不需要 --force/--allow-downgrade）
       const outcome = await runUpgrade({ hubUrl: hub.url, adminToken: hub.adminToken, ssh, remoteDir, timeoutSec,
-        skipConfirm: true, dryRun: true, allowDowngrade: args['allow-downgrade'] === true, force: args.force === true });
+        skipConfirm: true, dryRun: true });
       emit({ command, ...outcome }); return;
     }
     const outcome = await runUpgrade({
