@@ -1098,7 +1098,12 @@ const server = http.createServer(async (req, res) => {
           ? { preexisting_background: { count: entry.preexisting_background.length,
             titles: entry.preexisting_background.map(item => item.title ?? item.workId) } } : {}),
         ...(entry.state === 'working' && entry.waiting_on === 'background'
-          ? { waiting_on: 'background', background: entry.background ?? [] } : {}) });
+          ? { waiting_on: 'background', background: entry.background ?? [] } : {}),
+        // R25-B/D：排队等待态与 wait 回执同源（queue = 桌面队列；deferred = hub 队列）
+        ...(entry.state === 'working' && entry.waiting_on === 'queue'
+          ? { waiting_on: 'queue', queue: entry.queue ?? null } : {}),
+        ...(entry.state === 'working' && entry.waiting_on === 'deferred'
+          ? { waiting_on: 'deferred', queue_position: entry.queue_position ?? null } : {}) });
     }
     if (route === 'POST /v1/operations/wait') {
       // R5：连接断开即取消等待（引擎停止轮询、不结算；底层执行继续，可同句柄续等）

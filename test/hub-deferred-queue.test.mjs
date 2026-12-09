@@ -12,6 +12,9 @@ const post = (baseUrl, path, token, body, timeoutMs = 90_000) => fetch(baseUrl +
   body: JSON.stringify(body),
   signal: AbortSignal.timeout(timeoutMs),
 }).then(res => res.json());
+const get = (baseUrl, path, token) => fetch(baseUrl + path, {
+  headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
+}).then(res => res.json());
 const SESSION = 'sess_fixture-a';
 const startStack = () => startControlledStack({
   channelsFactory: ({ state }) => createFixtureChannels({ state }),
@@ -58,6 +61,18 @@ test('R25-D：同会话两个排队输入严格串行——前一个结算后才
     assert.equal(first.delivery, 'deferred');
     assert.equal(second.delivery, 'deferred');
     assert.equal(sendsOf(stack, 'R25D_串行一', 'R25D_串行二').length, 0);
+    // 任务面读取（GET /v1/operations/:id）与 wait 回执同源：排队位置由派发器按间隔写入
+    let snapshot = null;
+    for (let i = 0; i < 40 && snapshot?.queue_position !== 2; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      snapshot = await get(stack.baseUrl, `/v1/operations/${second.operation_id}`, stack.tokens.codex);
+    }
+    assert.equal(snapshot.state, 'working', JSON.stringify(snapshot).slice(0, 300));
+    assert.equal(snapshot.waiting_on, 'deferred');
+    assert.equal(snapshot.queue_position, 2);
+    const firstSnapshot = await get(stack.baseUrl, `/v1/operations/${first.operation_id}`, stack.tokens.codex);
+    assert.equal(firstSnapshot.waiting_on, 'deferred');
+    assert.equal(firstSnapshot.queue_position, 1);
 
     stack.state.setPhase(SESSION, 'completedSuccess');
     const doneFirst = await post(stack.baseUrl, '/v1/operations/wait', stack.tokens.codex,
