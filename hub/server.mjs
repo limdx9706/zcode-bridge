@@ -24,7 +24,16 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.9.3';
+const VERSION = '0.9.4';
+// R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
+const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
+for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
+  process.on(signal, () => {
+    process.stderr.write(`[life] received ${signal} ${new Date().toISOString()}\n`);
+    process.exit(code);
+  });
+}
+process.on('exit', code => { process.stderr.write(`[life] exit code=${code} ${new Date().toISOString()}\n`); });
 const DATA_DIR = process.env.ZCODE_HUB_DATA || '/data';
 const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
