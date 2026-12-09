@@ -655,3 +655,22 @@ test('排队等待只结算原生命令对应的回复，前一回合的新完�
     { pollMs: 2, readHistory: async () => ({ messages: ++reads <= 2 ? [firstUser, firstReply] : [firstUser, firstReply, ownUser, ownReply] }) });
   assert.equal(reply.status, 'replied'); assert.equal(reply.id, 'reply-b'); assert.equal(reply.text, 'own reply');
 });
+
+// R19-C（0.8.4）：可选布尔参数接受显式 false（与省略等价）；数字/字符串/null 仍拒绝
+test('R19-C：zcode_hub_update 的 force/dry_run 接受 false，非布尔拒绝；deploy 开关与降级保护不变', () => {
+  assert.doesNotThrow(() => validateTool('zcode_hub_update', {}));
+  assert.doesNotThrow(() => validateTool('zcode_hub_update', { force: false }));
+  assert.doesNotThrow(() => validateTool('zcode_hub_update', { force: true }));
+  assert.doesNotThrow(() => validateTool('zcode_hub_update', { dry_run: false }));
+  assert.doesNotThrow(() => validateTool('zcode_hub_update', { dry_run: true }));
+  assert.doesNotThrow(() => validateTool('zcode_hub_update', { action: 'check', force: false, dry_run: false }));
+  for (const bad of [0, 1, 'false', 'true', 'yes', null, {}]) {
+    assert.throws(() => validateTool('zcode_hub_update', { force: bad }),
+      error => error.code === 'invalid-arguments', `force=${JSON.stringify(bad)} 必须拒绝`);
+    assert.throws(() => validateTool('zcode_hub_update', { dry_run: bad }),
+      error => error.code === 'invalid-arguments', `dry_run=${JSON.stringify(bad)} 必须拒绝`);
+  }
+  // 保护保留：action 仍受限；deploy 的环境开关与降级保护在调用层（upgrade.test.mjs 覆盖）
+  assert.throws(() => validateTool('zcode_hub_update', { action: 'reboot' }),
+    error => error.code === 'invalid-arguments');
+});
