@@ -22,6 +22,7 @@ export function HubQueuePanel() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
   // 浮钮与浮层停在输入框上沿之上：按输入框（<form>）当前几何位置定位，任何视口下都不遮挡
   // 输入框自己的发送键与模型选择；输入框高度、位置或视口变化时跟随。
   const [lift, setLift] = useState(96);
@@ -72,12 +73,16 @@ export function HubQueuePanel() {
     }
   }, []);
 
+  // R29-6 轮询收敛：只有浮层打开、或关闭时已知仍有排队/失败项，才轮询 /v1/hub-queue；
+  // 浮层关闭且队列为空 → 零请求。角标从页面加载到首次打开浮层之间不主动取数（队列为空与否
+  // 页面此时无从得知，取数本身就会打破零请求）；打开浮层即刷新，此后由轮询与取消/重新发送
+  // 后的即时刷新维持。取消/重新发送的即时刷新让剩余项位置标签立刻重排，不等下一个轮询周期。
   useEffect(() => {
-    alive.current = true;
+    if (!open && items.length === 0) return;
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 2000);
-    return () => { alive.current = false; window.clearInterval(timer); };
-  }, [refresh]);
+    return () => { window.clearInterval(timer); };
+  }, [open, items.length, refresh]);
 
   const cancel = async (operationId: string) => {
     setBusy(operationId);
@@ -159,7 +164,7 @@ export function HubQueuePanel() {
             </div>
           ))}
           <div style={{ color: "#57606a", marginTop: 8, fontSize: 12 }}>
-            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。发送失败的条目可重新发送（同一输入不会重复执行）。
+            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。发送失败的条目可重新发送（同一输入不会重复执行）。页面空闲时不轮询队列，打开浮层即刷新。
           </div>
         </div>
       ) : null}

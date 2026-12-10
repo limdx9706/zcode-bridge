@@ -548,4 +548,156 @@ export default [
       t.ev.observe('live.modelSource', 'real-ake');
     },
   },
+  {
+    id: 'PW-D11', env: '受控；运行中会话（REST 排队）', modes: ['controlled'], devId: 'R29-6',
+    setup: '会话运行中，浮层关闭且队列为空；经 phone 令牌 REST 排队制造条目',
+    summary: '空闲不轮询：关闭+空队列 60 秒 0 次 hub-queue 请求；打开浮层见登记位置，取消中间项后剩余位置标签即时重排',
+    expected: '排队回执带 queue_position；浮层打开前列表 0 请求；取消第 2 项后第 3 项标签由"第 3 位"即时变"第 2 位"；关闭浮层后 60 秒 0 次 hub-queue 请求',
+    stackOptions: {
+      channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
+      hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '30000' }, // 位置只能来自登记/取消路径，不能来自派发 tick
+    },
+    timeoutMs: 170_000,
+    async fn(t) {
+      const { page } = t;
+      const queueRequests = [];
+      page.on('request', req => {
+        try { if (new URL(req.url()).pathname.startsWith('/v1/hub-queue')) queueRequests.push(req.url()); } catch { /* 非法 URL */ }
+      });
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      // 阶段一：浮层关闭 + 队列为空 → 页面此刻起 0 次 hub-queue 请求（进入会话后从未轮询）
+      const idleWindowStart = queueRequests.length;
+      t.ev.observe('d11.requestsClosedEmpty', idleWindowStart);
+      if (idleWindowStart !== 0) throw new Error(`关闭+空队列不应有 hub-queue 请求，实际 ${idleWindowStart}`);
+      // 阶段二：REST 排队三条（phone 角色）。回执登记即有位置；浮层仍关闭，页面依旧 0 请求。
+      const queueSend = text => fetch(`${t.stack.baseUrl}/v1/sessions/sess_ddgroup11/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, mode: 'queue', wait_seconds: 0 }),
+        signal: AbortSignal.timeout(45_000),
+      }).then(res => res.json());
+      const receipts = [];
+      for (const text of ['QA_D11 排队甲', 'QA_D11 排队乙', 'QA_D11 排队丙']) receipts.push(await queueSend(text));
+      t.ev.observe('d11.receiptPositions', receipts.map(receipt => receipt.queue_position));
+      t.ev.observe('d11.queueItemPositions', receipts.map(receipt => receipt.queue_item?.queue_position));
+      if (receipts.some((receipt, index) => receipt.queue_position !== index + 1 || receipt.queue_item?.queue_position !== index + 1)) {
+        throw new Error(`排队回执登记即应有位置：${JSON.stringify(receipts.map(r => ({ p: r.queue_position, qp: r.queue_item?.queue_position })))}`);
+      }
+      await page.waitForTimeout(3000);
+      if (queueRequests.length !== 0) throw new Error(`排队后浮层仍关闭，不应有 hub-queue 请求：${queueRequests.length}`);
+      t.ev.observe('d11.stillZeroWhileClosed', true);
+      // 阶段三：打开浮层 → 刷新拿到三条与登记位置；此刻起浮层打开，轮询开启（允许）
+      const toggle = page.getByRole('button', { name: /Hub 队列/ });
+      await t.tap(toggle, 'Hub 队列浮钮');
+      await page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
+      await t.until(async () => (await page.getByTestId('hub-queue-item').count()) === 3, { timeout: 10_000, what: '浮层出现三条排队项' });
+      const labels = await page.getByTestId('hub-queue-item').allInnerTexts();
+      t.ev.observe('d11.itemLabels', labels.map(text => text.split('\n')[0]));
+      if (!labels.every((text, index) => text.includes(`队列第 ${index + 1} 位`))) throw new Error(`浮层位置标签应 1/2/3：${JSON.stringify(labels)}`);
+      t.ev.observe('d11.openPollRequests', queueRequests.length);
+      await t.shot('panel-three-items');
+      // 阶段四：取消中间项（第 2 位）→ 剩余第 3 项标签即时重排为"第 2 位"（不等 2s 轮询周期）
+      const relabelStart = Date.now();
+      await t.tap(page.getByTestId('hub-queue-item').nth(1).getByTestId('hub-queue-cancel'), '取消第 2 项');
+      await t.until(async () => {
+        const items = page.getByTestId('hub-queue-item');
+        if ((await items.count()) !== 2) return false;
+        return (await items.nth(1).innerText()).includes('队列第 2 位');
+      }, { timeout: 2000, what: '剩余项位置标签即时重排（<轮询周期）' });
+      const relabelMs = Date.now() - relabelStart;
+      t.ev.observe('d11.relabelMs', relabelMs);
+      if (relabelMs >= 2000) throw new Error(`位置标签应在轮询周期内即时重排，实际 ${relabelMs}ms`);
+      await t.shot('after-cancel-middle');
+      // 阶段五：取消剩余两条 → 队列清空；关闭浮层 → 60 秒 0 次 hub-queue 请求
+      for (let round = 0; round < 2; round += 1) {
+        await t.tap(page.getByTestId('hub-queue-item').first().getByTestId('hub-queue-cancel'), '取消剩余项');
+      }
+      await page.getByText('当前没有 Hub 排队项。', { exact: true }).waitFor({ timeout: 10_000 });
+      t.ev.observe('d11.queueDrained', true);
+      const openPhaseRequests = queueRequests.length;
+      await t.tap(toggle, '关闭浮层');
+      await page.getByTestId('hub-queue-panel').waitFor({ state: 'detached', timeout: 5000 });
+      const closeBoundary = queueRequests.length;
+      await t.sleep(60_000);
+      t.ev.observe('d11.requestsClosedEmpty60s', queueRequests.length - closeBoundary);
+      t.ev.observe('d11.openPhaseRequests', openPhaseRequests);
+      if (queueRequests.length !== closeBoundary) {
+        throw new Error(`关闭+空队列 60s 应 0 次 hub-queue 请求，实际 ${queueRequests.length - closeBoundary} 次`);
+      }
+      await t.shot('idle-60s-zero-requests');
+    },
+  },
+  {
+    id: 'PW-D12', env: '受控；运行中会话 + 浮层打开', modes: ['controlled'], devId: 'R29-6',
+    setup: '会话运行中且有 1 条排队项；390×844 与 1280×860 两个视口各验一次',
+    summary: '输入正文使发送键可用，浮层打开时对发送键中心点做 elementFromPoint 命中检查',
+    expected: '两个视口下发送键中心点命中的都是发送键自身（浮钮/浮层不遮挡输入区）',
+    stackOptions: {
+      channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
+      hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '30000' },
+    },
+    timeoutMs: 170_000,
+    async fn(t) {
+      const { page } = t;
+      const marker = `QA_D12 命中 ${Date.now().toString(36)}`;
+      const hitSendCenter = async target => {
+        const send = target.getByRole('button', { name: '发送', exact: true });
+        await send.waitFor({ state: 'visible', timeout: 20_000 });
+        const box = await send.boundingBox();
+        if (!box || box.width <= 0 || box.height <= 0) throw new Error('发送键无有效几何框');
+        const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const probe = await target.evaluate(({ x, y }) => {
+          const el = document.elementFromPoint(x, y);
+          const sendButton = [...document.querySelectorAll('button')].find(button => (button.textContent ?? '').trim() === '发送');
+          return { hitTag: el?.tagName ?? null, hitIsSend: el != null && sendButton != null && (el === sendButton || sendButton.contains(el)) };
+        }, center);
+        return { center, probe };
+      };
+      // 视口一：390×844（harness 默认手机仿真）
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      await fetch(`${t.stack.baseUrl}/v1/sessions/sess_ddgroup11/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'QA_D12 让浮层有内容', mode: 'queue', wait_seconds: 0 }),
+        signal: AbortSignal.timeout(45_000),
+      }).then(res => res.json());
+      await t.type(marker);
+      const toggle = page.getByRole('button', { name: /Hub 队列/ });
+      await t.tap(toggle, '打开 Hub 队列浮层');
+      await page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
+      await page.getByTestId('hub-queue-item').first().waitFor({ timeout: 10_000 });
+      const mobile = await hitSendCenter(page);
+      t.ev.observe('d12.mobileCenter', mobile.center);
+      t.ev.observe('d12.mobileHit', mobile.probe);
+      if (!mobile.probe.hitIsSend) throw new Error(`390×844 发送键中心点未命中发送键：${JSON.stringify(mobile.probe)}`);
+      await t.shot('d12-mobile-hit');
+      // 视口二：1280×860（桌面形态：无触屏仿真，交互改用 click）
+      const desk = await t.newPage('desktop-1', { contextOptions: { viewport: { width: 1280, height: 860 }, isMobile: false, hasTouch: false } });
+      await desk.page.goto(`${t.baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await desk.page.waitForSelector('input', { timeout: 15_000 });
+      await desk.page.fill('input', t.loginToken);
+      await desk.page.getByRole('button', { name: /连接/ }).click();
+      await desk.page.getByRole('listitem').getByRole('button', { name: new RegExp(t.device.name) }).first()
+        .waitFor({ timeout: 20_000 });
+      await desk.page.getByRole('listitem').getByRole('button', { name: new RegExp(t.device.name) }).first().click();
+      await desk.page.getByText('任务列表', { exact: true }).waitFor({ timeout: 40_000 });
+      await desk.page.getByText('D 组任务甲', { exact: true }).first().click();
+      await desk.page.getByRole('textbox').waitFor({ timeout: 30_000 });
+      await desk.page.waitForTimeout(1200);
+      await desk.page.getByRole('button', { name: /Hub 队列/ }).click();
+      await desk.page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
+      await desk.page.getByTestId('hub-queue-item').first().waitFor({ timeout: 10_000 });
+      await desk.page.getByRole('textbox').last().click();
+      await desk.page.keyboard.type(marker, { delay: 8 });
+      const desktop = await hitSendCenter(desk.page);
+      t.ev.observe('d12.desktopCenter', desktop.center);
+      t.ev.observe('d12.desktopHit', desktop.probe);
+      if (!desktop.probe.hitIsSend) throw new Error(`1280×860 发送键中心点未命中发送键：${JSON.stringify(desktop.probe)}`);
+      await desk.shot('d12-desktop-hit');
+    },
+  },
 ];

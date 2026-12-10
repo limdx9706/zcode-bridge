@@ -664,12 +664,27 @@ const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null, 
     ...(options.deferred_command ? { deferred_command: options.deferred_command } : {}),
     ...(options.payload ? { deferred_payload: options.payload } : {}),
     ...(options.role ? { source_role: options.role } : {}) });
-  console.error(`[defer] op=${operation.operation_id} session=${sessionId} registered`);
+  // R29-6：排队位置登记即有值——按同会话未派发项的登记先后排位（与派发器同序），不等下一个派发 tick；
+  // 排队回执（queue_position 与 queue_item.queue_position）和浮层首屏因此直接带位置。
+  normalizeDeferredPositions();
+  const registered = waitEngine.get(operation.operation_id);
+  console.error(`[defer] op=${operation.operation_id} session=${sessionId} registered position=${registered.queue_position ?? '?'}`);
   return [200, withDeviceReceipt({ ok: true, session: { sessionId }, mode: 'queue', delivery: 'deferred', reply: null,
-    inputId: commandId, operation_id: operation.operation_id,
+    inputId: commandId, operation_id: operation.operation_id, queue_position: registered.queue_position ?? null,
     ...(routing ? { routing } : {}),
-    queue_item: queueItemOf(operation),
+    queue_item: queueItemOf(registered),
     message: '已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id；可在手机 Hub 队列取消未派发项' }, ctx)];
+};
+// R29-6：按会话重算未派发项的排队位置（登记/取消/派发归位后即时生效，序与 flushDeferred 的分组一致）。
+const normalizeDeferredPositions = () => {
+  const groups = new Map();
+  for (const operationId of waitEngine.deferredOperationIds()) {
+    const entry = waitEngine.get(operationId);
+    if (!entry?.deferred_text) continue;
+    if (!groups.has(entry.session_id)) groups.set(entry.session_id, []);
+    groups.get(entry.session_id).push(entry);
+  }
+  for (const [, ops] of groups) ops.forEach((entry, index) => waitEngine.setDeferredPosition(entry.operation_id, index + 1));
 };
 
 // R28-A：只向手机展示排队所需的最小面——不回传完整 wire 参数/附件内容（可能含大 base64），
@@ -716,7 +731,8 @@ const hubQueueCancel = (ref, { operation_id, session_id = null, reason = null, r
   if (!cancelled) return { ok: false, error: 'operation-not-cancellable',
     state: entry.state ?? null, delivery: entry.delivery ?? null,
     message: '只有仍在 hub 队列、尚未派发的输入可取消；已派发的输入须在会话里处理' };
-  void flushDeferred(); // 立即重排同会话剩余项
+  void flushDeferred(); // 立即派发同会话剩余项
+  normalizeDeferredPositions(); // R29-6：剩余项位置即时重排（flush 可能已在途，不依赖它的收尾）
   // R29-0：failed 项的取消 = 从浮层移除失败项（事实保持 failed，句柄终态不变）
   if (cancelled.state === 'failed') {
     return { ok: true, cancelled: true, dismissed: true, operation_id, state: 'failed' };
@@ -735,7 +751,9 @@ const hubQueueResend = (ref, { operation_id, session_id = null, role = null } = 
   if (!requeued) return { ok: false, error: 'operation-not-requeueable', state: entry.state ?? null,
     message: '只有派发永久失败的排队项可重新发送' };
   void flushDeferred();
-  return { ok: true, operation_id, state: 'working', input_id: requeued.input_id };
+  normalizeDeferredPositions(); // R29-6：重新入队的项位置即时生效（同取消，不依赖 flush 收尾）
+  return { ok: true, operation_id, state: 'working', input_id: requeued.input_id,
+    queue_position: waitEngine.get(operation_id)?.queue_position ?? null };
 };
 // WS2 网关用的目标绑定队列面：只暴露给该目标自己的页面桥，不跨设备/窗口。
 const hubQueueFor = (ref, broker = null) => ({
@@ -908,7 +926,10 @@ const flushDeferred = async () => {
     }
   } catch (error) {
     console.error('[defer] flush error', errorCode(error));
-  } finally { flushingDeferred = false; }
+  } finally {
+    flushingDeferred = false;
+    normalizeDeferredPositions(); // R29-6：派发/归位后即时重算剩余位置（不等下一个 tick）
+  }
 };
 const deferTimer = setInterval(() => { void flushDeferred(); }, envMs('ZCODE_HUB_DEFER_FLUSH_MS', 5000));
 deferTimer.unref?.();
