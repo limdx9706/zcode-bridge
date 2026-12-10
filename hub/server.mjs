@@ -582,8 +582,8 @@ const handleSend = (sessionId, body, role, ctx) => {
       transport: 'hub', account_id: receipt.account_id ?? null, device_ref: receipt.device_ref ?? null,
       device_mid: ctx.target.deviceMid, device_sid: ctx.target.deviceSid,
     };
-    // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且 4.2.0 实测不自动消费
-    // 远程排队输入（任务不执行，旧实现还会凭别的回合的回复结算 completed）。手机页保持桌面队列。
+    // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且会话 Goal 未完成时
+    // 桌面不自动发出排队输入（任务不执行，旧实现还会凭别的回合的回复结算 completed）。手机页保持桌面队列。
     // 省略 mode = auto：跟随会话自己的输入路由（空闲立即发；忙时按会话「交互行为」设置插话或排队）
     const requestedMode = ['auto', 'send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'auto';
     if (role === 'codex' && requestedMode === 'queue') return deferredSend(sessionId, text, ctx, targetSnapshot);
@@ -1113,7 +1113,8 @@ const server = http.createServer(async (req, res) => {
           ? { waiting_on: 'background', background: entry.background ?? [] } : {}),
         // R25-B/D：排队等待态与 wait 回执同源（queue = 桌面队列；deferred = hub 队列）
         ...(entry.state === 'working' && entry.waiting_on === 'queue'
-          ? { waiting_on: 'queue', queue: entry.queue ?? null } : {}),
+          ? { waiting_on: 'queue', queue: entry.queue ?? null,
+            ...(entry._queueGoalStatus ? { goal: entry._queueGoalStatus } : {}) } : {}),
         ...(entry.state === 'working' && entry.waiting_on === 'deferred'
           ? { waiting_on: 'deferred', queue_position: entry.queue_position ?? null } : {}) });
     }
