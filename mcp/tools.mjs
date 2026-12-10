@@ -54,7 +54,7 @@ export const TOOLS = [
   },
   {
     name: 'zcode_send_message',
-    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。省略 mode（或 auto，推荐）跟随会话自己的设置：空闲→立即发送；忙→会话设为「引导」则插话、设为「队列」则排队；回执的 mode 是实际投递方式，routing 是会话自己的路由。显式指定：send 需会话空闲；queue 排队（hub 传输下由 hub 排队：回执 delivery=deferred，会话空闲后自动发出，等同一 operation_id 即可）；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送；桌面队列里还有未发出的排队输入时返回 desktop-queue-pending（回执带 goal 即快照显示该会话的 Goal 未完成、队列可能在等它结束），按 hint 处理后重发。每次受理都返回稳定 operation_id 句柄：推荐 wait_seconds: 0 + zcode_wait(operation_id) 等待本次执行结束——长任务单次等待挂满全程（上限默认 3 小时），不要用重复发送、反复读会话或 sleep+轮询代替等待。发送失败回执：upstream-reconnecting（未送达，稍后重试）、send-unconfirmed（发送期间连接切换，带 command_id：先用 zcode_read_session 核对是否已有该输入的用户行，确认未送达再重发）、awaiting-input（先代答再发送）。桌面把输入排进自己的队列时回执附 queue 摘要，队列已暂停、或快照显示会话 Goal 未完成（回执带 goal；桌面可能要等 Goal 结束才自动发出）时附 warning。',
+    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。省略 mode（或 auto，推荐）跟随会话自己的设置：空闲→立即发送；忙→会话设为「引导」则插话、设为「队列」则排队；回执的 mode 是实际投递方式，routing 是会话自己的路由。显式指定：send 需会话空闲；queue 排队（hub 传输下由 hub 排队：回执 delivery=deferred，会话空闲后自动发出，等同一 operation_id 即可）；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送；桌面队列里还有未发出的排队输入时返回 desktop-queue-pending（回执带 goal 即快照显示该会话的 Goal 未完成、队列可能在等它结束），按 hint 处理后重发。每次受理都返回稳定 operation_id 句柄：推荐 wait_seconds: 0 + zcode_wait(operation_id) 等待本次执行结束——长任务单次等待挂满全程（上限默认 3 小时），不要用重复发送、反复读会话或 sleep+轮询代替等待。发送失败回执：upstream-reconnecting（未送达，稍后重试）、send-unconfirmed（请求已发出但桌面回执丢失，带 command_id：用 zcode_reconcile_send 对账——accepted=已送达不要重发（附 operation_id 续等），send-not-landed=未送达再用同一内容重发）、awaiting-input（先代答再发送）。桌面把输入排进自己的队列时回执附 queue 摘要，队列已暂停、或快照显示会话 Goal 未完成（回执带 goal；桌面可能要等 Goal 结束才自动发出）时附 warning。',
     inputSchema: {
       type: 'object',
       required: ['session_id', 'text'],
@@ -190,6 +190,16 @@ export const TOOLS = [
     inputSchema: { type: 'object', required: ['session_id'], additionalProperties: false,
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid' },
+      } },
+  },
+  {
+    name: 'zcode_reconcile_send',
+    description: 'send-unconfirmed 回执的对账：zcode_send_message 返回 error=send-unconfirmed（请求已发出但桌面回执丢失，无法确认是否送达）时，按回执里的 command_id 核对输入是否已落地。accepted=true 且 reconciled=desktop-ledger/history：输入已送达，绝不要重发，用回执里的 operation_id 配 zcode_wait 续等结果；reconciled=desktop-queued：已受理在队列待发，等它发出即可；error=send-not-landed：台账/历史/队列都没有该 command_id，未送达，用同一内容重发是安全的。幂等：同一 command_id 重复对账返回同一 operation_id。',
+    inputSchema: { type: 'object', required: ['session_id', 'command_id'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string', description: '目标 ZCode 会话 ID（发送时的会话）' },
+        command_id: { type: 'string', description: 'send-unconfirmed 回执里返回的 command_id（UUID）' },
         device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid' },
       } },
   },

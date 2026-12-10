@@ -277,7 +277,12 @@ test('guide 转成桌面原生插话模式；发送异常仍释放附着', async
   } });
   assert.equal((await service.send(environment, { session_id: sid, text: 'guide', mode: 'guide' })).ok, true);
   shouldFail = true;
-  await assert.rejects(service.send(environment, { session_id: sid, text: 'once', mode: 'guide' }), /disconnected/);
+  // R29-4 三态：请求已写出（sent）后的失败=回执不明 → send-unconfirmed + command_id（不再裸抛）；
+  // 附着仍在 finally 释放
+  const unconfirmed = await service.send(environment, { session_id: sid, text: 'once', mode: 'guide' });
+  assert.equal(unconfirmed.ok, false);
+  assert.equal(unconfirmed.error, 'send-unconfirmed');
+  assert.match(unconfirmed.command_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
   assert.equal(calls.filter(call => call.action === 'send').length, 2);
   assert.equal(calls.at(-1).action, 'detach');
 });

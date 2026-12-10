@@ -417,7 +417,9 @@ const capabilities = () => ({ interactions: true, deviceSelection: true, deviceR
   // R28-A/B：取消未派发的 hub 排队项；Goal 工具（clear 仍受原生服务能力门控）
   deferredQueueCancel: true, goals: true,
   // R29-2：显式接管为完全访问（yolo）；permission 审批可见可代答
-  takeover: true, permissionInteractions: true });
+  takeover: true, permissionInteractions: true,
+  // R29-4：send-unconfirmed 对账（桌面命令台账直查 + 历史行/队列对账）
+  reconcile: true });
 /** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
 const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
@@ -1367,12 +1369,32 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, ...(await handleOperationWait(body, waitAbort.signal)));
     }
-    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop|goal|takeover)$/);
+    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop|goal|takeover|reconcile)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
       // 回答待处理交互：参数校验与 MCP 工具同一套；先校验再解析目标——无效请求不触发设备自动登记
       if (action === 'interaction') validateTool('zcode_resolve_interaction', { ...body, session_id: sessionId });
       const ctx = await resolveContext(url, body);
+      if (action === 'reconcile') {
+        // R29-4：send-unconfirmed 对账。先查桌面命令台账（回执丢失时唯一权威：受理过=已受理），
+        // 命中则把桌面登记的 inputId 交给服务登记等待句柄；未命中回落服务的只读对账
+        // （历史行 / 桌面队列 / send-not-landed 三态）。参数与 MCP 工具同一套校验。
+        validateTool('zcode_reconcile_send', { ...(body ?? {}), session_id: sessionId });
+        const commandId = String(body?.command_id ?? '');
+        const desktop = ctx.broker?.desktopCommandStatus
+          ? await ctx.broker.desktopCommandStatus({ workspacePath: null,
+              commands: [{ sessionId, commandId }] }).catch(() => null)
+          : null;
+        const desktopResult = desktop?.results?.[0]?.result;
+        const receipt = await callFor(role, ctx)(environment => service.reconcileSend(environment, {
+          session_id: sessionId, command_id: commandId,
+          // 台账 accepted：无论桌面是否登记了 inputId 都按「已受理」对账（防重复发送是硬保证；
+          // 没有 inputId 时等待退回 commandId，找不到行落边界未知，也不重发）
+          ...(desktopResult?.status === 'accepted' ? { desktop_accepted: true,
+            ...(desktopResult?.result?.inputId ? { desktop_input_id: String(desktopResult.result.inputId) } : {}) } : {}),
+          target: body?.device ?? null }));
+        return send(res, 200, withDeviceReceipt(receipt, ctx));
+      }
       if (action === 'state') {
         return send(res, 200, withDeviceReceipt(await callFor(role, ctx)(environment => service.state(environment, { session_id: sessionId })), ctx));
       }

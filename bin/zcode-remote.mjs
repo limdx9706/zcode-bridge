@@ -21,6 +21,7 @@ const HELP = {
   list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--device 设备ID] [--transport auto|direct|hub]',
   history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--device 设备ID] [--transport auto|direct|hub]\n按完整会话 ID 在所选设备上找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
   send: 'send --session <sess_ID> --text <内容|-> [--mode auto|send|queue|guide] [--wait 0..300] [--auto-approve true|false] [--device 设备ID] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。\n--mode 省略或 auto：跟随会话设置（空闲立即发；忙时按会话「交互行为」设置插话或排队）。\n--auto-approve 默认 true：本任务回合里的工具审批自动点「允许」并继续（回执 auto_approved 列出）；false 关闭——审批以 input_required 返回，用 resolve 作答后续等。',
+  reconcile: 'reconcile --session <sess_ID> --command-id <UUID> [--device 设备ID] [--transport auto|direct|hub]\n对账 send-unconfirmed 回执：按 command_id 核对输入是否已送达。ok=true 且 reconciled=desktop-ledger/history：已送达，不要重发（附 operation_id，用 wait 续等）；reconciled=desktop-queued：已受理在队列待发；error=send-not-landed：未送达，用同一内容重发是安全的。幂等：重复对账同一 command_id 返回同一 operation_id。',
   archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--device 设备ID] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
   pin: 'pin --session <sess_ID> [--unpin] [--device 设备ID] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
   stop: 'stop --session <sess_ID> [--device 设备ID] [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
@@ -37,7 +38,7 @@ const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcod
 
 function parseArgs(argv) {
   const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes', '--check', '--force', '--allow-downgrade', '--dry-run']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout', '--auto-approve']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout', '--auto-approve', '--command-id']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -96,11 +97,11 @@ async function main() {
     models: [], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'auto-approve', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
-    resolve: ['session', 'interaction', 'option', 'text', 'action'],
+    resolve: ['session', 'interaction', 'option', 'text', 'action'], reconcile: ['session', 'command-id'],
     wait: ['operation', 'timeout-ms'],
     devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
   };
-  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'devices', 'stop', 'archive', 'pin', 'wait', 'rename-device'].includes(command);
+  const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'reconcile', 'devices', 'stop', 'archive', 'pin', 'wait', 'rename-device'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
@@ -211,7 +212,7 @@ async function main() {
     return;
   }
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
-  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session', wait: 'zcode_wait', 'rename-device': 'zcode_rename_device' }[command];
+  const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', reconcile: 'zcode_reconcile_send', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session', wait: 'zcode_wait', 'rename-device': 'zcode_rename_device' }[command];
   let params = {};
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
@@ -225,6 +226,7 @@ async function main() {
   if (command === 'rename-device') params = { device: args.device, name: args.name ?? '',
     ...(args['if-revision'] !== undefined ? { if_revision: Number(args['if-revision']) } : {}) };
   if (command === 'stop') params = { session_id: args.session };
+  if (command === 'reconcile') params = { session_id: args.session, command_id: args['command-id'] };
   if (command === 'archive') params = { session_ids: [].concat(args.session), ...(args.unarchive ? { archived: false } : {}) };
   if (command === 'pin') params = { session_id: args.session, ...(args.unpin ? { pinned: false } : {}) };
   if (command === 'resolve') {

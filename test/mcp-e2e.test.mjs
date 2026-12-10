@@ -66,8 +66,9 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
   assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_goal_clear', 'zcode_goal_get',
     'zcode_goal_pause', 'zcode_goal_resume', 'zcode_goal_set', 'zcode_hub_update', 'zcode_list_devices', 'zcode_list_models',
-    'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_rename_device', 'zcode_resolve_interaction',
-    'zcode_select_device', 'zcode_send_message', 'zcode_status', 'zcode_stop_session', 'zcode_wait']);
+    'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_reconcile_send', 'zcode_rename_device',
+    'zcode_resolve_interaction', 'zcode_select_device', 'zcode_send_message', 'zcode_status', 'zcode_stop_session',
+    'zcode_takeover_full_access', 'zcode_wait']);
   const invoke = async (name, args) => {
     const row = await call('tools/call', { name, arguments: args });
     assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)} ${stderr.slice(-300)}`);
@@ -95,6 +96,13 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
   const reWait = await call('tools/call', { name: 'zcode_wait', arguments: { operation_id: sent.operation_id, timeout_ms: 2000 } });
   assert.equal(JSON.parse(reWait.result.content[0].text).status, 'completed');
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
+
+  // R29-4：对账工具走同一真实 stdio MCP → hub /reconcile 路由 → 服务只读对账
+  const recRow = await call('tools/call', { name: 'zcode_reconcile_send', arguments: { session_id: 'sess_fixture-a', command_id: '3f1c2a4e-5b6d-4a8c-9e0f-1a2b3c4d5e6f' } });
+  assert.ok(recRow.result, `zcode_reconcile_send 无 result：${JSON.stringify(recRow).slice(0, 300)}`);
+  const reconciled = JSON.parse(recRow.result.content[0].text);
+  assert.equal(reconciled.ok, false, `未送出的 command_id 应判未送达：${JSON.stringify(reconciled).slice(0, 300)}`);
+  assert.equal(reconciled.error, 'send-not-landed');
 
   // W07/W08 原生 Tasks 全链路（2026-07-28 握手 + 扩展声明）：tasked send → CreateTaskResult
   // → tasks/get 至 completed（内联 result）。走同一真实子进程与真实 hub。

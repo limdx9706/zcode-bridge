@@ -887,8 +887,12 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
               reasonCode: 'ZCODE_AGENT_RUNTIME_UNAVAILABLE', revisionAtDecision: 1 };
           }
           // 用例注入：命令已受理并执行，但 ack 在传输层丢失（回执不明 → 对账重试的基座）。
-          if (envelope?.type === 'sendText' && state.dropAckForCommandIds?.has(envelope.commandId)) {
-            state.dropAckForCommandIds.delete(envelope.commandId);
+          // 触发方式两种：按 commandId（调用方已知 id）或按正文（REST 路径 commandId 由服务端铸造）。
+          if (envelope?.type === 'sendText'
+            && (state.dropAckForCommandIds?.has(envelope.commandId)
+              || state.dropAckForTexts?.has(String(envelope.payload?.text ?? '')))) {
+            state.dropAckForCommandIds?.delete(envelope.commandId);
+            state.dropAckForTexts?.delete(String(envelope.payload?.text ?? ''));
             state.commands.push(envelope);
             state.lastSendCommandId = envelope.commandId;
             const lostAckInputId = 'input-' + randomUUID();
