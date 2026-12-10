@@ -2,7 +2,7 @@
 // 服务层用假桌面请求覆盖各分支；hub 层用受控栈（真实 hub 进程 + 夹具桌面）覆盖 codex 角色的完整 HTTP 链路。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSessionService, resolveSendMode, resolveAutoRoute } from '../lib/session-service.mjs';
+import { createSessionService, resolveSendMode } from '../lib/session-service.mjs';
 import { startControlledStack } from './fixtures/controlled-stack.mjs';
 import { createFixtureChannels } from './fixtures/fixture-services.mjs';
 
@@ -32,6 +32,8 @@ const fakeDesktop = (snapshot, { rejectSend = null } = {}) => {
     detaches: () => calls.filter(call => call.action === 'detach').length };
 };
 const send = (service, args) => service.send(ENV, { session_id: sid, wait_seconds: 0, ...args });
+// hub 直接调 submitSend（hold_queued 的 held 回执只在提交层返回）
+const submit = (service, args) => service.submitSend(ENV, { session_id: sid, ...args });
 
 test('auto 解析：引导→guide、队列→queue、其余→send；等回答按 send 提交；显式 mode 原样', () => {
   assert.equal(resolveSendMode(undefined, snapshotOf('running', 'guide')), 'guide');
@@ -114,20 +116,37 @@ test('auto：桌面队列里还有未发出的输入 → desktop-queue-pending�
   assert.equal(held.sends().length, 0);
 });
 
-test('hub 路由判定：空闲 / 待回答 / 引导 → 直接提交；忙且队列未清 → 明确报错；其余忙态 → hub 排队', () => {
-  const base = { ok: true, activeWorks: [], pending: [], queue: { count: 0, items: [], autoDrain: true }, inputRouting: 'startNow' };
-  const running = { ...base, activeWorks: [{ kind: 'primaryTurn' }] };
-  assert.deepEqual(resolveAutoRoute(base), { defer: false });
-  assert.deepEqual(resolveAutoRoute({ ...running, inputRouting: 'guide' }), { defer: false });
-  assert.deepEqual(resolveAutoRoute({ ...running, inputRouting: 'enqueue', pending: [{ interactionId: 'it-x' }] }), { defer: false });
-  assert.deepEqual(resolveAutoRoute({ ...running, inputRouting: 'enqueue' }), { defer: true });
-  assert.deepEqual(resolveAutoRoute({ ...running, inputRouting: null }), { defer: true }, '读不到路由的忙态：排队等空闲');
-  const blocked = resolveAutoRoute({ ...running, inputRouting: 'enqueue',
-    queue: { count: 2, items: [], autoDrain: true } });
-  assert.equal(blocked.defer, undefined);
-  assert.equal(blocked.error.error, 'desktop-queue-pending');
-  assert.deepEqual(resolveAutoRoute(null), { defer: false }, '状态读不到：直接提交，由提交路径回执连接错误');
-  assert.deepEqual(resolveAutoRoute({ ok: false, error: 'state-unavailable' }), { defer: false });
+test('hub 排队交接（hold_queued）：跟随路由落到 queue 时不向桌面发送，回执 held；引导插话与显式 queue 照常投递', async () => {
+  const queued = fakeDesktop(snapshotOf('running', 'enqueue'));
+  const held = await submit(queued.service, { text: '排队', hold_queued: true });
+  assert.equal(held.ok, true);
+  assert.equal(held.held, true);
+  assert.equal(held.mode, 'queue');
+  assert.equal(held.routing, 'enqueue');
+  assert.equal(queued.sends().length, 0, '不向桌面发送');
+  assert.equal(queued.detaches(), 1, '释放附着');
+
+  const steering = fakeDesktop(snapshotOf('running', 'guide'));
+  const steered = await submit(steering.service, { text: '插话', hold_queued: true });
+  assert.equal(steered.ok, true);
+  assert.equal(steered.held, undefined);
+  assert.equal(steering.sends()[0].body.mode, 'steer');
+
+  const explicit = fakeDesktop(snapshotOf('running', 'enqueue'));
+  const delivered = await submit(explicit.service, { text: '显式排队', mode: 'queue', hold_queued: true });
+  assert.equal(delivered.ok, true);
+  assert.equal(delivered.held, undefined);
+  assert.equal(explicit.sends()[0].body.mode, 'queue');
+});
+
+
+test('auto：运行中且队列模式，桌面队列未清时不交接 hub 排队——同样回 desktop-queue-pending', async () => {
+  const desktop = fakeDesktop(snapshotOf('running', 'enqueue', {
+    queue: { items: [{ sourceCommandId: 'cmd-old', kind: 'sendText' }], autoDrain: true } }));
+  const result = await submit(desktop.service, { text: '下一条', hold_queued: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'desktop-queue-pending');
+  assert.equal(desktop.sends().length, 0);
 });
 
 // ---------- hub 链路（受控栈：真实 hub 进程 + 夹具桌面；夹具运行中 inputRouting=guide）----------
