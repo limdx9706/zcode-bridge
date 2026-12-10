@@ -63,6 +63,7 @@ export const TOOLS = [
         text: { type: 'string', description: '要发送的消息内容' },
         mode: { type: 'string', enum: ['auto', 'send', 'queue', 'guide'], default: 'auto', description: '投递方式。省略或 auto（推荐）：跟随会话自己的设置——空闲时立即发送；忙时按会话的「交互行为」设置插话（引导）或排队（队列；hub 传输下由 hub 排队，会话空闲后自动发出）。显式 send 需会话空闲；queue 排队；guide 是回合中插话（其 operation_id 只等「插话后到下一条输入前」的回合尾部）' },
         wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等（仍可用 zcode_wait 续等），最大 300' },
+        auto_approve: { type: 'boolean', default: true, description: '本任务回合里的工具审批是否自动批准（默认 true：等待期间自动点「允许」并继续，回执 auto_approved 列出已批准项；false 关闭——审批以 input_required 返回，用 zcode_resolve_interaction 代答后续等）' },
         device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
       additionalProperties: false,
@@ -85,14 +86,14 @@ export const TOOLS = [
   },
   {
     name: 'zcode_resolve_interaction',
-    description: '回答 ZCode 会话里待处理的提问（pendingInteractions）。会话以完全访问（yolo）运行，工具调用不审批，permission 类不暴露——这里只处理 userInput（如 AskUserQuestion：agent 主动问你的问题）。先用 zcode_read_session 加 include_state 取 interactionId 与可选项；答案必须在该交互的可选项内，否则返回 invalid-option 并附上可选项。四种答案恰好提供一种：option_id（选一个选项）、options（多选题的多个值，或多题表单每题一项）、text（自由文本）、action（整体动作）。',
+    description: '回答 ZCode 会话里待处理的提问（pendingInteractions），permission 工具审批与 userInput 都可处理。先用 zcode_read_session 加 include_state 取 interactionId 与可选项；答案必须在该交互的可选项内，否则返回 invalid-option 并附上可选项。permission 审批只能用 option_id（选审批的 optionId，如 allowOnce 的「允许一次」）。userInput（如 AskUserQuestion）四种答案恰好提供一种：option_id（选一个选项）、options（多选题的多个值，或多题表单每题一项）、text（自由文本）、action（整体动作）。其余 kind（workspaceHookReview/pluginInstall 等）不支持远程代答，返回 interaction-kind-unsupported。',
     inputSchema: {
       type: 'object',
       required: ['session_id', 'interaction_id'],
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
-        interaction_id: { type: 'string', description: '待回答交互 ID（来自 include_state 的 pending；仅 userInput 类）' },
-        option_id: { type: 'string', description: '选中的选项：表单题（pending.questions）用该题选项的 value 或 label' },
+        interaction_id: { type: 'string', description: '待回答交互 ID（来自 include_state 的 pending；permission 审批与 userInput 类均可）' },
+        option_id: { type: 'string', description: '选中的选项：permission 审批用审批选项的 optionId；表单题（pending.questions）用该题选项的 value 或 label' },
         options: { type: 'array', items: { type: 'string' }, description: '选中的多个选项（1–20 个）：多选题的多个 value，或多题表单每题一项；多题间选项值重复时写「题号:选项」（题号见 questions[].index）。未提到的题按跳过处理' },
         text: { type: 'string', description: '自由文本回答（最多 4096 字符）；单题表单里作为该题的自定义回答' },
         action: { type: 'string', enum: ['accept', 'decline', 'cancel'], description: 'userInput 类交互的整体动作（如整张表单拒绝）' },
@@ -184,6 +185,15 @@ export const TOOLS = [
     }, additionalProperties: false },
   },
   {
+    name: 'zcode_takeover_full_access',
+    description: '把会话显式接管为完全访问（yolo）：后续工具调用不再弹审批。由 ZCode「应用控制」入口建的会话是 build 模式（远控建会话不能选模式），在它上面跑会触发审批——不想逐条批准就用本工具一次接管。空闲会话立即切换并返回 mode=yolo；会话已是 yolo 返回 already=true；运行中/有待答交互/队列未清/计划模式时桌面拒绝（session-busy），结束后再试。默认的 zcode_send_message(auto_approve=true) 已逐条自动批准，本工具适合「这个会话整体交给我管」的场景。',
+    inputSchema: { type: 'object', required: ['session_id'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid' },
+      } },
+  },
+  {
     name: 'zcode_goal_get',
     description: '只读获取会话 Goal：返回 status / targetId / objective / revision / logEpoch，source=snapshot-projection；session.workspace 是解析后的工作区路径。只读远控快照投影，不读本机 SQLite、不读私密配置，也不切换协作模式（非 yolo 会话不会顺带切 yolo）；快照 verified 不代表桌面底层目标记录已完成，队列是否被 Goal 挡住以 zcode_wait 的 cause=session-goal 为准。',
     inputSchema: { type: 'object', required: ['session_id'], additionalProperties: false,
@@ -245,6 +255,7 @@ export const SERVER_INSTRUCTIONS = [
   'Never poll with sleep + zcode_read_session and never resend because a reply is slow. Omit mode: delivery follows the session (idle: sent now; busy: steer when the session is set to guide, otherwise queued by the hub and sent when idle). On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On desktop-queue-pending, have the user send or clear the queued inputs in ZCode (a goal field means the snapshot shows an unfinished session goal, which may be holding the desktop queue: clear that goal or click send-now), then resend.',
   'completed means the triggered turn ended AND no in-flight work this task left behind (background shells / subagents / active goal); status=working with checkpoint=background-running, or status=stalled, means keep waiting or nudge the session with a short message — resume with the same operation_id, never resend. status=stalled with stall_reason=queue-held / queue-stuck means the queued input has not started (follow hint, then resume the same operation_id); cause=session-goal means the session goal record (as the desktop recorded it) is what holds the queue — ask the user to click send-now or clear the goal in ZCode; the goal field is only what the snapshot claims and may disagree with that record; failed with last_error.code=queued-input-dropped means it never ran and must be resent. Interjections into a running turn (UI messages or guide) never end the turn.',
   'Multiple devices: zcode_list_devices first, identify a machine by display_name, then pass its device_ref (or full device_mid / device_sid) as the per-call device argument — or switch the instance default once with zcode_select_device. Names/aliases are never routing keys. zcode_wait binds to the handle\'s device: omit device, or pass the same device as the send.',
+  'Tool approvals: sessions created via zcode_create_session run full-access (no approvals); sessions created from ZCode\'s own app-control UI are build mode and may surface permission prompts mid-task. By default zcode_send_message auto-approves prompts in its own turn (auto_approved lists what was approved; pass auto_approve: false to instead receive status=input_required with the permission pending, then answer it with zcode_resolve_interaction option_id and resume the same operation_id). To stop approvals for the whole session, call zcode_takeover_full_access once (idle sessions only; busy → session-busy).',
   'Goal tools: zcode_goal_get is read-only (snapshot projection, never treat verified as a completed native record, never flips collaboration mode); zcode_goal_set does not overwrite an existing goal unless replace=true; pause/resume/clear bind to the current targetId from get and refuse goal-changed/goal-busy; stale CAS on pause/resume is retried automatically (up to 3 re-reads; exhausted → goal-stale-revision with current revision/logEpoch/targetId); clear ignores the desktop queue (queued inputs auto-send after clearing) and may return goal-native-unsupported when the desktop lacks the native goalSession — do not claim success. None of them stops the session.',
   'zcode_rename_device sets a display alias only (never a routing key); zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');

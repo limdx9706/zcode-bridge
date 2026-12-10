@@ -97,7 +97,7 @@ test('交互：发送撞待回答交互返回 awaiting-input；text/action 两�
   }
 });
 
-test('交互（hub 路由）：permission 类不暴露、不可代答；多选/多题表单按官方形状落到桌面', async () => {
+test('交互（hub 路由）：permission 审批可见可代答（R29-2）；多选/多题表单按官方形状落到桌面', async () => {
   const stack = await startControlledStack({});
   try {
     const s = 'sess_fixture-a';
@@ -106,20 +106,20 @@ test('交互（hub 路由）：permission 类不暴露、不可代答；多选/�
     const resolve = (interaction_id, answer) => post(stack.baseUrl, `/v1/sessions/${s}/interaction`, stack.tokens.codex, { interaction_id, ...answer });
     const state = () => post(stack.baseUrl, `/v1/sessions/${s}/state`, stack.tokens.codex, {});
 
-    // permission（载荷合官方 schema：detail 必填）：MCP 路径以完全访问运行，permission 不进 pending、不可代答
+    // permission（载荷合官方 schema：detail 必填）：R29-2 起进 pending、可代答（option_id 命中审批选项）
     add('it-perm', 'permission', { kind: 'permission', toolCallId: 'call-it-perm', toolName: 'Bash', summary: '运行 ls -la', detail: { command: '运行 ls -la' },
       options: [{ optionId: 'allow', label: '允许', kind: 'allowOnce' }, { optionId: 'deny', label: '拒绝', kind: 'deny' }] });
-    // 表单（userInput）才是 MCP 可代答的；state 暴露题号与 multiSelect，options 一次答两题
+    // 表单（userInput）：state 暴露题号与 multiSelect，options 一次答两题
     add('it-form', 'userInput', { kind: 'userInput', prompt: 'Tool AskUserQuestion requires user interaction', freeText: true, questions: [
       { question: '启用哪些功能？', header: '功能', multiSelect: true, options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }, { value: 'c', label: 'C' }] },
       { question: '用哪个数据库？', header: '数据库', options: [{ value: 'pg', label: 'PostgreSQL' }, { value: 'mysql', label: 'MySQL' }] },
     ] });
     const before = await state();
-    assert.deepEqual(before.pending.map(row => row.interactionId), ['it-form'], 'permission 不进 pending');
-    assert.deepEqual(before.pending[0].questions.map(question => [question.index, question.multiSelect]), [[0, true], [1, false]]);
+    assert.deepEqual(before.pending.map(row => row.interactionId), ['it-perm', 'it-form'], 'permission 审批在 pending 可见');
+    assert.equal(before.pending.find(row => row.interactionId === 'it-perm').answerable, true, '审批标记可代答');
     const permAnswer = await resolve('it-perm', { option_id: 'allow' });
-    assert.equal(permAnswer.ok, false); assert.equal(permAnswer.error, 'interaction-kind-unsupported');
-    assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'resolveInteraction').length, 0, 'permission 不代答、不发命令');
+    assert.equal(permAnswer.ok, true, JSON.stringify(permAnswer));
+    assert.equal(stack.state.resolvedInteractions.at(-1).status, 'accepted', '审批答案过桌面侧校验并受理');
     const answered = await resolve('it-form', { options: ['a', 'c', 'pg'] });
     assert.equal(answered.ok, true, JSON.stringify(answered));
     assert.deepEqual(answered.answer, { action: 'accept', content: {
@@ -128,7 +128,7 @@ test('交互（hub 路由）：permission 类不暴露、不可代答；多选/�
     assert.equal(stack.state.resolvedInteractions.at(-1).status, 'accepted');
     assert.deepEqual(stack.state.resolvedInteractions.at(-1).content.answer_0, ['a', 'c']);
     assert.equal((await state()).pending.length, 0, '回答后 pending 清空');
-    assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'resolveInteraction').length, 1, '只发了表单那一条命令');
+    assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'resolveInteraction').length, 2, '审批与表单各一条命令');
   } finally {
     await stack.stop();
   }

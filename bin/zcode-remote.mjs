@@ -20,7 +20,7 @@ const HELP = {
   'rename-device': 'rename-device --device <ID> --name <名称> [--if-revision N] [--transport auto|direct|hub]\n给设备起别名（hub 作用域或本机 direct 作用域，见回执 scope）。--name \'\' 清除别名；if_revision 乐观锁（冲突报 metadata-conflict 并带当前值）。别名不参与路由——选择设备仍用 ID。',
   list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--device 设备ID] [--transport auto|direct|hub]',
   history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--device 设备ID] [--transport auto|direct|hub]\n按完整会话 ID 在所选设备上找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
-  send: 'send --session <sess_ID> --text <内容|-> [--mode auto|send|queue|guide] [--wait 0..300] [--device 设备ID] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。\n--mode 省略或 auto：跟随会话设置（空闲立即发；忙时按会话「交互行为」设置插话或排队）。',
+  send: 'send --session <sess_ID> --text <内容|-> [--mode auto|send|queue|guide] [--wait 0..300] [--auto-approve true|false] [--device 设备ID] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。\n--mode 省略或 auto：跟随会话设置（空闲立即发；忙时按会话「交互行为」设置插话或排队）。\n--auto-approve 默认 true：本任务回合里的工具审批自动点「允许」并继续（回执 auto_approved 列出）；false 关闭——审批以 input_required 返回，用 resolve 作答后续等。',
   archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--device 设备ID] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
   pin: 'pin --session <sess_ID> [--unpin] [--device 设备ID] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
   stop: 'stop --session <sess_ID> [--device 设备ID] [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
@@ -37,7 +37,7 @@ const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcod
 
 function parseArgs(argv) {
   const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes', '--check', '--force', '--allow-downgrade', '--dry-run']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout']);
+  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout', '--auto-approve']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -95,7 +95,7 @@ async function main() {
   const allowed = {
     models: [], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
-    history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
+    history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'auto-approve', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'],
     wait: ['operation', 'timeout-ms'],
     devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
@@ -219,7 +219,8 @@ async function main() {
   if (command === 'list') params = { ...(args.workspace !== undefined ? { workspace: args.workspace } : {}), ...(args.q !== undefined ? { q: args.q } : {}), ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}) };
   if (command === 'history') params = { session_id: args.session, ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}), ...(args.full ? { full: true } : {}), ...(args.state ? { include_state: true } : {}) };
   if (command === 'send') params = { session_id: args.session, text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
-    ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}) };
+    ...(args.mode !== undefined ? { mode: args.mode } : {}), ...(args.wait !== undefined ? { wait_seconds: Number(args.wait) } : {}),
+    ...(args['auto-approve'] !== undefined ? { auto_approve: args['auto-approve'] !== 'false' } : {}) };
   if (command === 'wait') params = { operation_id: args.operation, ...(args['timeout-ms'] !== undefined ? { timeout_ms: Number(args['timeout-ms']) } : {}) };
   if (command === 'rename-device') params = { device: args.device, name: args.name ?? '',
     ...(args['if-revision'] !== undefined ? { if_revision: Number(args['if-revision']) } : {}) };

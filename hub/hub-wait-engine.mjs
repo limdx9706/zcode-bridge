@@ -68,6 +68,11 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
           { timeoutMs: Math.ceil(Number(budgetMs) > 0 ? Number(budgetMs) : WAIT_READ_HISTORY_TIMEOUT_MS) + WAIT_READ_STATE_SLACK_MS });
       },
       feed: () => feed,
+      // R29-2：句柄回合内的 permission 审批自动批准走 respond（与 zcode_resolve_interaction 同一条命令链）
+      resolve: (op, answer) => targetCtx.up.call(10,
+        environment => service.respond(environment, { session_id: op.session_id,
+          interaction_id: answer.interactionId, option_id: answer.optionId }),
+        { timeoutMs: 30_000 }),
     };
   };
   let sweeperTimer = null;

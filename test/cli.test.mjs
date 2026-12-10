@@ -81,7 +81,7 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
   const { child, stderr } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
   const call = rpc(child);
   assert.ok((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo);
-  assert.equal((await call('tools/list')).result.tools.length, 20);
+  assert.equal((await call('tools/list')).result.tools.length, 21);
   for (const [name, args] of [
     ['zcode_list_models', {}], ['zcode_create_session', { workspace: '/actual', model: 'provider/ake', text: 'test' }],
     ['zcode_read_session', { session_id: 'sess_12345678' }], ['zcode_send_message', { session_id: 'sess_12345678', text: 'once', mode: 'queue' }],

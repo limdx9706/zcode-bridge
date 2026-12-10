@@ -282,7 +282,7 @@ test('guide 转成桌面原生插话模式；发送异常仍释放附着', async
   assert.equal(calls.at(-1).action, 'detach');
 });
 
-test('交互状态：attach→detail→detach 归一化 pending 与 canStop；permission 类不暴露', async () => {
+test('交互状态：attach→detail→detach 归一化 pending 与 canStop；permission 审批可见可代答（R29-2）', async () => {
   const calls = [];
   const userInput = { interactionId: 'it-ui', kind: 'userInput', anchorRowId: 3, createdAt: 123,
     payload: { kind: 'userInput', prompt: '是否继续？', freeText: false, options: [{ optionId: 'continue', label: '继续' }, { optionId: 'cancel', label: '取消' }] } };
@@ -299,10 +299,12 @@ test('交互状态：attach→detail→detach 归一化 pending 与 canStop；pe
   const state = await service.state({ services: { zcodeAgentService: { ensureSessionReady: async () => {} } } }, { session_id: sid });
   assert.equal(state.ok, true); assert.equal(state.canStop, true); assert.equal(state.session.phase, 'running');
   assert.equal(state.activeWorks[0].foregroundExecutionId, 'exec-1');
-  assert.equal(state.pending.length, 1, 'permission 类不进 pending');
-  assert.equal(state.pending[0].interactionId, 'it-ui');
-  assert.equal(state.pending[0].answerable, true);
-  assert.deepEqual(state.pending[0].options.map(option => option.optionId), ['continue', 'cancel']);
+  assert.equal(state.pending.length, 2, 'permission 审批与 userInput 一样进 pending（R29-2）');
+  const perm = state.pending.find(row => row.interactionId === 'it-perm');
+  assert.equal(perm.kind, 'permission');
+  assert.equal(perm.answerable, true, 'permission 标记可代答');
+  assert.equal(perm.toolName, 'Bash');
+  assert.deepEqual(perm.options.map(option => option.optionId), ['allow', 'deny']);
   assert.deepEqual(calls.map(call => call.action), ['target', 'attach', 'detail', 'detach'], '已是 yolo，不发 access');
 });
 
@@ -416,7 +418,7 @@ test('表单类答案：多选发数组、多题每题一项、同值选项用�
   assert.equal(multiText.result.error, 'invalid-answer');
 });
 
-test('作答校验：读不到权威 pending 不作答；permission 类不暴露、不可代答；不支持的 kind 明确拒绝', async () => {
+test('作答校验：读不到权威 pending 不作答；permission 审批可代答（optionId 命中可选项）；不支持的 kind 明确拒绝', async () => {
   const calls = [];
   let pending = [];
   let detailFails = false;
@@ -434,13 +436,19 @@ test('作答校验：读不到权威 pending 不作答；permission 类不暴露
   const permission = { interactionId: 'it-p', kind: 'permission', anchorRowId: null, createdAt: 1, payload: { kind: 'permission', toolCallId: 'call-1', toolName: 'Bash', summary: '运行命令', detail: {},
     options: [{ optionId: 'allow', label: '允许', kind: 'allowOnce' }, { optionId: 'deny', label: '拒绝', kind: 'deny' }] } };
   pending = [permission];
-  // MCP 路径以完全访问运行，permission 类不暴露给调用方：任何作答都回 interaction-kind-unsupported，不发命令
-  for (const args of [{ option_id: 'allow' }, { option_id: '允许' }, { action: 'accept' }, { option_id: 'always' }, { text: '备注' }, { options: ['allow', 'deny'] }]) {
+  // R29-2：审批可代答——option_id 命中 optionId 或 label 才发命令；其余形状拒绝
+  const granted = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: 'allow' });
+  assert.equal(granted.ok, true, JSON.stringify(granted));
+  assert.equal(calls.some(row => row.action === 'respond' && row.body?.interactionId === 'it-p'
+    && row.body?.answer?.optionId === 'allow'), true, '审批答案以官方形状发到桌面');
+  const byLabel = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: '拒绝' });
+  assert.equal(byLabel.ok, true, 'label 命中也接受');
+  for (const [args, code] of [[{ option_id: 'always' }, 'invalid-option'], [{ action: 'accept' }, 'invalid-answer'],
+    [{ text: '备注' }, 'invalid-answer'], [{ options: ['allow', 'deny'] }, 'invalid-answer']]) {
     const rejected = await service.respond(env, { session_id: sid, interaction_id: 'it-p', ...args });
-    assert.equal(rejected.ok, false); assert.equal(rejected.error, 'interaction-kind-unsupported', JSON.stringify(args));
+    assert.equal(rejected.ok, false); assert.equal(rejected.error, code, JSON.stringify(args));
   }
-  assert.equal(calls.filter(call => call.action === 'respond').length, 0, 'permission 不代答、不发命令');
-  // workspaceHookReview / pluginInstall 同样只在桌面处理
+  // workspaceHookReview / pluginInstall 不支持远程代答
   pending = [{ interactionId: 'it-h', kind: 'workspaceHookReview', anchorRowId: null, createdAt: 1, payload: { kind: 'workspaceHookReview' } }];
   assert.equal((await service.respond(env, { session_id: sid, interaction_id: 'it-h', option_id: 'trust' })).error, 'interaction-kind-unsupported');
   // 订阅未就绪（detail 读失败）：明确失败请重试，不作答
@@ -448,7 +456,6 @@ test('作答校验：读不到权威 pending 不作答；permission 类不暴露
   const unreadable = await service.respond(env, { session_id: sid, interaction_id: 'it-p', option_id: 'allow' });
   assert.equal(unreadable.ok, false); assert.equal(unreadable.error, 'state-unavailable');
   await assert.rejects(service.state(env, { session_id: sid }), error => error.code === 'state-unavailable');
-  assert.equal(calls.filter(call => call.action === 'respond').length, 0, '读不到 pending 不作答');
   assert.equal(calls.at(-1).action, 'detach');
 });
 

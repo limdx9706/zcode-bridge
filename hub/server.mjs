@@ -415,7 +415,9 @@ const targetsSummary = () => targetStore.list().map(target => {
 const capabilities = () => ({ interactions: true, deviceSelection: true, deviceRoutingV2: true,
   deviceRename: true, stop: true, taskActions: true, wait: true, deferredQueue: true,
   // R28-A/B：取消未派发的 hub 排队项；Goal 工具（clear 仍受原生服务能力门控）
-  deferredQueueCancel: true, goals: true });
+  deferredQueueCancel: true, goals: true,
+  // R29-2：显式接管为完全访问（yolo）；permission 审批可见可代答
+  takeover: true, permissionInteractions: true });
 /** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
 const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
@@ -534,7 +536,12 @@ const waitEngine = createExecutionWait({ file: path.join(DATA_DIR, 'operations.j
 const hubEngine = createHubWaitEngine({
   waitEngine,
   // service 此时尚未定义：经闭包惰性引用（首次调用发生在初始化完成之后）
-  service: { history: (env, args) => service.history(env, args), inspect: (env, args) => service.inspect(env, args) },
+  service: {
+    history: (env, args) => service.history(env, args),
+    inspect: (env, args) => service.inspect(env, args),
+    // R29-2：句柄回合内的 permission 审批自动批准走 respond（与 zcode_resolve_interaction 同链）
+    respond: (env, args) => service.respond(env, args),
+  },
   getContextByRef: ref => contextFor(ref),
 });
 const service = createSessionService({ engine: hubEngine });
@@ -595,6 +602,8 @@ const handleSend = (sessionId, body, role, ctx) => {
       session_id: sessionId, text, mode: requestedMode,
       wait_seconds: 0, target: ctx.ref, // 句柄登记所属目标：续等时按原目标路由（设备/窗口隔离，W05）
       target_snapshot: targetSnapshot,
+      // R29-2：本任务回合里的工具审批默认自动批准；auto_approve=false 显式关闭（落 input_required 可见）
+      auto_approve: body?.auto_approve !== false,
       // auto 落到排队时由 hub 扣住：submitSend 按发送前的同一份快照判定并以 held 回执，不向桌面发送
       hold_queued: true,
     }));
@@ -1358,7 +1367,7 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, ...(await handleOperationWait(body, waitAbort.signal)));
     }
-    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop|goal)$/);
+    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop|goal|takeover)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
       // 回答待处理交互：参数校验与 MCP 工具同一套；先校验再解析目标——无效请求不触发设备自动登记
@@ -1369,6 +1378,11 @@ const server = http.createServer(async (req, res) => {
       }
       if (action === 'stop') {
         return send(res, 200, withDeviceReceipt(await callFor(role, ctx)(environment => service.stop(environment, { session_id: sessionId })), ctx));
+      }
+      if (action === 'takeover') {
+        // R29-2：显式接管为完全访问（yolo，switchCollaborationMode confirmed）；参数与 MCP 工具同一套校验
+        validateTool('zcode_takeover_full_access', { ...(body ?? {}), session_id: sessionId });
+        return send(res, 200, withDeviceReceipt(await callFor(role, ctx)(environment => service.takeover(environment, { session_id: sessionId })), ctx));
       }
       if (action === 'goal') {
         // R28-B：官方结构化 Goal 操作；参数与 MCP 工具同一套校验，get 只读。

@@ -29,6 +29,8 @@ export function buildConversationSnapshot(sessionId, {
   // R29-3：会话协作模式与桌面队列项（goal_get 只读验证 / clear 忙检查验证用）
   sessionMode = 'yolo',
   queueItems = [],
+  // R29-2：用例注入的前台工作（带 sourceCommandId 时的运行归属判定）；null = 按 phase 给默认
+  activeWorks = null,
   // 会话自己的输入路由（官方 computeInputRouting 的结果）；缺省 startNow
   inputRouting = null,
 } = {}) {
@@ -47,8 +49,9 @@ export function buildConversationSnapshot(sessionId, {
       canStop: running,
       stopState: running ? 'stoppable' : 'idle',
       stopTargetKind: 'unknown',
-      // running 时带前台执行 ID（官方 activeWorks 项；stop 命令的门控依据）
-      activeWorks: running ? [{ kind: 'primaryTurn', foregroundExecutionId: 'fixture-exec-1', startedAt: D() }] : [],
+      // running 时带前台执行 ID（官方 activeWorks 项；stop 命令与 R29-2 运行归属判定的门控依据）
+      activeWorks: activeWorks ?? (running
+        ? [{ kind: 'primaryTurn', foregroundExecutionId: 'fixture-exec-1', startedAt: D() }] : []),
       lastError: null,
       apiRetry: null,
     },

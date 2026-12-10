@@ -419,6 +419,8 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         // R29-3：协作模式与桌面队列项可由用例注入（goal_get 只读 / clear 忙检查验证）
         sessionMode: task?.sessionMode ?? 'yolo',
         queueItems: task?.queueItems ?? [],
+        // R29-2：setPhase 注入的前台工作（含 sourceCommandId）在权威快照同样可见
+        activeWorks: task?.activeWorks ?? null,
         inputRouting: task?.inputRouting ?? null,
       }),
       };
@@ -427,7 +429,13 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   /** 切换会话阶段（running / completedSuccess / completedInterrupted / error）。 */
   state.setPhase = (sessionId, phase, extra = {}) => {
     const task = tasks.find(item => item.taskId === sessionId);
-    if (task) { task.phase = phase; task.liveStatus = phase === 'running' ? 'running' : 'idle'; state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) }); }
+    // R29-2：注入的前台工作（带 sourceCommandId）记在任务上——权威快照与订阅首帧同形状，
+    // 不然运行归属判定只在晚到的增量里见过、订阅建立后首帧就丢了。
+    if (task) {
+      if (extra.activeWorks) task.activeWorks = extra.activeWorks;
+      else if (phase !== 'running') task.activeWorks = null;
+      task.phase = phase; task.liveStatus = phase === 'running' ? 'running' : 'idle'; state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) });
+    }
     state.updateState(sessionId, { control: controlOf(phase, extra), inputRouting: inputRoutingFor(phase) });
   };
   // R29-3：协作模式与桌面队列项注入（权威快照与在途投影同步变更）
@@ -936,6 +944,16 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
               target.liveStatus = target.pendingInteractions?.length ? 'waiting' : 'idle';
               state.updateState?.(envelope.sessionId, { control: controlOf(target.phase) });
               state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(target) });
+            }
+            return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1 };
+          }
+          if (envelope?.type === 'switchCollaborationMode') {
+            // R29-2：接管/权限切换落地——改会话协作模式并推 config 增量（渲染层已先做忙/确认门控）
+            const target = tasks.find(t => t.taskId === envelope.sessionId && !t.deleted);
+            const mode = envelope.payload?.mode;
+            if (target && ['build', 'guarded', 'yolo', 'agent', 'plan'].includes(mode)) {
+              target.sessionMode = mode;
+              state.setSessionMode?.(envelope.sessionId, mode);
             }
             return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1 };
           }
