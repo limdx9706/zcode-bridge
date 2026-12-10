@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createSessionService } from '../lib/session-service.mjs';
 import { desktopCompatibility } from '../lib/compat.mjs';
-import { summarizeMessage } from '../lib/terminal.mjs';
+import { summarizeMessage, publicSummary } from '../lib/terminal.mjs';
 import { Upstream, PRIORITY } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
 import { attachWs2Service } from './ws2-service.mjs';
@@ -552,9 +552,9 @@ const handleListSessions = (query, role, ctx) => (role === 'phone'
 const handleHistory = (sessionId, body, role, ctx) => {
   const includeState = body?.include_state === true;
   const task = async environment => {
-    const history = await service.history(environment, {
+    const history = publicSummary(await service.history(environment, {
       session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
-    });
+    }));
     if (!includeState) return [200, history];
     // 同一队列任务内附带权威状态（不二次入队）；状态不可得不影响历史读取
     let state;
