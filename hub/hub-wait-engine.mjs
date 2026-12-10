@@ -3,6 +3,7 @@
 // P3（0.8.0）：startSweeper 后台推进器——无调用方挂等也把 working 操作推进到终态并落盘
 //（调用方断开重连秒回、tasks/get 与 GET /v1/operations/:id 直读缓存快照）。间隔 ZCODE_WAIT_SWEEP_MS。
 import { waitSweepIntervalMs, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
+import { feedViewOf } from '../lib/session-service.mjs';
 
 // R21：等待引擎读取的单任务上限。引擎 2–15s 就放弃一次读取，但被放弃的 RPC 仍占该目标的独占执行位
 //（attach→detail→detach 是临界区，不能并发），原先要占到默认上限 90s——下一轮读取排在它后面，
@@ -10,17 +11,63 @@ import { waitSweepIntervalMs, waitMaxBudgetMs } from '../lib/execution-wait.mjs'
 export const WAIT_READ_HISTORY_TIMEOUT_MS = 20_000;
 export const WAIT_READ_STATE_SLACK_MS = 5_000;
 
+// R29-1：等待观察者缓存闲置上限——最后一个 waiter 结束后保留 60s（短间隔续等复用同一订阅），过期释放。
+const FEED_IDLE_MS = 60_000;
+
 export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {}) {
+  // R29-1：会话订阅观察者缓存（目标\0会话 → feed 句柄）。同会话多 waiter / sweeper 与页面消费者
+  // 共享同一条上游托管订阅（broker refs 计数）；观察者闲置到期由 sweeper 释放（引用归零向上游退订）。
+  const feedCache = new Map();
+  const feedFor = (entry, targetCtx) => {
+    const broker = targetCtx?.broker ?? null;
+    if (!broker || typeof broker.conversationFeed !== 'function') return null;
+    const key = `${entry.target ?? ''}\0${entry.session_id}`;
+    let cached = feedCache.get(key);
+    if (!cached) { cached = { handle: null, lastUsedAt: 0 }; feedCache.set(key, cached); }
+    cached.lastUsedAt = Date.now();
+    if (!cached.handle) {
+      const handle = broker.conversationFeed(entry.session_id, {
+        workspacePath: entry.workspace ?? null,
+        // 句柄没带 workspace（旧登记）时经一次权威读取解析（feed 建立后不再需要）。
+        resolveWorkspacePath: async () => {
+          const state = await targetCtx.up.call(10,
+            environment => service.state(environment, { session_id: entry.session_id }),
+            { timeoutMs: 15_000 });
+          return state?.session?.workspace ?? null;
+        },
+      });
+      handle.observeRuntimeExit();
+      // 引擎的门控与 readState 都吃「权威投影视图」——挂到句柄上（投影未就绪/待复核返回 null）。
+      cached.handle = Object.assign(handle, { view: () => feedViewOf(handle) });
+    }
+    return cached.handle;
+  };
+  const evictIdleFeeds = () => {
+    const cutoff = Date.now() - FEED_IDLE_MS;
+    for (const [key, cached] of feedCache) {
+      if (cached.lastUsedAt >= cutoff) continue;
+      try { cached.handle?.dispose?.(); } catch { /* 已失效 */ }
+      feedCache.delete(key);
+    }
+  };
   // 按句柄登记目标构造读者（wait 与 sweeper 共用一份路由逻辑）
   const readersFor = entry => {
     const targetCtx = getContextByRef(entry.target);
+    const feed = feedFor(entry, targetCtx);
     return {
       readHistory: op => targetCtx.up.callRead(`hist-summ:${op.session_id}`, 20,
         environment => service.history(environment, { session_id: op.session_id, limit: 60 }),
         { timeoutMs: WAIT_READ_HISTORY_TIMEOUT_MS }),
-      readState: (op, { budgetMs } = {}) => targetCtx.up.call(10,
-        environment => service.inspect(environment, { session_id: op.session_id, budgetMs: budgetMs ?? null }),
-        { timeoutMs: Math.ceil(Number(budgetMs) > 0 ? Number(budgetMs) : WAIT_READ_HISTORY_TIMEOUT_MS) + WAIT_READ_STATE_SLACK_MS }),
+      readState: (op, { budgetMs } = {}) => {
+        // R29-1：订阅健康且投影就绪 → 权威视图直接来自订阅投影（零 RPC，不占独占执行位）；
+        // 建立/恢复期或投影待复核时回落 attach→detail 权威读取（既有路径）。
+        const view = feedViewOf(feed);
+        if (view) return { ...view, verdict_source: 'subscription' };
+        return targetCtx.up.call(10,
+          environment => service.inspect(environment, { session_id: op.session_id, budgetMs: budgetMs ?? null }),
+          { timeoutMs: Math.ceil(Number(budgetMs) > 0 ? Number(budgetMs) : WAIT_READ_HISTORY_TIMEOUT_MS) + WAIT_READ_STATE_SLACK_MS });
+      },
+      feed: () => feed,
     };
   };
   let sweeperTimer = null;
@@ -41,6 +88,7 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
     if (sweeping) return; // 上轮未结束不重入（大量长任务时防止 tick 堆积）
     sweeping = true;
     try {
+      evictIdleFeeds(); // R29-1：闲置观察者释放（引用归零向上游退订）
       // workingOperationIds 已排除正在被 waiter 驱动（inflight）的条目；单条失败不阻断其余。
       // R15：按注册先后倒序（新 op 优先，created_seq 决胜同毫秒）——旧僵尸条目不再排在新 op 前面拖死整轮推进。
       const inflight = new Set(waitEngine.inflightOperationIds());

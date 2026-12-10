@@ -527,9 +527,247 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       : { subscriptionId: target.upstreamSubscriptionId, mode: 'snapshot', logEpoch: '' } };
   };
 
+  // ---- R29-1：等待引擎的会话订阅观察者（内部消费者；方法见返回对象 conversationFeed/onRuntimeExit） ----
+  // 上游换代计数：resetForGeneration 后全部 feed 的订阅作废，按代失配进入恢复。
+  let generation = 0;
+  // 运行时退出事件：每条上游连接一条 listen（引用计数），handler 按 payload.workspaceKey 自过滤。
+  const runtimeExitHandlers = new Set();
+  let runtimeExitDisposable = null;
+  const ensureRuntimeExitSource = () => {
+    if (runtimeExitDisposable || disposed) return;
+    try {
+      const subscribe = agentChannel().listen('onAgentRuntimeExited', {});
+      const register = typeof subscribe === 'function' ? subscribe
+        : (typeof subscribe?.event === 'function' ? subscribe.event : null);
+      runtimeExitDisposable = typeof register === 'function' ? register(payload => {
+        for (const handler of runtimeExitHandlers) {
+          try { handler(payload); } catch (error) { log(`runtime-exit handler 失败: ${error?.message}`); }
+        }
+      }) : null;
+    } catch (error) {
+      runtimeExitDisposable = null; // 上游未连上：下一个订阅成功 / handler 注册时重试
+      log(`runtime-exit 监听建立失败（订阅成功时重挂）: ${error?.message}`);
+    }
+  };
+  const releaseRuntimeExitSource = () => {
+    if (runtimeExitHandlers.size > 0) return;
+    try { runtimeExitDisposable?.dispose?.(); } catch { /* 已断开 */ }
+    runtimeExitDisposable = null;
+  };
+
+  // sessionId -> 共享投影状态（同会话多句柄合流；跨目标不共享——每目标一个 broker）
+  const feeds = new Map();
+  const wakeFeedIfWaiting = feed => { for (const resolve of [...feed.waiters]) resolve(); feed.waiters.clear(); };
+
+  /** R29-1：会话订阅观察者工厂 + 运行时退出事件订阅（等待引擎的内部消费者面）。 */
+  const feedApi = {
+    /**
+     * 会话订阅观察者：轻量权威投影 + 事件唤醒。与页面/Codex 数据层共享同一条上游托管订阅
+     * （观察者是一个 wait: owner，引用计数到零才向上游退订），静默活任务期间零 hub→桌面读取。
+     * 投影规则（官方语义）：snapshot 权威替换；deltas 里 state.updated 的 patch 顶层字段整体替换；
+     * row 级增量只推进活跃信号；其余 op（turn.* / userInput.* 等事件流）标记投影待复核——
+     * 门控在投影待复核时回落一次权威读取，绝不拿不完整投影冒充终态判据。
+     * workspacePath 缺失时经 resolveWorkspacePath 解析（DEF-006b：帧源 listen 参数必须带工作区，
+     * 否则桌面不推帧）；解析/订阅失败按有界退避重试（1s→10s），调用方经 healthy() 观测；
+     * 上游换代（resetForGeneration）后同样按代失配自动重建。
+     */
+    conversationFeed(sessionId, { workspacePath = null, resolveWorkspacePath = null } = {}) {
+      if (!sessionId || typeof sessionId !== 'string') {
+        throw Object.assign(new Error('conversationFeed 需要 sessionId'), { code: 'invalid-arguments' });
+      }
+      let feed = feeds.get(sessionId);
+      if (!feed) {
+        feed = {
+          sessionId,
+          refs: 0,
+          raw: null,               // 合并投影（快照 + state.updated patch）
+          rawFresh: false,         // 投影可作权威判定（最后一次权威写入后未混入未知 op）
+          revision: null,
+          frames: 0,
+          lastFrameAt: 0,
+          lastRuntimeExit: null,   // {workspaceKey, exitCode, signal, cause, exitedAt}
+          gen: generation,
+          subState: 'connecting',  // connecting | live | recovering
+          workspacePath,
+          waiters: new Set(),
+          retryTimer: null,
+          retryCount: 0,
+          lease: null,             // {ownerId, sinkId}——整个观察者一条上游订阅
+          subscribing: null,       // 在途订阅（并发 refresh 串行化，防双租约）
+          wantsRuntimeExit: false,
+        };
+        feeds.set(sessionId, feed);
+      }
+      const wakeAll = () => { for (const resolve of [...feed.waiters]) resolve(); feed.waiters.clear(); };
+      const applyFrame = wire => {
+        if (wire?.topic !== `conversation/${sessionId}`) return;
+        feed.lastFrameAt = now();
+        feed.frames += 1;
+        const payload = wire?.frame?.payload;
+        if (payload?.kind === 'snapshot' && payload.snapshot && typeof payload.snapshot === 'object') {
+          feed.raw = { ...payload.snapshot };
+          feed.rawFresh = true;
+          feed.revision = payload.snapshot.revision ?? payload.revision ?? feed.revision;
+        } else if (payload?.kind === 'deltas' && Array.isArray(payload.deltas)) {
+          let authoritative = feed.rawFresh;
+          for (const delta of payload.deltas) {
+            if (delta?.op === 'state.updated' && delta.patch && typeof delta.patch === 'object') {
+              feed.raw = { ...(feed.raw ?? {}), ...delta.patch }; // 顶层字段整体替换，不深合并
+              feed.revision = delta.patch.revision ?? feed.revision;
+              authoritative = true;
+            } else if (typeof delta?.op === 'string' && delta.op.startsWith('row.')) {
+              // 行级增量：不动权威字段，也不污染权威新鲜度
+            } else {
+              authoritative = false; // 未知 op（turn.* / userInput.* 等事件流）：投影可能已过时
+            }
+          }
+          feed.rawFresh = authoritative;
+        } else if (payload) {
+          feed.rawFresh = false;
+        }
+        wakeAll();
+      };
+      const onRuntimeExitPayload = payload => {
+        if (payload?.workspaceKey && feed.workspacePath && payload.workspaceKey !== feed.workspacePath) return;
+        feed.lastRuntimeExit = {
+          workspaceKey: payload?.workspaceKey ?? null,
+          exitCode: payload?.exitCode ?? null, signal: payload?.signal ?? null,
+          cause: payload?.cause ?? null, exitedAt: payload?.exitedAt ?? now(),
+        };
+        wakeAll();
+      };
+      const buildLease = async () => {
+        let wsPath = feed.workspacePath;
+        if (!wsPath && typeof resolveWorkspacePath === 'function') {
+          wsPath = await resolveWorkspacePath();
+          if (wsPath) feed.workspacePath = wsPath;
+        }
+        if (!wsPath) throw Object.assign(new Error('feed 缺少 workspacePath（帧源无法路由）'), { code: 'feed-no-workspace' });
+        const ownerId = `wait:${randomUUID()}`;
+        const sinkId = randomUUID();
+        let familySinks = sinks.get('conversation');
+        if (!familySinks) { familySinks = new Map(); sinks.set('conversation', familySinks); }
+        familySinks.set(sinkId, { ownerId, sink: applyFrame });
+        try {
+          await subscribeImpl('conversation', { sessionId, workspacePath: wsPath }, ownerId, { workspacePath: wsPath });
+        } catch (error) {
+          familySinks?.delete(sinkId);
+          throw error;
+        }
+        if (runtimeExitHandlers.size > 0) ensureRuntimeExitSource();
+        return { ownerId, sinkId };
+      };
+      const releaseLease = () => {
+        const lease = feed.lease;
+        feed.lease = null;
+        if (!lease) return;
+        sinks.get('conversation')?.delete(lease.sinkId);
+        void dropClient(lease.ownerId).catch(() => {});
+      };
+      const scheduleRetry = () => {
+        if (feed.retryTimer || disposed || feed.refs <= 0) return;
+        const delay = Math.min(1000 * 2 ** Math.min(feed.retryCount, 4), 10_000);
+        feed.retryCount = Math.min(feed.retryCount + 1, 4);
+        feed.retryTimer = setTimeout(() => {
+          feed.retryTimer = null;
+          if (feed.refs > 0 && !disposed) void handle.refresh();
+        }, delay);
+        feed.retryTimer.unref?.();
+      };
+      const refresh = async () => {
+        if (disposed || feed.refs <= 0) return;
+        feed.gen = generation;
+        if (feed.subState === 'live' && feed.gen === generation) return;
+        if (!feed.subscribing) {
+          feed.subscribing = buildLease()
+            .then(lease => {
+              feed.lease = lease;
+              feed.subState = 'live';
+              feed.retryCount = 0;
+              feed.subscribing = null;
+              if (feed.wantsRuntimeExit) {
+                runtimeExitHandlers.add(onRuntimeExitPayload);
+                ensureRuntimeExitSource();
+              }
+            })
+            .catch(() => {
+              feed.subscribing = null;
+              feed.subState = 'recovering';
+              scheduleRetry();
+            });
+        }
+        await feed.subscribing;
+      };
+      const handle = {
+        rawState: () => feed.raw,
+        viewFresh: () => feed.rawFresh,
+        healthy: () => {
+          const live = !disposed && feed.subState === 'live' && feed.gen === generation;
+          if (!live && feed.refs > 0 && !disposed && !feed.retryTimer) void refresh();
+          return live;
+        },
+        status: () => ({ subState: feed.subState, generation: feed.gen, brokerGeneration: generation,
+          frames: feed.frames, lastFrameAt: feed.lastFrameAt, revision: feed.revision,
+          workspacePath: feed.workspacePath, refs: feed.refs }),
+        lastRuntimeExit: () => feed.lastRuntimeExit,
+        waitForChange: ({ signal = null, timeoutMs = 30_000 } = {}) => new Promise(resolve => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', finish);
+            feed.waiters.delete(resolve);
+            resolve();
+          };
+          const timer = setTimeout(finish, Math.max(0, Math.min(Number(timeoutMs) > 0 ? timeoutMs : 30_000, 120_000)));
+          feed.waiters.add(resolve);
+          signal?.addEventListener('abort', finish, { once: true });
+        }),
+        /** 注册运行时退出唤醒（workspaceKey 过滤在本观察者内做）。 */
+        observeRuntimeExit() {
+          feed.wantsRuntimeExit = true;
+          runtimeExitHandlers.add(onRuntimeExitPayload);
+          ensureRuntimeExitSource();
+        },
+        /** 建立/重建共享订阅（幂等）；healthy() 在失配时也会自动触发。 */
+        refresh,
+        dispose() {
+          feed.wantsRuntimeExit = false;
+          runtimeExitHandlers.delete(onRuntimeExitPayload);
+          wakeAll();
+          feed.refs -= 1;
+          if (feed.refs <= 0) {
+            feed.refs = 0;
+            if (feed.retryTimer) { clearTimeout(feed.retryTimer); feed.retryTimer = null; }
+            feeds.delete(sessionId);
+            releaseLease();
+            releaseRuntimeExitSource();
+          }
+        },
+      };
+      feed.refs += 1;
+      void refresh();
+      return handle;
+    },
+
+    /** R29-1：运行时退出事件订阅（broker 级引用计数，每条上游连接一条 listen）。
+     *  返回 Event 风格 disposable；上游换代后由下一次订阅成功重挂。 */
+    onRuntimeExit(handler) {
+      if (typeof handler !== 'function') return () => {};
+      runtimeExitHandlers.add(handler);
+      ensureRuntimeExitSource();
+      return () => {
+        runtimeExitHandlers.delete(handler);
+        releaseRuntimeExitSource();
+      };
+    },
+  };
+
   // ---- 对外接口 ----
 
   return {
+    ...feedApi,
     /**
      * 包装上游 zcode-agent 通道（upstream.mjs environment.services 使用；
      * Codex 数据层/nativeRequest 全部经此）。只拦截命令与订阅面，listen 全部透传
@@ -685,6 +923,15 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       earlyFramesBytes = 0;
       ownerFlows.clear();
       helloPromise = null;
+      // R29-1：等待观察者的订阅同代作废——代失配让 healthy() 转假，各观察者按自身退避重建；
+      // 运行时退出 listen 随旧连接死亡，下一次订阅成功重挂。
+      generation += 1;
+      runtimeExitDisposable = null;
+      for (const feed of feeds.values()) {
+        feed.subState = 'recovering';
+        feed.gen = generation;
+        wakeFeedIfWaiting(feed);
+      }
       // 台账保留：commandId 对账跨换代有效（INV-06：回执不明先对账，不盲目重发）。
     },
 

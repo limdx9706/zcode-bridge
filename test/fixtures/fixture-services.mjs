@@ -425,6 +425,20 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     if (task) { task.phase = phase; task.liveStatus = phase === 'running' ? 'running' : 'idle'; state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) }); }
     state.updateState(sessionId, { control: controlOf(phase, extra), inputRouting: inputRoutingFor(phase) });
   };
+  /** R29-1：后台运行时异常退出（杀 zcode-runtime-host 的夹具等价物）——触发 onAgentRuntimeExited
+   *  事件（桌面横幅的同一事件源）并把该工作区运行中的会话置 completedInterrupted（生产故障签名）。 */
+  state.exitRuntime = (workspacePath, { exitCode = 1, signal = null, cause = null } = {}) => {
+    const exitedAt = Date.now();
+    for (const task of tasks) {
+      if (task.deleted || task.workspacePath !== workspacePath) continue;
+      if ((task.phase ?? 'completedSuccess') === 'running') state.setPhase(task.taskId, 'completedInterrupted');
+    }
+    const payload = { workspaceKey: workspacePath, runtimeIdentity: `runtime-${workspacePath}`, exitCode, signal, cause, exitedAt };
+    for (const listener of [...(state.runtimeExitListeners ?? [])]) {
+      try { listener(payload); } catch { /* 监听器异常不阻断 */ }
+    }
+    return payload;
+  };
   /** 追加一条用户输入行（已受理的 sendText）与助手回复行。 */
   const appendTurnRows = (sessionId, { userText = null, reply, inputId = null, streaming = false }) => {
     const rows = [];
@@ -448,6 +462,9 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   };
   // sendText 命令受理 → 模型回复（异步，模拟模型延迟；用例可置 state.replyDelayMs / state.nextReply）
   state.replyDelayMs = state.replyDelayMs ?? 120;
+  // R29-1：置 true 时回合停在「已受理、输出流进行中」——历史只落用户行（回复永不完成），
+  // 模拟运行中回合被运行时退出打断的生产形态（末条助手行 completed 保持空）。
+  state.holdReply = state.holdReply ?? false;
   state.simulateSendText = (sessionId, text, { reply = null, inputId = null, commandId = null } = {}) => {
     const messages = messagesOf(sessionId);
     const now = Date.now();
@@ -456,12 +473,14 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
       { info: { messageId: userId, role: 'user', time: { created: now }, ...(inputId ? { metadata: { inputIntent: { sourceCommandId: inputId } } } : {}) }, parts: [{ type: 'text', text }] },
     );
     const replyText = reply ?? state.nextReply ?? '夹具回复：已收到并处理。';
-    messages.push(
-      { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: replyText }] }
-    );
+    if (state.holdReply !== true) {
+      messages.push(
+        { info: { messageId: `m-a-${messages.length + 1}`, role: 'assistant', time: { created: now + 5, completed: now + 50 }, parentMessageId: userId }, parts: [{ type: 'text', text: replyText }] }
+      );
+    }
     // 历史消息按 inputId 关联（hub 的回复对账读 result.inputId）；权威投影里的用户行按命令 ID 关联——
     // 官方 store 的"已接纳输入"看门狗按 row.sourceCommandId === commandId 收口，真实桌面即如此。
-    appendTurnRows(sessionId, { userText: text, reply: replyText, inputId: commandId ?? inputId });
+    appendTurnRows(sessionId, { userText: text, reply: state.holdReply === true ? null : replyText, inputId: commandId ?? inputId });
   };
   /**
    * 注入 pending 交互（PW E 组基座）：构造合法 pendingInteraction（shared/zcode-protocol-v4/snapshot.ts:344）
@@ -555,7 +574,10 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     return true;
   };
 
-  const tasks = overrides.tasks ?? [
+  // 任务台账必须在共享 state 上：channelsFactory 按 WS 连接各建一份夹具实例（hub 上游、每次
+  // direct 连接各一份），闭包局部数组会让 setPhase/exitRuntime 改在 A 实例、快照读在 B 实例
+  //（相位丢失 → 权威快照回 completedSuccess）。消息/行台账本就落 state，任务对齐同口径。
+  if (!state.allTasks) state.allTasks = overrides.tasks ?? [
     {
       taskId: 'sess_fixture-a', title: '夹具任务一（置顶）', workspacePath: '/tmp/fixture-workspace',
       pinned: true, unreadAt: Date.now() - 3600_000, updatedAt: Date.now() - 60_000,
@@ -569,6 +591,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
       pinned: false, updatedAt: Date.now() - 7200_000,
     },
   ];
+  const tasks = state.allTasks;
   // 项目台账（计划 4.4）：默认两个项目；任务按 workspacePath 归属，未匹配任何项目根目录则为"无项目"。
   const projects = overrides.projects ?? [
     { id: 'proj-fixture-a', name: '夹具项目A', roots: ['/tmp/fixture-workspace'] },
@@ -576,7 +599,6 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   ];
   const projectOf = workspacePath => projects.find(project => project.roots.includes(workspacePath)) ?? null;
   state.projects = projects;
-  state.allTasks = tasks; // 调试/断言入口：任务台账引用
   const base = {
     [ServiceChannels.ZCodeTask]: {
       call: async (ctx, command, args) => {
@@ -705,6 +727,9 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     [ServiceChannels.ZCodeAgent]: {
       call: async (ctx, command, args) => {
         state.received.push(`agent.${command}`);
+        // R29-1：上游调用计数（零轮询证据——静默窗内 readSession 等读取类调用应为 0 增量）
+        state.actionCounts ??= {};
+        state.actionCounts[command] = (state.actionCounts[command] ?? 0) + 1;
         if (process.env.ZCODE_FIXTURE_DEBUG) {
           const a0 = Array.isArray(args) ? args[0] : args;
           fixtureDebug(`call ${command}`, /^(subscribe|unsubscribe|resync)/.test(command) || command === 'sendConversationCommandV4'
@@ -994,6 +1019,15 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
       listen: (ctx, event, arg) => {
         if (/^onDynamic/.test(event)) state.frameListenArgs.push({ channel: 'agent', event, arg });
         if (event === 'onDynamicConversationFrame') return conversationFrameListenerFactory;
+        if (event === 'onAgentRuntimeExited') {
+          // R29-1：桌面 host 的 reportRuntimeExited → runtimeExitedEmitter（web 页面横幅的同一事件源）。
+          // payload 形状对齐 asar：{workspaceKey, runtimeIdentity, exitCode, signal, cause, exitedAt}。
+          state.runtimeExitListeners ??= new Set();
+          return listener => {
+            state.runtimeExitListeners.add(listener);
+            return { dispose: () => state.runtimeExitListeners.delete(listener) };
+          };
+        }
         return neverEvent();
       },
     },
