@@ -15,6 +15,43 @@ export function HubQueuePanel() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const alive = useRef(true);
+  // 浮钮与浮层停在输入框上沿之上：按输入框（<form>）当前几何位置定位，任何视口下都不遮挡
+  // 输入框自己的发送键与模型选择；输入框高度、位置或视口变化时跟随。
+  const [lift, setLift] = useState(96);
+  useEffect(() => {
+    let observer: ResizeObserver | null = null;
+    let watched: Element | null = null;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const box = document.querySelector<HTMLElement>('[data-testid="v4-composer-input"]')?.closest("form") ?? null;
+      if (box && watched !== box) {
+        observer?.disconnect();
+        watched = box;
+        observer = new ResizeObserver(() => schedule());
+        observer.observe(box);
+      }
+      const top = box?.getBoundingClientRect().top;
+      setLift(typeof top === "number" && Number.isFinite(top)
+        ? Math.max(48, Math.round(window.innerHeight - top) + 8)
+        : 96);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
+    const finder = new MutationObserver(schedule);
+    finder.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("resize", schedule);
+    window.visualViewport?.addEventListener("scroll", schedule);
+    schedule();
+    return () => {
+      observer?.disconnect();
+      finder.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("resize", schedule);
+      window.visualViewport?.removeEventListener("scroll", schedule);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -49,12 +86,12 @@ export function HubQueuePanel() {
   };
 
   const buttonStyle: React.CSSProperties = {
-    position: "fixed", right: 12, bottom: 12, zIndex: 1200, border: "1px solid #d0d7de",
+    position: "fixed", right: 12, bottom: lift, zIndex: 1200, border: "1px solid #d0d7de",
     borderRadius: 999, background: "#fff", color: "#1f2328", padding: "8px 14px",
     fontSize: 14, boxShadow: "0 2px 10px rgba(0,0,0,.12)", cursor: "pointer",
   };
   const panelStyle: React.CSSProperties = {
-    position: "fixed", right: 12, bottom: 56, zIndex: 1200, width: "min(92vw, 360px)",
+    position: "fixed", right: 12, bottom: lift + 44, zIndex: 1200, width: "min(92vw, 360px)",
     maxHeight: "52vh", overflowY: "auto", background: "#fff", color: "#1f2328",
     border: "1px solid #d0d7de", borderRadius: 12, padding: 12,
     boxShadow: "0 4px 18px rgba(0,0,0,.18)", fontSize: 13,
