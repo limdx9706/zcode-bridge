@@ -123,3 +123,27 @@ hub 0.11.0 于 03:40 部署（preflight、rsync、deploy.sh、healthz、release-
 
 - hub 0.10.0 → 0.11.0（03:40），命令 `ZCODE_ALLOW_HUB_DEPLOY=1 node bin/zcode-remote.mjs upgrade --yes`。服务器现有回滚镜像 `zcode-bridge-hub:rollback-20261210-v098`（0.9.8）；系统盘余 1.8G。
 
+
+## 七、0.11.1 返工复验（2026-12-11 05:20–05:45）
+
+hub 已升到 0.11.1（05:21）。提交：`cc0bf30`、`d175f3a`、`6c0e573`、`cf696e1`、`752c21d`。
+
+| 返工项 | 结果 |
+|---|---|
+| 1 R29-3 过期 ACK | 部分通过：两种 ACK 形状都能识别，重试耗尽回 `goal-stale-revision` 并带 current；流式输出中的暂停仍不稳定 |
+| 2 失败项「忽略」 | 通过：生产浮层里失败项显示「重新发送」「忽略」，点忽略后列表为空 |
+| 3 句柄追踪上限 | 受控测试覆盖（`test/wait-track-ttl.test.mjs`）；真机验证需要 3 小时以上，未测 |
+| 4 direct 回执文案与 README | 通过：空闲时回执为「会话空闲，已立即发送（startNow）…」 |
+
+R29-3 真机明细（Mac 4.2.0，目标体逐行输出、每行 sleep 1，在持续输出期间暂停）：
+
+| 调用 | 结果 | 耗时 |
+|---|---|---|
+| 省略 revision | `goal-stale-revision`（重试耗尽） | 6.7s |
+| 过期 revision 5 加伪造 log_epoch | accepted，`revision_retries: 1`，读回 paused | 4.9s |
+| 省略 revision（第二次） | `goal-stale-revision` | 6.7s |
+| 省略 revision（第三次） | `goal-stale-revision` | 6.6s |
+
+四次里一次成功。每次重发的往返约 1.5 秒（重读快照再发命令），目标体两条输出之间的空档约 1 秒，三次重发很难落在空档里。未达「一次调用成功、≤3 秒」的判定标准，继续返工。
+
+另一个实测事实：目标体运行中 `zcode_goal_clear` 返回 `goal-busy`（先 `zcode_stop_session` 再 clear）。
