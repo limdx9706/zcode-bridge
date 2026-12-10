@@ -217,6 +217,8 @@ export function createFakeDesktopRelay({
     close() { try { server.close(); } catch { /* 已关 */ } },
     setOnline(value) { deviceOnline = value; },
     setHidden(value) { state.deviceHidden = Boolean(value); },
+    // R29-5：模拟上游静默断开——不发自定义 close 帧，直接毁 socket（生产等价于 TCP 中断/NAT 回收）
+    dropUpstreams() { for (const session of ws2.sessions) { try { session.socket?.destroy(); } catch { /* 已毁 */ } } },
     kick() {
       state.kicked = true;
       for (const session of ws2.sessions) {

@@ -390,7 +390,7 @@ const callFor = (role, ctx) => (role === 'phone' ? phoneCall.bind(null, ctx) : c
 
 // ---------- 处理器：返回 [状态码, 响应体] ----------
 const defaultInfo = () => {
-  try { return contextFor().up.info; } catch (error) { return { connected: false, error: errorCode(error) }; }
+  try { return contextFor().up.snapshot(); } catch (error) { return { connected: false, phase: 'disconnected', status: 'offline', error: errorCode(error) }; }
 };
 const targetsSummary = () => targetStore.list().map(target => {
   // R-U2（0.8.2）：targets[].upstream 带可解释的重连状态（phase/desktop 版本/最近失败/退避计划）
@@ -400,7 +400,7 @@ const targetsSummary = () => targetStore.list().map(target => {
     ref: target.ref, deviceMid: target.deviceMid, deviceSid: target.deviceSid,
     provider: target.creds.provider, name: target.creds.name || null, isDefault: target.ref === targetStore.defaultRef(),
     ...(upstream ? { upstream: {
-      phase: upstream.phase, connected: upstream.connected,
+      status: upstream.status, phase: upstream.phase, connected: upstream.connected,
       desktopAppVersion: upstream.desktopAppVersion,
       lastError: upstream.lastError, lastLostReason: upstream.lastLostReason,
       lastLostAt: upstream.lastLostAt, reconnectAttempts: upstream.reconnectAttempts,
@@ -434,7 +434,9 @@ const handleStatus = (ctx = null) => [200, {
     ...Object.fromEntries(Object.entries(ctx.deviceReceipt ?? {})
       .filter(([key]) => ['device_ref', 'device_mid', 'device_sid', 'display_name', 'name_source', 'alias', 'account_id'].includes(key))),
   } } : {}),
-  upstream: ctx ? ctx.up.info : defaultInfo(),
+  // R29-5：status 如实反映上游三态（online / reconnecting / offline）——统一走 snapshot()，
+  // 与 targets[].upstream、admin 观测同一事实源；reconnecting 带 reconnectAttempts/nextRetryAt 可解释
+  upstream: ctx ? ctx.up.snapshot() : defaultInfo(),
 }];
 
 /** 上游未连时先连（admin 归档与 codex 归档共用同一语义）。 */

@@ -113,11 +113,16 @@ export class Upstream {
   }
 
   /** 统一连接快照：设备列表、ticket、ws2、网关共用同一事实（REV-01）。
-   *  phase: disconnected | connecting | connected；generation 用于换代对账。 */
+   *  phase: disconnected | connecting | connected；generation 用于换代对账。
+   *  R29-5：status 是面向调用方的三态——online（在线）/ reconnecting（断开后正在连或已有退避计划，
+   *  reconnectAttempts/nextRetryAt 可解释）/ offline（从未连过或重连已停；请求到来仍会按需再连）。 */
   snapshot() {
     const connected = this.connected;
     const phase = connected ? 'connected' : (this.connecting ? 'connecting' : 'disconnected');
+    const reconnecting = !connected
+      && (Boolean(this.connecting) || this.state.nextRetryAt != null || (this.state.reconnectAttempts ?? 0) > 0);
     return {
+      status: connected ? 'online' : (reconnecting ? 'reconnecting' : 'offline'),
       phase,
       connected,
       connecting: Boolean(this.connecting),
