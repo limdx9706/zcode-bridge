@@ -215,6 +215,38 @@ test('R26 引擎：后来发出的任务自己启动的后台工作，不计入�
   assert.equal(out.result.text, 'X 完成');
 });
 
+
+test('R26 引擎：插话在原任务前台回合结束后到达——插话句柄连带同一次运行的后台工作，结果与原任务句柄一致', async () => {
+  // 生产 run5 的行序与桌面时钟（毫秒）：A5 的前台回合 12:06:00 结束，G5 12:06:02 插话，A5 的后台 12:06:25 结束并续接
+  const base = [
+    row('uA5', 'user', 'A5 任务', { sourceCommandId: 'cmd-a5', created: 1796875557563 }),
+    row('a5tool', 'assistant', '', { parentId: 'uA5', created: 1796875557581, completed: 1796875560798 }),
+    row('a5wait', 'assistant', 'sleep 25 已在后台启动，计时结束后回复 A5 完成。', { parentId: 'uA5', created: 1796875560798, completed: 1796875561500 }),
+    row('uG5', 'user', 'G5 插话', { sourceCommandId: 'cmd-g5', steer: true, created: 1796875562789 }),
+    row('aG5', 'assistant', '后台 sleep 25 仍在计时中，结束后回复 A5 完成。\n\nG5 已收到。', { parentId: 'uG5', created: 1796875562812, completed: 1796875565756 }),
+  ];
+  const final = row('aA5final', 'assistant', 'A5 完成。', { parentId: 'msg_wake_a5', created: 1796875585721, completed: 1796875588569 });
+  const work = status => ({ workId: 'exec_A5', startedAt: 1796875557600, endedAt: status === 'running' ? null : 1796875585600, status });
+  const engine = makeEngine();
+  const opA = engine.register({ session_id: 'sess_r26_guide_late', workspace: '/w', input_id: 'cmd-a5', confirmed: true });
+  const opG = engine.register({ session_id: 'sess_r26_guide_late', workspace: '/w', input_id: 'cmd-g5', confirmed: true });
+  let stage = 'g-done';
+  const readers = {
+    readHistory: async () => ({ ok: true, messages: stage === 'g-done' ? base : [...base, final] }),
+    readState: async () => ({ running: false, phase: 'completedSuccess', pending: [], background: [work(stage === 'g-done' ? 'running' : 'resultPending')] }),
+  };
+  const held = await engine.wait(readers, opG.operation_id, { budgetMs: 300 });
+  assert.equal(held.status, 'working', '同一次运行的后台工作还在跑：插话句柄不结算');
+  assert.equal(held.waiting_on, 'background');
+  stage = 'a-done';
+  const outG = await engine.wait(readers, opG.operation_id, { budgetMs: 2500 });
+  assert.equal(outG.status, 'completed');
+  assert.equal(outG.result.text, 'A5 完成。', '插话句柄返回该运行的最后一条输出');
+  const outA = await engine.wait(readers, opA.operation_id, { budgetMs: 2500 });
+  assert.equal(outA.status, 'completed');
+  assert.equal(outA.result.text, 'A5 完成。');
+});
+
 test('R26 引擎：本次运行自己的后台工作仍在跑时照旧等它（续接行归属到本次运行）', async () => {
   const engine = makeEngine();
   const op = engine.register({ session_id: 'sess_r26_own', workspace: '/w', input_id: 'cmd-a', confirmed: true });
