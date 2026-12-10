@@ -51,7 +51,7 @@ R25-A～D 来自 0.9.5 生产实测；R25-E 是审读续等入口时发现、由
 
 `stalled` 的两类回执保持句柄 working、可续等；同一原因 120 秒内不重复回执，期间 wait 继续阻塞。
 
-hub 排队（hub 传输、codex 角色、`mode: queue`；`capabilities.deferredQueue: true`）：
+hub 排队（hub 传输、codex 角色、`mode: queue`，以及省略 `mode` 跟随会话路由落到排队的输入；`capabilities.deferredQueue: true`）：
 
 | 时点 | 回执 |
 |---|---|
@@ -99,4 +99,4 @@ PW 受控 80/80（`c39e843`，2026-12-10 01:25–02:00，按 A→J 逐组首轮�
 - 桌面 4.2.0 在回合结束后不自动消费远程排队输入（三次实测，含手机页全程挂着订阅的一次）。机制：官方已知缺陷 [zai-org/feedback #1112](https://github.com/zai-org/feedback/issues/1112)（Open，P2）——排队项靠一次「取下一条」的动作发出，该动作只在入队、会话就绪、提升（或点「立即」）时触发，回合结束本身不触发；远程 `sendText requestedDelivery=queue` 走同一条路径。手机页与 direct 传输的 queue 受此影响：句柄回 `stalled / queue-stuck`，需在界面或手机页点「立即」。hub 传输下 codex 角色的 queue 由 hub 排队，不依赖桌面队列。
 - 旧桌面不给用户行带 `sourceCommandId`（W03），其排队输入不做队列判定，沿用既有兜底。
 - 回合在产生首条助手行之前失败、且桌面没有留下收尾行时，仍无可结算的行。
-- hub 排队以「同会话没有更早的在途句柄」且「桌面报告空闲」为发送条件；会话被界面或手机页占用时继续等。转 `stale` 的排队句柄不再派发，正文随句柄留在数据文件里。
+- hub 排队以「会话空闲（前台回合结束、无待回答、桌面队列为空）」为发送条件；同会话更早的句柄仍在等自己的回合且没有 waiter 在驱动时，先等它结算。会话被界面或手机页占用时继续等。转 `stale` 的排队句柄不再派发，正文随句柄留在数据文件里。
