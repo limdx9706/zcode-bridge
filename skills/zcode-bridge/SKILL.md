@@ -64,13 +64,21 @@ Take `sessionId`. If the user named a session ID (`sess_…`) use it directly.
 
 ## When the session is busy
 
-`zcode_send_message` with `mode: "send"` fails with busy if ZCode is mid-run.
-Use `mode: "queue"` — the task runs after the current one; its `operation_id`
-covers the queued run. On hub transport the hub holds the input (`delivery: deferred`,
-`waiting_on: deferred`) and sends it once the session is idle, so just keep waiting on the same
-handle. A send that fails with `upstream-reconnecting` was not delivered (retry); `send-unconfirmed`
-carries a `command_id` — check zcode_read_session for that input row before resending. `mode: "guide"` steers the *current* run; its handle only
-waits for the tail of that run, so it's not a way to get an independent answer.
+Omit `mode`: delivery follows the session's own interaction setting. Idle means sent
+now. Mid-run, it steers the current run when the session is set to guide and queues
+otherwise; on hub transport the hub holds a queued input (`delivery: deferred`,
+`waiting_on: deferred`) and sends it once the session is idle, so just keep waiting on
+the same operation_id. The receipt's `mode` is the delivery actually used and
+`routing` is the session's own route.
+
+Pass `mode` only to override the session: `"queue"` queues even where the session
+would steer; `"guide"` steers the *current* run — its handle only waits for the tail
+of that run, so it's not a way to get an independent answer; `"send"` needs an idle
+session. `desktop-queue-pending` means the desktop queue still holds undelivered
+inputs (desktop 4.2.0 does not drain them when a turn ends): ask the user to send or
+clear them in ZCode, then resend. `upstream-reconnecting` means not delivered (retry);
+`send-unconfirmed` carries a `command_id` — check zcode_read_session for that input
+row before resending.
 
 ## Reviewing what ZCode did
 

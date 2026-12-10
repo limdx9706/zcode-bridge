@@ -88,7 +88,7 @@ zcode-bridge mcp --transport hub
 | `zcode_status` | `status` | 登录和所选连接状态 |
 | `zcode_list_sessions` | `list --q 关键词 --workspace 路径` | 全工作区会话列表、标题筛选 |
 | `zcode_read_session` | `history --session sess_ID` | 按完整 ID 解析工作区、唤醒并读取 |
-| `zcode_send_message` | `send --session sess_ID --text 内容` | 追加消息，支持 send / queue / guide |
+| `zcode_send_message` | `send --session sess_ID --text 内容` | 追加消息；省略 mode 跟随会话设置（auto），可显式 send / queue / guide |
 | `zcode_list_models` | `models` | 当前可用模型的准确 provider/model ID 和思考等级 |
 | `zcode_create_session` | `create --workspace 路径 --model provider/model --text 首条消息` | 创建持久对话并立即启动首条回复 |
 | `zcode_resolve_interaction` | `resolve --session sess_ID --interaction 交互ID (--option ID [--option …] \| --text 回答 \| --action accept\|decline\|cancel)` | 回答待处理的提问/审批（pendingInteractions）；答案须在可选项内 |
@@ -130,7 +130,7 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 `--full` 返回原始消息字段，普通摘要包含正文、工具名与状态及思考字数；limit 为 1–200，实际消息窗口受上游接口限制（当前原生读取最多 100 条）。`totalMessages` 指本次上游返回的可见消息数，不代表整个历史库总数。只读历史不触发模型回复；发送和创建会话会使用所选模型的额度。
 
-`send` 需空闲，`queue` 由桌面运行时排队，`guide` 是运行中插话。`--wait 0..300` 等待后续稳定回复，超时不取消已投递内容；以原生 ack 和随后读回的历史判断结果。普通单轮回复不代表开发 Goal 完成。
+省略 `--mode`（或 `auto`）时跟随会话自己的「交互行为」设置：空闲立即发送；运行中，会话设为「引导」则插话、设为「队列」则排队（hub 传输下由 hub 排队）。回执的 `mode` 是实际投递方式，`routing` 是会话自己的路由。显式 `send` 需空闲，`queue` 排队，`guide` 是运行中插话。`--wait 0..300` 等待后续稳定回复，超时不取消已投递内容；以原生 ack 和随后读回的历史判断结果。普通单轮回复不代表开发 Goal 完成。
 
 ### 长任务等待（send → wait → 同句柄续等）
 
@@ -147,7 +147,7 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 - `status: working` + `checkpoint: background-running`——后台任务仍在运行（如 `npm run dev &` 这种不退出的进程，等后台上限默认 45 分钟，`ZCODE_WAIT_BACKGROUND_MAX_MS` 可调）；用同一句柄续等可再挂满一个周期。
 - `status: stalled` + `stall_reason: background-result-unconsumed`——后台已结束但 ZCode 未被唤醒来处理结果（默认 5 分钟，`ZCODE_WAIT_BACKGROUND_CONSUME_MS` 可调）；发一条简短消息提醒会话继续，然后用同一句柄续等。
 
-`mode=queue` 的句柄：hub 传输下由 hub 排队（回执 `delivery: deferred`），会话空闲后自动发出，同会话多条按先后串行；`waiting_on: deferred` 表示仍在队列。手机页与 direct 传输沿用桌面队列，桌面受理为排队的输入（回执 `delivery: queue`，附 `queue` 摘要）在输入行落盘前不结算，并如实回执：`status: stalled` + `stall_reason: queue-held`（桌面队列已暂停）或 `queue-stuck`（会话空闲后桌面没有自动消费队列）——输入尚未执行，按 `hint` 处理后用同一句柄续等；`status: failed` + `last_error.code: queued-input-dropped`（输入既不在队列也未进入历史，任务未执行，需要重新发送）。发送失败回执：`upstream-reconnecting`（未送达，可重试）、`send-unconfirmed`（带 `command_id`，先用 zcode_read_session 核对是否已有该输入的用户行再重发）。
+`mode=queue` 的句柄：hub 传输下由 hub 排队（回执 `delivery: deferred`），会话空闲后自动发出，同会话多条按先后串行；`waiting_on: deferred` 表示仍在队列。手机页与 direct 传输沿用桌面队列，桌面受理为排队的输入（回执 `delivery: queue`，附 `queue` 摘要）在输入行落盘前不结算，并如实回执：`status: stalled` + `stall_reason: queue-held`（桌面队列已暂停）或 `queue-stuck`（会话空闲后桌面没有自动消费队列）——输入尚未执行，按 `hint` 处理后用同一句柄续等；`status: failed` + `last_error.code: queued-input-dropped`（输入既不在队列也未进入历史，任务未执行，需要重新发送）。发送失败回执：`upstream-reconnecting`（未送达，可重试）、`send-unconfirmed`（带 `command_id`，先用 zcode_read_session 核对是否已有该输入的用户行再重发）、`desktop-queue-pending`（桌面队列里还有未发出的排队输入：让用户在 ZCode 界面或手机页点「立即」或清空队列后重发）。
 
 `mode=guide` 的句柄语义：guide 是对当前回合插话（steer），其句柄等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复用 send/queue。回合进行中的插话（界面直接发消息或 guide）不构成回合边界：原任务的句柄继续等到回合真正结束，结果取该回合最后一条输出。完成/取消/失败分别以 `status: completed / cancelled / failed`（失败附 `last_error`）返回，不再把用户中断误报为完成；桌面失联（连续读取失败）返回 `status: unknown + error: upstream-unreachable`，恢复后同句柄续等。
 
