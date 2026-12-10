@@ -24,7 +24,7 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.9.8';
+const VERSION = '0.9.9';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -582,7 +582,7 @@ const handleSend = (sessionId, body, role, ctx) => {
       transport: 'hub', account_id: receipt.account_id ?? null, device_ref: receipt.device_ref ?? null,
       device_mid: ctx.target.deviceMid, device_sid: ctx.target.deviceSid,
     };
-    // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且会话 Goal 未完成时
+    // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且会话 Goal 记录未结束时
     // 桌面不自动发出排队输入（任务不执行，旧实现还会凭别的回合的回复结算 completed）。手机页保持桌面队列。
     // 省略 mode = auto：跟随会话自己的输入路由（空闲立即发；忙时按会话「交互行为」设置插话或排队）
     const requestedMode = ['auto', 'send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'auto';

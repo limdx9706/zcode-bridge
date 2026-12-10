@@ -1,8 +1,9 @@
 // R25：延迟输入（排队中/待并入回合）的结算保护与队列可见（R25-B）、发送错误结构化（R25-C）。
 // 真实缺陷（2026-12-10 生产 hub 0.9.5）：mode=queue 的任务被桌面受理后一直留在队列里没有执行，
 // 句柄却凭「基准行之后别的回合的回复」结算 completed。
-// R27：队列不动的真实原因取自快照——会话 Goal 未完成时桌面不自动发出排队输入（官方闸门
-// shouldAutoDrainV4QueueHead；生产会话 sess_c93f6c07 的 Goal 被 Stop 后一直是 paused）。
+// R27：队列不动的真实原因——桌面只在「会话 Goal 记录未结束」之外的条件都满足时才自动发出排队输入
+//（官方闸门 shouldAutoDrainV4QueueHead，读的是桌面自己的记录）。远控快照的 goal.status 与这份记录会不一致
+//（生产会话 sess_c93f6c07…：记录 paused、快照 verified），所以判定按队列行为，快照的说法只作参考带回。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createExecutionWait } from '../lib/execution-wait.mjs';
@@ -55,44 +56,81 @@ test('R25-B：队列未暂停，但会话空闲后一直不消费 → 空闲满�
   assert.ok(out.stalled_since >= START);
   assert.equal(out.result, undefined);
   assert.equal(out.goal, undefined, '快照不带 Goal 时不附 goal');
-  assert.doesNotMatch(out.hint, /Goal/);
+  assert.equal(out.cause, 'session-goal', '队首待发、未被编辑锁定、队列未暂停、会话空闲——只剩 Goal 记录这一个条件');
+  assert.match(out.hint, /快照没有带出 Goal 状态/);
 });
 
-test('R27：会话 Goal 被暂停、会话空闲 → 观察一致即 stalled / queue-stuck，回执带 goal 与对应提示（不等满空闲阈值）', async () => {
+// 生产行序复刻（2026-12-10，sess_c93f6c07…）：桌面记录里 Goal 是 paused（队列闸门关着），
+// 远控快照却显示 verified（冷恢复把早先目标的验证结论套到了当前 Goal 上）——只能按队列行为判定。
+test('R27：队首在会话空闲满阈值时仍未发出 → queue-stuck + cause: session-goal（快照 goal=verified 的生产形状）', async () => {
   const { engine, op, readers } = rig({ history: foreign,
-    state: () => ({ ...queued(true), goalStatus: 'paused' }) });
+    state: () => ({ ...queued(true), goalStatus: 'verified' }) });
   const out = await engine.wait(readers, op.operation_id, { budgetMs: 400_000 });
   assert.equal(out.status, 'stalled');
   assert.equal(out.stall_reason, 'queue-stuck');
-  assert.equal(out.goal, 'paused');
-  assert.match(out.hint, /Goal 处于暂停状态/);
+  assert.equal(out.cause, 'session-goal');
+  assert.equal(out.goal, 'verified', '快照的说法原样带回');
+  assert.match(out.hint, /Goal 记录未结束/);
+  assert.match(out.hint, /快照显示 verified/);
+  assert.match(out.hint, /清空目标/);
   assert.match(out.hint, /同一 operation_id 续等/);
-  assert.ok(out.elapsed_ms < 60_000, `Goal 暂停时队列确定不会自动发出，不必等满空闲阈值（实际 ${out.elapsed_ms}ms）`);
   assert.equal(out.result, undefined);
   assert.equal(engine.get(op.operation_id).state, 'working', '句柄保持可续等');
 });
 
-test('R27：会话 Goal 仍在进行（active）→ 排队项等它完成是正常秩序，空闲满阈值才回执；等待态回执同源带出 goal', async () => {
+test('R27：快照 goal=paused、队列未暂停 → 同样按空闲阈值回执 cause: session-goal；等待态回执带出快照的说法', async () => {
   const { engine, op, readers } = rig({ history: foreign,
-    state: () => ({ ...queued(true), goalStatus: 'active' }) });
+    state: () => ({ ...queued(true), goalStatus: 'paused' }) });
   const waiting = await engine.wait(readers, op.operation_id, { budgetMs: 5_000 });
   assert.equal(waiting.status, 'working');
   assert.equal(waiting.waiting_on, 'queue');
-  assert.equal(waiting.goal, 'active');
+  assert.equal(waiting.goal, 'paused');
   const out = await engine.wait(readers, op.operation_id, { budgetMs: 400_000 });
   assert.equal(out.stall_reason, 'queue-stuck');
-  assert.equal(out.goal, 'active');
-  assert.match(out.hint, /Goal 仍在进行/);
-  assert.match(out.hint, /mode: guide/);
+  assert.equal(out.cause, 'session-goal');
+  assert.equal(out.goal, 'paused');
+  assert.match(out.hint, /快照显示 paused/);
 });
 
-test('R27：队列已暂停时 queue-held 优先，回执同样带出 goal', async () => {
+test('R27：队首被编辑锁定 → 不做 Goal 归因，queue-stuck 不带 cause，提示走通用做法', async () => {
+  const { engine, op, readers } = rig({ history: foreign, state: () => ({ ...queued(true), goalStatus: 'paused',
+    queue: { autoDrain: true, items: [{ sourceCommandId: INPUT, kind: 'sendText', dispatch: { state: 'queued' },
+      editLock: { editorId: 'e1', clientId: 'c1' } }] } }) });
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 400_000 });
+  assert.equal(out.stall_reason, 'queue-stuck');
+  assert.equal(out.cause, undefined);
+  assert.doesNotMatch(out.hint, /Goal 记录/);
+  assert.equal(out.goal, 'paused', '快照的说法照常带回');
+});
+
+test('R27：排队项前面还有别的排队项（不是队首）→ 不做 Goal 归因', async () => {
+  const { engine, op, readers } = rig({ history: foreign, state: () => ({ ...queued(true), goalStatus: 'paused',
+    queue: { autoDrain: true, items: [
+      { sourceCommandId: 'cmd-ahead', kind: 'sendText', dispatch: { state: 'reserved' } },
+      { sourceCommandId: INPUT, kind: 'sendText', dispatch: { state: 'queued' } }] } }) });
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 400_000 });
+  assert.equal(out.stall_reason, 'queue-stuck');
+  assert.equal(out.queue.position, 2);
+  assert.equal(out.cause, undefined);
+});
+
+test('R27：队列已暂停时 queue-held 优先，回执同样带出快照的 goal', async () => {
   const { engine, op, readers } = rig({ history: foreign,
     state: () => ({ ...queued(false, { pauseReason: 'stopped' }), goalStatus: 'paused' }) });
   const out = await engine.wait(readers, op.operation_id, { budgetMs: 400_000 });
   assert.equal(out.stall_reason, 'queue-held');
   assert.equal(out.goal, 'paused');
+  assert.doesNotMatch(out.hint, /Goal 记录/);
   assert.match(out.hint, /输入队列已暂停/);
+});
+
+// 快照不带队列信息时不做任何队列判定（旧桌面），沿用既有口径
+test('R27：快照带队列但没有 autoDrain 字段 → 不做 Goal 归因', async () => {
+  const { engine, op, readers } = rig({ history: foreign, state: () => ({ ...queued(true),
+    queue: { items: [{ sourceCommandId: INPUT, kind: 'sendText', dispatch: { state: 'queued' } }] } }) });
+  const out = await engine.wait(readers, op.operation_id, { budgetMs: 400_000 });
+  assert.equal(out.stall_reason, 'queue-stuck');
+  assert.equal(out.cause, undefined);
 });
 
 test('R25-B：排队项消失且从未进入历史 → failed / queued-input-dropped（反向：旧实现在此处返回 completed）', async () => {
@@ -201,7 +239,7 @@ test('R27：inspect 带出 goalStatus、state() 带出 Goal 摘要；桌面排�
   assert.equal(sent.ok, true);
   assert.equal(sent.delivery, 'queue');
   assert.equal(sent.goal, 'paused');
-  assert.match(sent.warning, /Goal 未完成（paused）/);
+  assert.match(sent.warning, /快照显示该会话的 Goal 未完成（paused）/);
   assert.match(sent.warning, /「立即」/);
 });
 
@@ -240,8 +278,24 @@ test('R27：桌面队列里已有排队项且会话 Goal 未完成 → desktop-q
   assert.equal(out.ok, false);
   assert.equal(out.error, 'desktop-queue-pending');
   assert.equal(out.goal, 'paused');
-  assert.match(out.message, /Goal 未完成（paused）/);
+  assert.match(out.message, /快照显示会话的 Goal 未完成（paused）/);
   assert.match(out.hint, /清除该会话的 Goal/);
+});
+
+test('R27：队列项带编辑锁时摘要里露出 editLocked（Goal 归因的排除条件之一）', async () => {
+  const service = createSessionService({ request: async req => {
+    if (req.action === 'target') return { workspace: '/w' };
+    if (req.action === 'detail') return { snapshot: { config: { mode: 'yolo' }, pendingInteractions: [],
+      queue: { autoDrain: true, items: [
+        { sourceCommandId: 'cmd-locked', kind: 'sendText', dispatch: { state: 'queued' }, editLock: { editorId: 'e1', clientId: 'c1' } },
+        { sourceCommandId: 'cmd-free', kind: 'sendText', dispatch: { state: 'queued' } }] } } };
+    return {};
+  } });
+  const inspected = await service.inspect(serviceEnv, { session_id: 'sess_r27e' });
+  assert.deepEqual(inspected.queue.items.map(item => item.editLocked), [true, undefined]);
+  const state = await service.state(serviceEnv, { session_id: 'sess_r27e' });
+  assert.equal(state.queue.items[0].editLocked, true);
+  assert.equal(state.queue.items[1].editLocked, undefined);
 });
 
 test('R25-C：send 之前撞上上游换代 → upstream-reconnecting（未送达、可重试），不登记句柄', async () => {

@@ -41,7 +41,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
     let result;
     if (method === 'initialize') {
       result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.9.8' },
+        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.9.9' },
         // 跨工具工作流（send→wait→不轮询）。Codex 会注入到每个工具的 description；其他客户端按协议读取。
         instructions: SERVER_INSTRUCTIONS };
       // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions

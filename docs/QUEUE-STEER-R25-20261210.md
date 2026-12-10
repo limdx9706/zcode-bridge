@@ -10,7 +10,7 @@
 |---|---|---|
 | T1（send，前台 110 秒）进行中收到一条 guide | 插话用户行 00:17:22 落盘（`turnSteerDelivery=guide`、`inputPresentation=user_steer`），回合继续，00:17:24 给出最终回复 | guide 句柄正确；**T1 句柄取到插话前的工具调用行**（正文空） |
 | T2（queue，T1 进行中发出） | 桌面受理为排队输入，始终停在队列里，从未执行 | **`completed`，结果是 T1 的回复** |
-| T3 + T4（queue，无插话）；T5 + T6（queue，手机页全程挂着订阅） | 回合结束后队列不自动消费（`autoDrain=true`，面板提供「立即 / 编辑 / 移除」）；该会话的 Goal 自 12-08 13:58 起是 `paused` | T4、T6 句柄凭 T3、T5 的回复报 `completed` |
+| T3 + T4（queue，无插话）；T5 + T6（queue，手机页全程挂着订阅） | 回合结束后队列不自动消费（`autoDrain=true`，面板提供「立即 / 编辑 / 移除」）；该会话的 Goal 记录自 12-08 13:58 起是 `paused` | T4、T6 句柄凭 T3、T5 的回复报 `completed` |
 
 三条残留排队项已在手机页用「移除待发送消息」清空。发送撞上 Hub 上游换代（00:36:37，heartbeat-timeout 后重连）时返回裸错误 `ChannelClient disposed`，桌面日志确认未送达。
 
@@ -45,10 +45,10 @@ R25-A～D 来自 0.9.5 生产实测；R25-E 是审读续等入口时发现、由
 | 桌面事实 | 回执 | 调用方 |
 |---|---|---|
 | 输入仍在桌面队列，`autoDrain=false` | `status: stalled` + `stall_reason: queue-held` + `queue` + `hint` | 在 ZCode 界面或手机页恢复队列，或移除排队项后待会话空闲用 `send` 重发；同句柄续等 |
-| 输入仍在桌面队列，会话空闲，该会话的 Goal 被暂停（快照 `goal.status: paused`）——桌面确定不会自动发出 | 观察一致即 `stalled` + `queue-stuck` + `goal: paused` | 在界面或手机页对这条排队项点「立即」，或清除该会话的 Goal 让队列自动发出；同句柄续等 |
-| 输入仍在桌面队列，会话空闲满 60 秒仍未消费（会话没有 Goal、Goal 已完成，或 Goal 仍在进行） | `stalled` + `queue-stuck`，有 Goal 时附 `goal` | 在界面或手机页对这条排队项点「立即」；Goal 仍在进行时可改用 `guide` 插话；同句柄续等 |
+| 输入仍在桌面队列，会话空闲满 60 秒仍未发出，且队首待发、未被编辑锁定、队列未暂停——是会话的 Goal 记录挡住了队列 | `stalled` + `queue-stuck` + `cause: session-goal`（附快照的 `goal`） | 在界面或手机页对这条排队项点「立即」，或清空该会话的目标；同句柄续等 |
+| 输入仍在桌面队列，会话空闲满 60 秒仍未发出，队首被编辑锁定或前面还有别的排队项 | `stalled` + `queue-stuck` | 在界面或手机页对这条排队项点「立即」；同句柄续等 |
 | 输入不在队列、也从未进入历史，会话空闲满 30 秒 | `failed` + `last_error.code: queued-input-dropped` | 任务未执行，重新发送 |
-| 输入仍在队列，前一回合还在跑 | `working` + `waiting_on: queue` + `queue`（有 Goal 时附 `goal`） | 继续等 |
+| 输入仍在队列，前一回合还在跑 | `working` + `waiting_on: queue` + `queue`（快照带 Goal 时附 `goal`） | 继续等 |
 | 输入行落盘 | 回到常规回合等待 | — |
 
 `stalled` 的两类回执保持句柄 working、可续等；同一原因 120 秒内不重复回执，期间 wait 继续阻塞。
@@ -68,18 +68,18 @@ hub 排队（hub 传输、codex 角色、`mode: queue`，以及省略 `mode` 跟
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `ZCODE_WAIT_QUEUE_STUCK_MS` | 60000 | 输入仍在桌面队列、会话空闲满此时长未消费 → `queue-stuck`（会话 Goal 被暂停时不等此时长） |
+| `ZCODE_WAIT_QUEUE_STUCK_MS` | 60000 | 输入仍在桌面队列、会话空闲满此时长未消费 → `queue-stuck` |
 | `ZCODE_WAIT_QUEUE_DROP_MS` | 30000 | 输入不在队列也从未进入历史、会话空闲满此时长 → `queued-input-dropped` |
 | `ZCODE_WAIT_QUEUE_REPORT_MS` | 120000 | 同一 stall 原因两次回执的最小间隔 |
 | `ZCODE_HUB_DEFER_FLUSH_MS` | 5000 | hub 派发器扫描间隔 |
 
-排队正文随句柄写入 hub 的 `operations.json`（hub 重启后继续派发），发出或失败时删除。桌面把输入排进队列时，`zcode_send_message` 回执附 `queue` 摘要（`autoDrain / pauseReason / count / items`），队列已暂停、或会话 Goal 未完成时附 `warning`（后者带 `goal`）；`zcode_read_session(include_state)` 同样带出队列与 `state.goal`（`status / targetId / objective`）；`GET /v1/operations/:id` 与 wait 回执同源地带出 `waiting_on: queue | deferred` 与 `goal`。
+排队正文随句柄写入 hub 的 `operations.json`（hub 重启后继续派发），发出或失败时删除。桌面把输入排进队列时，`zcode_send_message` 回执附 `queue` 摘要（`autoDrain / pauseReason / count / items`），队列已暂停、或快照显示会话 Goal 未完成时附 `warning`（后者带 `goal`）；`zcode_read_session(include_state)` 同样带出队列与 `state.goal`（`status / targetId / objective`）；`GET /v1/operations/:id` 与 wait 回执同源地带出 `waiting_on: queue | deferred` 与 `goal`。
 
 ## 测试
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
-| `test/wait-queued-input.test.mjs` | 18 | R25-B 六种形态（队列暂停、空闲不消费、被丢弃、被消费后按自己的回合完成、快照无队列信息、startNow 保持原口径）；`inspect` / `state()` 的队列摘要；send 回执；R25-C 两种发送失败；R25-E 作答后恢复、核对失败不误恢复；R27 六条（Goal 暂停即回执、Goal 进行中沿用空闲阈值、队列暂停优先、`inspect` / `state()` / 排队回执带出 Goal、无 Goal 或已完成不附、`desktop-queue-pending` 写明原因） |
+| `test/wait-queued-input.test.mjs` | 22 | R25-B 六种形态（队列暂停、空闲不消费、被丢弃、被消费后按自己的回合完成、快照无队列信息、startNow 保持原口径）；`inspect` / `state()` 的队列摘要；send 回执；R25-C 两种发送失败；R25-E 作答后恢复、核对失败不误恢复；R27 十条（生产行序复刻：快照 `verified` 而队列被 Goal 记录挡住 → `cause: session-goal`、快照 `paused` 同判、队首被编辑锁定不归因、不是队首不归因、快照不带 `autoDrain` 不归因、队列暂停优先、`inspect` / `state()` / 排队回执带出快照的 Goal、无 Goal 或已完成不附、`desktop-queue-pending` 写明原因、队列项的 `editLocked`） |
 | `test/wait-interjection.test.mjs` | +5 | R25-A：真实行序复刻（分类晚于回合结束）、去掉插话标记的反向用例、两条插话行被跨过且后续任务行仍是边界、五种落库形状、归属按全部在途工作比对 |
 | `test/hub-deferred-queue.test.mjs` | 5 | R25-D：真实 hub 进程 + 夹具桌面——忙时排队并在空闲后发出、同会话串行（含任务面读取的排队位置 1 / 2）、空闲直发、phone 角色不受影响、hub 重启后继续派发 |
 
@@ -98,7 +98,7 @@ PW 受控 80/80（`c39e843`，2026-12-10 01:25–02:00，按 A→J 逐组首轮�
 
 ## 已知边界
 
-- 桌面 4.2.0 自动发出排队输入的条件：队列未暂停、队首待发、会话空闲，且会话没有 Goal 或 Goal 已完成。没有 Goal 的会话里，回合结束后队首在数秒内自动发出（2026-12-10 13:01、13:03 两次实测）；会话 Goal 未完成（`active` / `paused` / `budget_limited`）时不发出，被 Stop 暂停的 Goal 会一直占着闸门。生产会话 `sess_c93f6c07…` 的 Goal 自 12-08 13:58 起是 `paused`，上表 T2 / T4 / T6 三次排队项不动都发生在它上面。手机页与 direct 传输的 queue 仍走桌面队列：会话 Goal 未完成时排队项留在队列，句柄回 `stalled / queue-stuck`（带 `goal`），在界面或手机页点「立即」或结束该 Goal 后发出。hub 传输下 codex 角色的 queue 由 hub 排队，不受该闸门影响。机制、证据与回执字段见 `docs/QUEUE-GOAL-R27-20261210.md`。
+- 桌面 4.2.0 自动发出排队输入的条件：队列未暂停、队首待发且未被编辑锁定、会话空闲，且会话的 Goal 记录不存在或已完成。没有 Goal 的会话里，排队项在回合结束后或入队后数秒内自动发出（2026-12-10 四次实测）；Goal 记录未结束（`active` / `paused` / `budget_limited`）时不发出，被 Stop 暂停的记录会一直占着闸门。生产会话 `sess_c93f6c07…` 的 Goal 记录自 12-08 13:58 起是 `paused`，上表 T2 / T4 / T6 三次排队项不动都发生在它上面；它的远控快照却显示 `goal.status: verified`，所以 bridge 按队列行为判定（`cause: session-goal`）。手机页与 direct 传输的 queue 仍走桌面队列：句柄回 `stalled / queue-stuck`，在界面或手机页点「立即」或清空该会话的目标后发出。hub 传输下 codex 角色的 queue 由 hub 排队，不受该闸门影响。机制、证据与回执字段见 `docs/QUEUE-GOAL-R27-20261210.md`。
 - 旧桌面不给用户行带 `sourceCommandId`（W03），其排队输入不做队列判定，沿用既有兜底。
 - 回合在产生首条助手行之前失败、且桌面没有留下收尾行时，仍无可结算的行。
 - hub 排队以「会话空闲（前台回合结束、无待回答、桌面队列为空）」为发送条件；同会话更早的句柄仍在等自己的回合且没有 waiter 在驱动时，先等它结算。会话被界面或手机页占用时继续等。转 `stale` 的排队句柄不再派发，正文随句柄留在数据文件里。

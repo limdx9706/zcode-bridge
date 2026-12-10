@@ -1,5 +1,5 @@
 // R25-D：hub 侧排队（受控夹具场景测试：真实 hub 进程 + 夹具桌面，覆盖 HTTP / 派发器 / 等待全链路）。
-// 背景：桌面队列不持久化，且会话 Goal 未完成时桌面不自动发出排队输入。codex 角色的 mode=queue 改由 hub 排队，
+// 背景：桌面队列不持久化，且会话 Goal 记录未结束时桌面不自动发出排队输入。codex 角色的 mode=queue 改由 hub 排队，
 // 会话空闲后发出；手机页（phone 角色）保持桌面队列。
 import test from 'node:test';
 import assert from 'node:assert/strict';
