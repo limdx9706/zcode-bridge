@@ -2,18 +2,18 @@
 
 验收方：Codex。开发会话：`sess_c93f6c07-21ae-4b40-8288-70f1eccb6841`（2026-12-10 22:17 开始执行 R29）。本文是验收方的工作清单：进度、复现步骤、判定标准。设计说明见开发侧的 `docs/WAIT-INTERRUPT-R29-20261210.md`（R29-1）与 `docs/DEFERRED-RELIABILITY-R29-20261210.md`（R29-0）。
 
-## 进度（2026-12-11 01:20）
+## 验收结论（2026-12-11 04:05）
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| R29-0 | 手机排队派发可靠性：瞬时失败退避重试并对账防重复，永久失败可见、可重发 | 已提交 `b157987`、页面构建 `9bef7b1`，待验收 |
-| R29-1 | zcode_wait 识别「后台运行时异常中断」，订阅驱动终态 | 已提交 `9327a58`，待验收（最高优先级） |
-| R29-3 | Goal 工具：stale revision、clear 的 goal-busy、goal_get 只读 | 开发中 |
-| R29-2 | permission 类待答可见、可处理、默认完全访问 | 未开始 |
-| R29-4 | 发送回执三态（send-unconfirmed + command_id + 对账） | 未开始 |
-| R29-5 | hub→桌面上游状态与重连 | 未开始 |
-| R29-6 | 排队位置、浮层轮询、UI 用例 | 未开始 |
-| 收尾 | 全量 npm test、交付清单 | 未开始 |
+| R29-0 | 手机排队派发可靠性：瞬时失败退避重试并对账防重复，永久失败可见、可重发 | 通过（`b157987`、`9bef7b1`；手机页排队、失败项可见可重发、Codex 排队均实测） |
+| R29-1 | zcode_wait 识别「后台运行时异常中断」，订阅驱动终态 | Mac 通过（`9327a58`，退出事件后 154ms 结算）；Windows 待设备上线；纯 direct 真机受单终端名额限制，由夹具覆盖 |
+| R29-3 | Goal 工具：stale revision、clear 的 goal-busy、goal_get 只读 | 不通过（`dc49b44`）：流式输出中的暂停在真实桌面仍返回 goal-not-applied；clear 与 goal_get 通过 |
+| R29-2 | permission 类待答可见、可处理、默认完全访问 | 通过（`14438ae`；受控 4/4 与代码范围核对）；build 会话真机待 Windows 上线 |
+| R29-4 | 发送回执三态（send-unconfirmed + command_id + 对账） | 通过（`fccc0e2`；受控 3/3） |
+| R29-5 | hub→桌面上游状态与重连 | 通过（`3621f88`；状态字段与首读耗时实测） |
+| R29-6 | 排队位置、浮层轮询、UI 用例 | 通过（`50a857d`、`bd4b612`；位置登记即有值、取消后即时重排实测） |
+| 收尾 | 全量 npm test、交付清单 | 开发侧 400/400、清单已交付；验收方独立复跑 400/400 |
 
 部署在验收通过后由验收方执行：`ZCODE_ALLOW_HUB_DEPLOY=1 node bin/zcode-remote.mjs upgrade --yes`（hub 0.10.0 → 0.11.0）。
 
@@ -72,7 +72,54 @@ Windows 桌面 4.2.0 与 Mac 各做一遍。Windows 用 `--device dev_556bb94e40
 - Windows 上留有三个一次性会话（ZCode 自己开的两个、验收方开的一个），验收后归档。
 - 每次验收操作后用 `zcode_read_session` 或 `zcode_goal_get` 读回确认，不凭回执推断。
 
-## 四、验收记录
+## 四、验收记录（2026-12-11 03:37–04:05）
 
-验收时填写：每项的实测命令、回执、结论与证据位置。
+hub 0.11.0 于 03:40 部署（preflight、rsync、deploy.sh、healthz、release-cleanup 全过）。真机客户端是用仓库当前代码起的 stdio MCP 子进程（`node bin/zcode-remote.mjs mcp`）；本对话里常驻的 MCP 进程仍是 0.10.0 的客户端代码，只用作对照。
+
+**R29-1 运行时中断（Mac 桌面 4.2.0，hub 路径）**
+
+- 一次性会话 `sess_9a6fa67b-95df-4ad8-8d2f-569f8903f4ed`（工作区 `/tmp/r29-accept-ws-20261211`）。任务：沿自己的父进程链找到 `zcode-cli` 并结束它。
+- 03:43:27 送达（`op_fd91a18ccd06189d53f9eb6d`），03:43:32 开始等待；03:43:41.308 运行时退出事件，03:43:41.462 结算：`status=cancelled`、`verdict_source=subscription`、`last_error.code=runtime-interrupted`，距退出事件 154ms。
+- 中断后读会话正常；新任务 `op_73f087364347877af3262ccf` → `completed`（`RECOVERED_OK_2`）；旧句柄仍是 `cancelled/runtime-interrupted`。
+- `--transport direct` 省略 mode 的句柄经 hub 代理等待：同样 `cancelled/runtime-interrupted`，126ms。纯直连（`mode=send`）返回 `terminal-replaced`：hub 常驻时占用同一桌面的单终端名额（README 写明的既定行为），纯 direct 路径只有受控夹具覆盖。
+- Windows 桌面 4.2.0：验收时设备离线，未测。
+
+**R29-3 Goal 工具**
+
+- `zcode_goal_get` 回执带 `workspace`，走只读路径（`inspectOnly`）。
+- 显式过期 revision（10 加伪造 log_epoch）暂停：返回 `goal-not-applied`，ack 为 `status=stale`、`reasonCode=proto.staleRevision`、`revisionAtDecision=148`。
+- 省略 revision、目标体持续输出时暂停：仍返回 `goal-not-applied`（快照 revision 192，判定时 193）。
+- 原因：`lib/session-service.mjs` 的 `staleAck` 只认 `status === 'failed'` 且 `reasonCode === 'goal-revision-conflict'`；真实桌面回的是 `status=stale` / `proto.staleRevision`，重试分支不触发。
+- Stop 后目标读回 `paused`；`mode=queue` 的输入在空闲后以 startNow 送达并完成；`zcode_goal_clear` 受理，读回 `goal: null`。
+
+**R29-0 与 R29-6 手机页排队（生产 hub + Mac 4.2.0）**
+
+- 运行中排队 P1、P2：位置 1、2（source=phone），Codex 角色不可见；浮层列出两项；取消 P1 后 P2 立即显示「队列第 1 位」。
+- 占位任务结束后 5.8s 内 P2 送达并收到回复；P1 未出现；队列清空。
+- 前一天派发失败的那条输入以「发送失败 · 原因：deferred-send-failed · ZCODE_AGENT_RUNTIME_UNAVAILABLE · 重新发送」显示在浮层里。
+- Codex 角色排队回执：`delivery=deferred`、`queue_item.queue_position=1`；空闲后送达，`completed`（`QP_DONE`）。
+
+**R29-2 审批**
+
+- 受控 4/4。代码范围：只对本输入发起的回合生效，只选 allowOnce（其次 allowAlways），仅有 deny 或自定义选项时不处理，落 `input_required`；已批准项写入回执 `auto_approved`。
+- build 会话的真机审批链路：验收时 Windows 离线，未测。
+
+**R29-5 状态**
+
+- `/v1/status` 上游字段：`status=online`、`phase=connected`。空闲后的首次读取 2.3–4.0s。
+
+**全量测试**
+
+- 验收方独立复跑：400/400 通过，906.0s。
+
+## 五、验收中发现、需要返工
+
+1. R29-3：真实桌面的过期 ACK 形状是 `status=stale` / `proto.staleRevision`，实现与夹具只覆盖了 `failed` / `goal-revision-conflict`，流式输出中的暂停在真机上仍然失败。
+2. Hub 队列浮层里的失败项只有「重新发送」，没有「忽略」，会长期留在列表里（包括已归档会话的条目）。
+3. 单个句柄自创建起追踪 3 小时后转 `unknown/stale`，任务仍在运行时续等无效。
+4. `--transport direct` 省略 mode、会话空闲时回执 `delivery=startNow`，但 message 写的是「已由 hub 排队」。
+
+## 六、部署
+
+- hub 0.10.0 → 0.11.0（03:40），命令 `ZCODE_ALLOW_HUB_DEPLOY=1 node bin/zcode-remote.mjs upgrade --yes`。服务器现有回滚镜像 `zcode-bridge-hub:rollback-20261210-v098`（0.9.8）；系统盘余 1.8G。
 
