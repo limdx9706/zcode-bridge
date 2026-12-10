@@ -168,5 +168,21 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
     stopSweeper() {
       if (sweeperTimer) { clearInterval(sweeperTimer); sweeperTimer = null; }
     },
+    /** R29-3 返工：Goal CAS 重发用的最新绑定——同会话已有健康订阅投影时取 raw 快照的
+     *  revision/logEpoch（零 RPC，比 attach→detail 重读新，流式会话里是唯一追得上的来源）。
+     *  投影未建立/未就绪返回 null，调用方回落 stale ACK 的 revisionAtDecision 或重读 detail。 */
+    goalBindingFor(sessionId) {
+      for (const cached of feedCache.values()) {
+        const handle = cached?.handle;
+        if (!handle || typeof handle.rawState !== 'function' || typeof handle.healthy !== 'function') continue;
+        if (handle.healthy() === false) continue;
+        if (typeof handle.viewFresh === 'function' && handle.viewFresh() === false) continue;
+        const raw = handle.rawState();
+        if (!raw || raw.sessionId !== sessionId || !raw.control) continue;
+        return { revision: Number.isSafeInteger(raw.revision) ? raw.revision : null,
+          logEpoch: typeof raw.logEpoch === 'string' ? raw.logEpoch : null };
+      }
+      return null;
+    },
   };
 }

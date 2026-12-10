@@ -226,18 +226,18 @@ export const TOOLS = [
   },
   {
     name: 'zcode_goal_pause',
-    description: '暂停 active Goal（官方 V4 pauseGoal + 目标身份/CAS 绑定）。只作用于 targetId 与 expected_goal_id 一致的 active 目标；目标被替换返回 goal-changed，状态不符 goal-state-conflict。会话运行中可直接暂停（Goal 操作里唯一不受忙检查限制的）。revision / log_epoch 可省略（工具自取最新值）；流式输出期间桌面若判 CAS 过期，工具会自动重读 revision/logEpoch 重试（至多 3 次，回执 revision_retries 记重试次数），仍追不上才返回 goal-stale-revision 并附 current（当前 revision/logEpoch/targetId）。不等于停止整个会话。',
+    description: '暂停 active Goal（官方 V4 pauseGoal + 目标身份/CAS 绑定）。只作用于 targetId 与 expected_goal_id 一致的 active 目标；目标被替换返回 goal-changed，状态不符 goal-state-conflict。会话运行中可直接暂停（Goal 操作里唯一不受忙检查限制的）。CAS 绑定以工具本次读到的快照 revision/logEpoch 为准：调用方带来的值与快照不符时自动换成快照值再发。流式输出期间桌面若判绑定过期（真机 stale ACK），工具立刻用 ACK 的 revisionAtDecision 重发（绑定来源优先取会话订阅投影，其次重读快照；至多 3 次、总预算约 3 秒，回执 revision_retries 记重发次数），仍追不上才返回 goal-stale-revision 并附 current（当前 revision/logEpoch/targetId）。不等于停止整个会话。',
     inputSchema: { type: 'object', required: ['session_id', 'expected_goal_id'], additionalProperties: false,
       properties: {
         session_id: { type: 'string' }, expected_goal_id: { type: 'string' },
-        revision: { type: 'integer', minimum: 0, description: '可选 CAS：zcode_goal_get 的快照 revision' },
-        log_epoch: { type: 'string', description: '可选 CAS：zcode_goal_get 的快照 logEpoch' },
+        revision: { type: 'integer', minimum: 0, description: '可选：仅当快照读不到 revision 时作为兜底；与快照不符会被换成快照值' },
+        log_epoch: { type: 'string', description: '可选：仅当快照读不到 logEpoch 时作为兜底；与快照不符会被换成快照值' },
         device: { type: 'string', description: '可选：目标设备' },
       } },
   },
   {
     name: 'zcode_goal_resume',
-    description: '恢复 paused Goal（官方 V4 resumeGoal + 目标身份/CAS 绑定）。只作用于 targetId 一致的 paused 目标；目标被替换返回 goal-changed，忙/计划模式返回 goal-busy。revision / log_epoch 可省略（工具自取最新值）；桌面若判 CAS 过期，工具会自动重读重试（至多 3 次，回执 revision_retries 记重试次数），仍追不上才返回 goal-stale-revision 并附 current。恢复按官方语义续跑；不等于启动新回合。',
+    description: '恢复 paused Goal（官方 V4 resumeGoal + 目标身份/CAS 绑定）。只作用于 targetId 一致的 paused 目标；目标被替换返回 goal-changed，忙/计划模式返回 goal-busy。CAS 绑定以工具本次读到的快照 revision/logEpoch 为准（调用方带来的值不符时自动换成快照值）；桌面判绑定过期时立刻用 stale ACK 的 revisionAtDecision 重发（至多 3 次、总预算约 3 秒，回执 revision_retries 记重发次数），仍追不上才返回 goal-stale-revision 并附 current。恢复按官方语义续跑；不等于启动新回合。',
     inputSchema: { type: 'object', required: ['session_id', 'expected_goal_id'], additionalProperties: false,
       properties: {
         session_id: { type: 'string' }, expected_goal_id: { type: 'string' },
@@ -266,7 +266,7 @@ export const SERVER_INSTRUCTIONS = [
   'completed means the triggered turn ended AND no in-flight work this task left behind (background shells / subagents / active goal); status=working with checkpoint=background-running, or status=stalled, means keep waiting or nudge the session with a short message — resume with the same operation_id, never resend. status=stalled with stall_reason=queue-held / queue-stuck means the queued input has not started (follow hint, then resume the same operation_id); cause=session-goal means the session goal record (as the desktop recorded it) is what holds the queue — ask the user to click send-now or clear the goal in ZCode; the goal field is only what the snapshot claims and may disagree with that record; failed with last_error.code=queued-input-dropped means it never ran and must be resent. Interjections into a running turn (UI messages or guide) never end the turn.',
   'Multiple devices: zcode_list_devices first, identify a machine by display_name, then pass its device_ref (or full device_mid / device_sid) as the per-call device argument — or switch the instance default once with zcode_select_device. Names/aliases are never routing keys. zcode_wait binds to the handle\'s device: omit device, or pass the same device as the send.',
   'Tool approvals: sessions created via zcode_create_session run full-access (no approvals); sessions created from ZCode\'s own app-control UI are build mode and may surface permission prompts mid-task. By default zcode_send_message auto-approves prompts in its own turn (auto_approved lists what was approved; pass auto_approve: false to instead receive status=input_required with the permission pending, then answer it with zcode_resolve_interaction option_id and resume the same operation_id). To stop approvals for the whole session, call zcode_takeover_full_access once (idle sessions only; busy → session-busy).',
-  'Goal tools: zcode_goal_get is read-only (snapshot projection, never treat verified as a completed native record, never flips collaboration mode); zcode_goal_set does not overwrite an existing goal unless replace=true; pause/resume/clear bind to the current targetId from get and refuse goal-changed/goal-busy; stale CAS on pause/resume is retried automatically (up to 3 re-reads; exhausted → goal-stale-revision with current revision/logEpoch/targetId); clear ignores the desktop queue (queued inputs auto-send after clearing) and may return goal-native-unsupported when the desktop lacks the native goalSession — do not claim success. None of them stops the session.',
+  'Goal tools: zcode_goal_get is read-only (snapshot projection, never treat verified as a completed native record, never flips collaboration mode); zcode_goal_set does not overwrite an existing goal unless replace=true; pause/resume/clear bind to the current targetId from get and refuse goal-changed/goal-busy; the CAS binding always uses the freshly-read snapshot revision/logEpoch (caller-supplied values that disagree are replaced, goal identity stays bound to expected_goal_id); if the desktop rejects the binding as stale (stale ACK), pause/resume re-sends immediately with revisionAtDecision from the ACK (up to 3 re-sends, ~3s budget; receipt counts them in revision_retries); exhausted → goal-stale-revision with current revision/logEpoch/targetId; clear ignores the desktop queue (queued inputs auto-send after clearing) and may return goal-native-unsupported when the desktop lacks the native goalSession — do not claim success. None of them stops the session.',
   'zcode_rename_device sets a display alias only (never a routing key); zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');
 

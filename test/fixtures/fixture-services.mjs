@@ -977,8 +977,10 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
                 reasonCode: reasonCode ?? 'session-not-found', revisionAtDecision: currentRevision ?? 1 };
             }
             if (currentRevision !== null && envelope.baseRevision !== currentRevision) {
-              (state.goalCommands ??= []).push({ envelope, status: 'failed', reasonCode: 'goal-revision-conflict' });
-              return { commandId: envelope.commandId, status: 'failed', reasonCode: 'goal-revision-conflict', revisionAtDecision: currentRevision };
+              // stale ACK 形状对齐真实桌面（4.2.0 实测）：status=stale / proto.staleRevision /
+              // revisionAtDecision=判定时的当前 revision。真实桌面不再回 failed+goal-revision-conflict。
+              (state.goalCommands ??= []).push({ envelope, status: 'stale', reasonCode: 'proto.staleRevision' });
+              return { commandId: envelope.commandId, status: 'stale', reasonCode: 'proto.staleRevision', revisionAtDecision: currentRevision };
             }
             const patch = envelope.type === 'sendGoalCommand'
               ? { targetId: `goal-fixture-${randomUUID().slice(0, 8)}`, objective: String(envelope.payload?.text ?? ''),
