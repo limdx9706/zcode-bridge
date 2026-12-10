@@ -782,8 +782,18 @@ const flushDeferred = async () => {
         envelope: { ...fresh.deferred_command.envelope,
           payload: { ...fresh.deferred_command.envelope.payload, requestedDelivery: 'startNow' } },
       } : null;
+      // 手机 V4 排队输入经目标自己的 broker 原样重发：broker 把 envelope.clientId 重写成上游连接的
+      // 绑定值并记命令台账（桌面按连接校验 clientId，带着页面原 clientId 直接发命令会被拒收）。
+      let dispatchBroker = null;
+      if (rawArgs) { try { dispatchBroker = contextFor(fresh.target)?.broker ?? null; } catch { dispatchBroker = null; } }
       const sent = rawArgs
-        ? await call(environment => service.sendRawV4(environment, { args: rawArgs }))
+        ? dispatchBroker
+          ? await dispatchBroker.sendCommand(rawArgs)
+            .then(ack => ({ ok: ack?.status === 'accepted',
+              delivery: ack?.result?.input?.delivery ?? ack?.result?.delivery ?? 'startNow',
+              inputId: ack?.result?.inputId ?? ack?.inputId ?? null }))
+            .catch(error => ({ ok: false, error: errorCode(error) }))
+          : await call(environment => service.sendRawV4(environment, { args: rawArgs }))
             .then(result => ({ ok: result.ok, delivery: 'startNow', inputId: result.inputId }))
             .catch(error => ({ ok: false, error: errorCode(error) }))
         : await call(environment => service.submitSend(environment, {
@@ -793,9 +803,12 @@ const flushDeferred = async () => {
         })).catch(error => ({ ok: false, error: errorCode(error) }));
       if (sent?.ok && fresh.deferred_command) {
         waitEngine.adoptDeferred(fresh.operation_id, { delivery: sent.delivery ?? 'startNow' });
-        try { contextFor(fresh.target)?.broker?.recordCommand?.(fresh.input_id, sessionId,
-          { status: 'accepted', delivery: sent.delivery ?? 'startNow', inputId: sent.inputId ?? null }, null); }
-        catch { /* 目标已移除：队列项仍已送达，不影响对账以外的流程 */ }
+        // 经 broker 派发时台账已由 broker 记下真实 ACK（含登记来源）；只有无 broker 的环境才在这里补记
+        if (!dispatchBroker) {
+          try { contextFor(fresh.target)?.broker?.recordCommand?.(fresh.input_id, sessionId,
+            { status: 'accepted', delivery: sent.delivery ?? 'startNow', inputId: sent.inputId ?? null }, null); }
+          catch { /* 目标已移除：队列项仍已送达，不影响对账以外的流程 */ }
+        }
       }
       if (sent?.ok) {
         console.log(`[defer] op=${next.operation_id} session=${sessionId} sent delivery=${sent.delivery ?? 'startNow'}`);
