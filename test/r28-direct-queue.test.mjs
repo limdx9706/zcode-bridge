@@ -86,6 +86,45 @@ test('R28-A：direct 显式 queue/auto 入 hub deferred；wait 按句柄走 hub�
   }
 });
 
+test('R28-A：direct 显式 queue 遇空闲会话 → hub 直接 startNow 发出，回执文案与实际投递一致', { timeout: 120_000 }, async () => {
+  const stack = await startControlledStack({});
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r28-direct-idle-'));
+  let connects = 0;
+  const configFor = hub => ({
+    loadAuth: () => ({ jwt: 'fixture-jwt-direct', provider: 'zai', name: '直连账号', expiresAt: Date.now() + 600_000 }),
+    authSummary: () => ({ loggedIn: true, provider: 'zai', name: '直连账号' }),
+    loadLink: () => `https://zcode.z.ai/remote/v4?sid=${encodeURIComponent(stack.sid)}&mid=${encodeURIComponent(stack.mid)}`,
+    loadHub: () => hub, loadCodexToken: () => stack.tokens.codex,
+    home: () => homeDir,
+  });
+  const bridge = createBridge({
+    transport: 'direct', env: {}, config: configFor({ url: stack.baseUrl }),
+    deviceProbe: async () => [{ device_sid: stack.sid, device_mid: stack.mid, online: true, name: stack.name }],
+    connect: (options, run) => {
+      connects += 1;
+      return withRelay({ ...options, deps: makeDeps(stack.devices[0].httpOrigin) }, run);
+    },
+  });
+  try {
+    stack.state.setPhase(SESSION, 'completedSuccess');
+    const sent = await bridge.call('zcode_send_message',
+      { session_id: SESSION, text: 'R28A_direct_idle_queue', mode: 'queue', wait_seconds: 0 });
+    assert.equal(sent.ok, true, JSON.stringify(sent).slice(0, 400));
+    assert.equal(sent.delivery, 'startNow', JSON.stringify(sent).slice(0, 400));
+    assert.equal(sent.queue_position, undefined, '空闲直发没有排队位置');
+    assert.match(sent.message, /立即发送（startNow）/, '空闲回执应写实际投递方式');
+    assert.doesNotMatch(sent.message, /已由 hub 排队/);
+    assert.equal(connects, 0, '空闲直发也不应建立 direct 上游（由 hub 派发）');
+    assert.equal(stack.state.commands.filter(c => c?.payload?.text === 'R28A_direct_idle_queue').length, 1);
+    const done = await bridge.call('zcode_wait', { operation_id: sent.operation_id, timeout_ms: 30_000 });
+    assert.equal(done.status, 'completed', JSON.stringify(done).slice(0, 300));
+    await bridge.close();
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+    await stack.stop();
+  }
+});
+
 test('R28-A：direct 无 hub 时显式 queue 明确不可用；hub 设备不匹配也不静默回退', { timeout: 120_000 }, async () => {
   const stack = await startControlledStack({});
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r28-direct-no-hub-'));
