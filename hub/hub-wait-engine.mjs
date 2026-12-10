@@ -109,9 +109,10 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
         if (inflight.has(operationId) || waitEngine.inflightOperationIds().includes(operationId)) continue;
         const entry = waitEngine.get(operationId);
         if (!entry) continue;
-        // R17-3 上限保护：单个句柄自 created_at 起最长追踪 3 小时（与 ZCODE_WAIT_MAX_MS 同源），
-        // 超时转 unknown/stale（不是 completed——追踪超时不代表执行完成）。
-        if (Date.now() - (entry.created_at ?? 0) >= maxTrackMs) {
+        // 上限保护：单个句柄「最后一次有人等待」起最长追踪 3 小时（与 ZCODE_WAIT_MAX_MS 同源），
+        // 无人续等满上限转 unknown/stale（不是 completed——追踪超时不代表执行完成）；有调用方
+        // 持续续等就一直追踪（last_waited_at 随每次 API 等待刷新、落盘，重启后同样适用）。
+        if (Date.now() - (entry.last_waited_at ?? entry.created_at ?? 0) >= maxTrackMs) {
           waitEngine.markUntracked(operationId, 'stale');
           noProgressCounts.delete(operationId);
           continue;
@@ -152,7 +153,9 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
     wait: async (_binder, operationId, options = {}) => {
       const entry = waitEngine.get(operationId);
       if (!entry) throw Object.assign(new Error(`等待句柄不存在：${operationId}`), { code: 'operation-unknown' });
-      return waitEngine.wait(readersFor(entry), operationId, options);
+      // 走到这里的是真实调用方的等待（后台推进器直接调 waitEngine.wait，不经本包装）：
+      // 刷新追踪锚点 last_waited_at——「最后一次有人等待起 3 小时无人续等才过期」。
+      return waitEngine.wait(readersFor(entry), operationId, { ...options, callerWait: true });
     },
     /** P3 后台推进器：周期扫描 working 条目，逐条做一小片合并等待（复用同一 drive/inflight 合并），
      *  终态写回并落盘。返回 stop()；默认间隔 ZCODE_WAIT_SWEEP_MS（默认 5s），计时器 unref 不阻塞退出。
