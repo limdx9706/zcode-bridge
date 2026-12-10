@@ -398,7 +398,8 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
     const selection = task?.modelSelection ?? DEFAULT_MODEL_SELECTION;
     const found = findFixtureModel(selection.providerId, selection.modelId);
-    return state.emitConversation?.(sessionId, seq => ({
+    return state.emitConversation?.(sessionId, seq => {
+      return {
       kind: 'snapshot',
       snapshot: buildConversationSnapshot(sessionId, {
         title: task?.title ?? '夹具会话',
@@ -415,15 +416,33 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         backgroundWorks: task?.backgroundWorks ?? [],
         subagents: task?.subagents ?? { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
         goal: task?.goal ?? null,
+        // R29-3：协作模式与桌面队列项可由用例注入（goal_get 只读 / clear 忙检查验证）
+        sessionMode: task?.sessionMode ?? 'yolo',
+        queueItems: task?.queueItems ?? [],
         inputRouting: task?.inputRouting ?? null,
       }),
-    }), { deliveryKind, only });
+      };
+    }, { deliveryKind, only });
   };
   /** 切换会话阶段（running / completedSuccess / completedInterrupted / error）。 */
   state.setPhase = (sessionId, phase, extra = {}) => {
     const task = tasks.find(item => item.taskId === sessionId);
     if (task) { task.phase = phase; task.liveStatus = phase === 'running' ? 'running' : 'idle'; state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) }); }
     state.updateState(sessionId, { control: controlOf(phase, extra), inputRouting: inputRoutingFor(phase) });
+  };
+  // R29-3：协作模式与桌面队列项注入（权威快照与在途投影同步变更）
+  state.setSessionMode = (sessionId, mode) => {
+    const task = tasks.find(item => item.taskId === sessionId);
+    if (task) task.sessionMode = mode;
+    state.updateState?.(sessionId, { config: { modelSelection: task?.modelSelection ?? DEFAULT_MODEL_SELECTION,
+      provider: task?.modelSelection?.providerId ?? 'provider-glm', model: task?.modelSelection?.modelId ?? 'glm-5.4',
+      thought: task?.modelSelection?.options?.reasoningLevel ?? 'enabled', thoughtLevels: ['disabled', 'enabled'],
+      followupMode: 'queue', mode, planEnabled: false } });
+  };
+  state.setQueueItems = (sessionId, items) => {
+    const task = tasks.find(item => item.taskId === sessionId);
+    if (task) task.queueItems = items;
+    state.updateState?.(sessionId, { queue: { items, autoDrain: true } });
   };
   /** R29-1：后台运行时异常退出（杀 zcode-runtime-host 的夹具等价物）——触发 onAgentRuntimeExited
    *  事件（桌面横幅的同一事件源）并把该工作区运行中的会话置 completedInterrupted（生产故障签名）。 */

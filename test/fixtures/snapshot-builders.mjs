@@ -26,6 +26,9 @@ export function buildConversationSnapshot(sessionId, {
   backgroundWorks = [],
   subagents = { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
   goal = null,
+  // R29-3：会话协作模式与桌面队列项（goal_get 只读验证 / clear 忙检查验证用）
+  sessionMode = 'yolo',
+  queueItems = [],
   // 会话自己的输入路由（官方 computeInputRouting 的结果）；缺省 startNow
   inputRouting = null,
 } = {}) {
@@ -61,14 +64,14 @@ export function buildConversationSnapshot(sessionId, {
     config: {
       modelSelection: { providerId: provider, modelId: model, options: { reasoningLevel: thought } },
       provider, model, thought, thoughtLevels,
-      followupMode: 'queue', mode: 'yolo', planEnabled: false,
+      followupMode: 'queue', mode: sessionMode, planEnabled: false,
     },
     modelTransition: null,
     usage: {
       contextWindow: { usedTokens: 1200, maxTokens: 128000, autoCompactThresholdTokens: null },
       cumulative: { inputTokens: 800, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0, totalRequests: 2 },
     },
-    queue: { items: [], autoDrain: true },
+    queue: { items: queueItems, autoDrain: true },
     pendingInteractions,
     pendingCommands: [],
     backgroundWorks,

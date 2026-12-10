@@ -78,9 +78,13 @@ test('Goal：pause/resume 带官方 CAS 字段；陈旧 revision 与替换目标
     assert.equal(pauseCommand.envelope.baseLogEpoch, before.goal.logEpoch);
     assert.equal((await goalCall(stack, 'get')).goal.status, 'paused');
 
+    // 陈旧 CAS：自动重试耗尽 → goal-stale-revision（带当前 revision/logEpoch/targetId），状态不变
     const stale = await goalCall(stack, 'resume', { expected_goal_id: targetId, revision: 41, log_epoch: before.goal.logEpoch });
     assert.equal(stale.ok, false);
-    assert.equal(stale.error, 'goal-not-applied');
+    assert.equal(stale.error, 'goal-stale-revision');
+    assert.equal(stale.current?.targetId, targetId, 'goal-stale-revision 回执带当前 targetId');
+    assert.ok(Number.isSafeInteger(stale.current?.revision), '回执带当前 revision');
+    assert.equal(stale.current?.logEpoch, before.goal.logEpoch, '回执带当前 logEpoch');
     assert.equal(stack.state.goalCommands.at(-1).reasonCode, 'goal-revision-conflict');
     assert.equal((await goalCall(stack, 'get')).goal.status, 'paused', '失败不能改变目标状态');
 
@@ -123,6 +127,66 @@ test('Goal：clear 走原生通道、CAS 绑定；缺少原生能力返回 unsup
     assert.match(unsupported.message, /goalSession/);
     assert.ok((await goalCall(stack, 'get')).goal, 'unsupported 不能变更目标');
     assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'stop').length, 0);
+  } finally {
+    await stack.stop();
+  }
+});
+
+test('R29-3：流式 stale 自动重试成功（运行中暂停一次调用达成）；耗尽回 goal-stale-revision；clear 不看桌面队列；goal_get 只读带 workspace', async () => {
+  const stack = await startControlledStack({});
+  try {
+    const created = await goalCall(stack, 'set', { expected_goal_id: '', objective: 'R29-3 流式暂停' });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const targetId = (await goalCall(stack, 'get')).goal.targetId;
+    const failedConflicts = () => stack.state.goalCommands.filter(row => row.status === 'failed' && row.reasonCode === 'goal-revision-conflict').length;
+
+    // ① 流式推进建模：state.updated 推高快照 revision（官方 store 顶层字段整体替换），
+    // 桌面 CAS 同步前移——读到的 revision 到命令时刻已过期（流式输出持续推进的形态），
+    // 工具内自动重读重试后成功（运行中的会话直接暂停）。
+    stack.state.setPhase(SESSION, 'running'); // 流式输出期间暂停：不因忙被拒
+    const before = await goalCall(stack, 'get');
+    const bumped = before.goal.revision + 1;
+    stack.state.updateState(SESSION, { revision: bumped });
+    stack.state.goalRevisionFor = () => bumped;
+    const paused = await goalCall(stack, 'pause', { expected_goal_id: targetId, revision: before.goal.revision, log_epoch: before.goal.logEpoch });
+    assert.equal(paused.ok, true, JSON.stringify(paused));
+    assert.equal(paused.revision_retries, 1, '自动重试一次后成功');
+    assert.equal((await goalCall(stack, 'get')).goal.status, 'paused');
+    const conflictsAfterRetry = failedConflicts();
+    assert.equal(conflictsAfterRetry, 1, '首次命令判过期一次');
+
+    // ② CAS 永远追不上：重试耗尽 → goal-stale-revision，回执 current 带当前 revision/logEpoch/targetId；恰好重试 3 次
+    stack.state.goalRevisionFor = () => 10 ** 9;
+    stack.state.setPhase(SESSION, 'completedSuccess'); // resume 受忙约束（渲染层）：流式直停是 pause 专属
+    const resumed = await goalCall(stack, 'resume', { expected_goal_id: targetId });
+    assert.equal(resumed.ok, false);
+    assert.equal(resumed.error, 'goal-stale-revision');
+    assert.equal(resumed.current?.targetId, targetId);
+    assert.ok(Number.isSafeInteger(resumed.current?.revision));
+    assert.equal(resumed.current?.logEpoch, 'fixture-epoch-1');
+    assert.equal(failedConflicts(), conflictsAfterRetry + 4, '首次 + 3 次重试共 4 次命令');
+    assert.equal((await goalCall(stack, 'get')).goal.status, 'paused', '失败不改变目标状态');
+
+    // ③ clear 的忙检查不看桌面队列：队列非空仍可清（清后队列输入自动发出）；原生 CAS 不注入冲突（R28 基线）
+    // 队列项形状对齐官方 strict schema（ND：queueItemId/clientId/text/delivery/order/steer 必填、拒绝未知键）
+    stack.state.goalRevisionFor = null;
+    stack.state.setPhase(SESSION, 'completedSuccess');
+    stack.state.setQueueItems(SESSION, [{ sourceCommandId: 'cmd-q-1', queueItemId: 'qitem-cmd-q-1', clientId: 'client-fixture',
+      kind: 'sendText', text: 'R29-3 排队输入', delivery: { requested: 'queue', admitted: 'queue' },
+      order: { admissionSeq: 1 }, steer: { state: 'notRequested' }, dispatch: { state: 'queued' }, admittedAt: Date.now() }]);
+    const cleared = await goalCall(stack, 'clear', { expected_goal_id: targetId });
+    assert.equal(cleared.ok, true, JSON.stringify(cleared));
+    assert.equal((await goalCall(stack, 'get')).goal, null);
+    stack.state.setQueueItems(SESSION, []);
+
+    // ④ goal_get 只读：非 yolo 会话不触发 ensureYolo（无 access 命令），workspace 用解析值
+    stack.state.setSessionMode(SESSION, 'agent');
+    const accessBefore = stack.state.commands.filter(envelope => envelope?.type === 'access').length;
+    const got = await goalCall(stack, 'get');
+    assert.equal(got.ok, true, JSON.stringify(got));
+    assert.equal(got.session.workspace, '/tmp/fixture-workspace');
+    assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'access').length, accessBefore,
+      'goal_get 不得顺带切换协作模式');
   } finally {
     await stack.stop();
   }
