@@ -1,0 +1,99 @@
+// R28-A：Hub 队列浮层——展示尚未派发的排队输入及位置/状态，并允许取消。
+// 这里只显示 Hub 句柄（deferred），不映射桌面队列的编辑 / 立即发送 / 排序等能力。
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, type HubQueueItem } from "../api";
+
+const stateLabel = (item: HubQueueItem) => {
+  if (item.state === "working") return item.queue_position ? `队列第 ${item.queue_position} 位` : "等待派发";
+  if (item.state === "cancelled") return "已取消";
+  return item.state;
+};
+
+export function HubQueuePanel() {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<HubQueueItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const alive = useRef(true);
+
+  const refresh = useCallback(async () => {
+    try {
+      const result = await api.hubQueueList();
+      if (!alive.current) return;
+      setItems(result.items ?? []);
+      setError(null);
+    } catch (cause) {
+      if (!alive.current) return;
+      setError(cause instanceof ApiError ? cause.message : "Hub 队列读取失败");
+    }
+  }, []);
+
+  useEffect(() => {
+    alive.current = true;
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 2000);
+    return () => { alive.current = false; window.clearInterval(timer); };
+  }, [refresh]);
+
+  const cancel = async (operationId: string) => {
+    setBusy(operationId);
+    try {
+      await api.hubQueueCancel(operationId);
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "取消失败：可能已经派发");
+      await refresh();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const buttonStyle: React.CSSProperties = {
+    position: "fixed", right: 12, bottom: 12, zIndex: 1200, border: "1px solid #d0d7de",
+    borderRadius: 999, background: "#fff", color: "#1f2328", padding: "8px 14px",
+    fontSize: 14, boxShadow: "0 2px 10px rgba(0,0,0,.12)", cursor: "pointer",
+  };
+  const panelStyle: React.CSSProperties = {
+    position: "fixed", right: 12, bottom: 56, zIndex: 1200, width: "min(92vw, 360px)",
+    maxHeight: "52vh", overflowY: "auto", background: "#fff", color: "#1f2328",
+    border: "1px solid #d0d7de", borderRadius: 12, padding: 12,
+    boxShadow: "0 4px 18px rgba(0,0,0,.18)", fontSize: 13,
+  };
+
+  return (
+    <>
+      <button type="button" style={buttonStyle} onClick={() => setOpen(value => !value)}
+        data-testid="hub-queue-toggle" aria-expanded={open}>
+        Hub 队列 {items.length > 0 ? `(${items.length})` : ""}
+      </button>
+      {open ? (
+        <div style={panelStyle} data-testid="hub-queue-panel">
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+            <strong>Hub 队列（未派发）</strong>
+            <button type="button" onClick={() => void refresh()}>刷新</button>
+          </div>
+          {error ? <div role="alert" style={{ color: "#b42318", marginBottom: 8 }}>{error}</div> : null}
+          {items.length === 0 ? <div style={{ color: "#57606a" }}>当前没有 Hub 排队项。</div> : null}
+          {items.map(item => (
+            <div key={item.operation_id} data-testid="hub-queue-item" data-operation={item.operation_id}
+              style={{ borderTop: "1px solid #d8dee4", padding: "8px 0" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                <span>{stateLabel(item)}</span>
+                <button type="button" disabled={busy === item.operation_id}
+                  onClick={() => void cancel(item.operation_id)}
+                  data-testid="hub-queue-cancel">取消</button>
+              </div>
+              <div style={{ color: "#57606a", marginTop: 4 }}>
+                会话 {item.session_id.slice(0, 20)}… · {item.attachments} 个附件
+              </div>
+              <div style={{ marginTop: 4, wordBreak: "break-word" }}>{item.text || "（无正文预览）"}</div>
+            </div>
+          ))}
+          <div style={{ color: "#57606a", marginTop: 8, fontSize: 12 }}>
+            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

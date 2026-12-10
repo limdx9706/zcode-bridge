@@ -1,1 +1,0 @@
-import{t as e}from"./index-DHvDl-Nh.js";export{e as PreviewPaneOfficeContent};

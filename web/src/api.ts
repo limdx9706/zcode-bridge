@@ -165,4 +165,25 @@ export const api = {
     call<HistoryResult>(`/v1/sessions/${sessionId}/history`, { limit, full: true }),
   send: (sessionId: string, text: string, mode: "send" | "queue" | "guide") =>
     call<{ ok: true; ack?: unknown }>(`/v1/sessions/${sessionId}/send`, { text, mode }),
+
+  // R28-A：Hub 队列（不是桌面队列；只有尚未派发的条目可取消）
+  hubQueueList: () => call<HubQueueResult>("/v1/hub-queue"),
+  hubQueueCancel: (operationId: string) =>
+    call<{ ok: true; cancelled: true; operation_id: string }>("/v1/hub-queue/cancel", { operation_id: operationId }),
 };
+
+export type HubQueueItem = {
+  operation_id: string;
+  session_id: string;
+  input_id: string;
+  state: string;
+  queue_position: number | null;
+  created_at: number | null;
+  source: string;
+  text: string;
+  attachments: number;
+  requested_delivery?: string;
+  context_refs?: number;
+};
+
+export type HubQueueResult = { ok: true; items: HubQueueItem[] };

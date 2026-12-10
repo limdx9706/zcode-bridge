@@ -1,0 +1,1 @@
+import{t as e}from"./index-BycGyRg3.js";export{e as PreviewPaneOfficeContent};

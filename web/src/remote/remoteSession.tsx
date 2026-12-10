@@ -90,6 +90,7 @@ import {
 import { createWebPlatform } from "../../../web/src/platform/index.js";
 import { LoginGate } from "../pages/LoginGate";
 import { DeviceListPageWithNaming } from "../pages/DeviceNameManager";
+import { HubQueuePanel } from "./HubQueuePanel";
 import { createHubAuthPort, createHubDevicePort, createHubTicketPort } from "./ports";
 import { createHomeOnlyWebRemoteControlServices } from "./homeOnlyServices";
 
@@ -1038,6 +1039,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     document.title = "ZCode - Web Remote Control";
     viewRoot.render(
       <AppErrorBoundary key={bridge.bridgeSessionId}>
+        <>
         <ZCodeIntlProvider
           settingService={services.settingService}
           broadcastService={services.broadcastService}
@@ -1117,6 +1119,8 @@ async function bootstrapExternalRelayWebRemoteControl(
             allowRemoteWorkspace={false}
           />
         </ZCodeIntlProvider>
+        <HubQueuePanel />
+        </>
       </AppErrorBoundary>,
     );
   };
@@ -1169,6 +1173,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     ready = true;
     viewRoot.render(
       <AppErrorBoundary key={`home-only-${workspaceKey}`}>
+        <>
         <ZCodeIntlProvider>
           <Root
             composerClientNamespace={`mobile:${relayParams.deviceMid ?? relayParams.deviceSid}`}
@@ -1232,6 +1237,8 @@ async function bootstrapExternalRelayWebRemoteControl(
             allowRemoteWorkspace={false}
           />
         </ZCodeIntlProvider>
+        <HubQueuePanel />
+        </>
       </AppErrorBoundary>,
     );
   };
