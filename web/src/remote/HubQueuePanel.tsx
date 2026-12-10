@@ -1,12 +1,19 @@
 // R28-A：Hub 队列浮层——展示尚未派发的排队输入及位置/状态，并允许取消。
 // 这里只显示 Hub 句柄（deferred），不映射桌面队列的编辑 / 立即发送 / 排序等能力。
+// R29-0：派发永久失败的条目保留在浮层（原因 + 重新发送），消息不再无影无踪。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type HubQueueItem } from "../api";
 
 const stateLabel = (item: HubQueueItem) => {
   if (item.state === "working") return item.queue_position ? `队列第 ${item.queue_position} 位` : "等待派发";
   if (item.state === "cancelled") return "已取消";
+  if (item.state === "failed") return "发送失败";
   return item.state;
+};
+const failureText = (item: HubQueueItem) => {
+  const code = item.last_error?.reason_code || item.last_error?.code || "";
+  const message = item.last_error?.message || "";
+  return [code, message].filter(Boolean).join(" · ") || "桌面拒绝了这条输入";
 };
 
 export function HubQueuePanel() {
@@ -85,6 +92,19 @@ export function HubQueuePanel() {
     }
   };
 
+  const resend = async (operationId: string) => {
+    setBusy(operationId);
+    try {
+      await api.hubQueueResend(operationId);
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "重新发送失败");
+      await refresh();
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const buttonStyle: React.CSSProperties = {
     position: "fixed", right: 12, bottom: lift, zIndex: 1200, border: "1px solid #d0d7de",
     borderRadius: 999, background: "#fff", color: "#1f2328", padding: "8px 14px",
@@ -106,28 +126,40 @@ export function HubQueuePanel() {
       {open ? (
         <div style={panelStyle} data-testid="hub-queue-panel">
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
-            <strong>Hub 队列（未派发）</strong>
+            <strong>Hub 队列</strong>
             <button type="button" onClick={() => void refresh()}>刷新</button>
           </div>
           {error ? <div role="alert" style={{ color: "#b42318", marginBottom: 8 }}>{error}</div> : null}
           {items.length === 0 ? <div style={{ color: "#57606a" }}>当前没有 Hub 排队项。</div> : null}
           {items.map(item => (
             <div key={item.operation_id} data-testid="hub-queue-item" data-operation={item.operation_id}
+              data-state={item.state}
               style={{ borderTop: "1px solid #d8dee4", padding: "8px 0" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                 <span>{stateLabel(item)}</span>
-                <button type="button" disabled={busy === item.operation_id}
-                  onClick={() => void cancel(item.operation_id)}
-                  data-testid="hub-queue-cancel">取消</button>
+                {item.state === "failed" ? (
+                  <button type="button" disabled={busy === item.operation_id}
+                    onClick={() => void resend(item.operation_id)}
+                    data-testid="hub-queue-resend">重新发送</button>
+                ) : (
+                  <button type="button" disabled={busy === item.operation_id}
+                    onClick={() => void cancel(item.operation_id)}
+                    data-testid="hub-queue-cancel">取消</button>
+                )}
               </div>
               <div style={{ color: "#57606a", marginTop: 4 }}>
                 会话 {item.session_id.slice(0, 20)}… · {item.attachments} 个附件
               </div>
               <div style={{ marginTop: 4, wordBreak: "break-word" }}>{item.text || "（无正文预览）"}</div>
+              {item.state === "failed" ? (
+                <div data-testid="hub-queue-failure" style={{ color: "#b42318", marginTop: 4, wordBreak: "break-word" }}>
+                  原因：{failureText(item)}
+                </div>
+              ) : null}
             </div>
           ))}
           <div style={{ color: "#57606a", marginTop: 8, fontSize: 12 }}>
-            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。
+            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。发送失败的条目可重新发送（同一输入不会重复执行）。
           </div>
         </div>
       ) : null}

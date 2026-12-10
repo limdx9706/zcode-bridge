@@ -24,7 +24,7 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -651,7 +651,7 @@ const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null, 
     ...(options.deferred_command ? { deferred_command: options.deferred_command } : {}),
     ...(options.payload ? { deferred_payload: options.payload } : {}),
     ...(options.role ? { source_role: options.role } : {}) });
-  console.log(`[defer] op=${operation.operation_id} session=${sessionId} registered`);
+  console.error(`[defer] op=${operation.operation_id} session=${sessionId} registered`);
   return [200, withDeviceReceipt({ ok: true, session: { sessionId }, mode: 'queue', delivery: 'deferred', reply: null,
     inputId: commandId, operation_id: operation.operation_id,
     ...(routing ? { routing } : {}),
@@ -674,13 +674,21 @@ const queueItemOf = entry => {
     ...(payload.requestedDelivery ? { requested_delivery: payload.requestedDelivery } : {}),
     ...(Array.isArray(payload.context_refs) ? { context_refs: payload.context_refs.length } : {}),
     ...(entry.cancel_reason ? { cancel_reason: entry.cancel_reason } : {}),
+    // R29-0：失败项的可见原因（浮层「重新发送」的依据）
+    ...(entry.state === 'failed' ? {
+      failed_at: entry.failed_at ?? null,
+      last_error: entry.last_error ? { code: entry.last_error.code ?? null, reason_code: entry.last_error.reason_code ?? null,
+        message: String(entry.last_error.message ?? '').slice(0, 300) } : null,
+    } : {}),
   };
 };
 // 按句柄登记时的目标（设备/窗口）与登记角色隔离；手机只能看到/取消自己目标、自己角色下的条目，
 // admin 是唯一可跨角色查看/取消的令牌（仍受目标与会话隔离）。
+// R29-0：列表同时返回未派发项与派发永久失败的项（浮层失败项 + 重新发送）。
 const sameRole = (entry, role) => !role || role === 'admin' || (entry.source_role ?? 'codex') === role;
-const hubQueueList = (ref, { session_id = null, role = null } = {}) => ({ ok: true, items: waitEngine.deferredOperationIds()
-  .map(id => waitEngine.get(id))
+const hubQueueList = (ref, { session_id = null, role = null } = {}) => ({ ok: true, items: [
+  ...waitEngine.deferredOperationIds(), ...waitEngine.failedDeferredOperationIds(),
+].map(id => waitEngine.get(id))
   .filter(entry => entry && entry.target === ref && sameRole(entry, role)
     && (session_id === null || entry.session_id === session_id))
   .map(queueItemOf) });
@@ -696,12 +704,31 @@ const hubQueueCancel = (ref, { operation_id, session_id = null, reason = null, r
     state: entry.state ?? null, delivery: entry.delivery ?? null,
     message: '只有仍在 hub 队列、尚未派发的输入可取消；已派发的输入须在会话里处理' };
   void flushDeferred(); // 立即重排同会话剩余项
+  // R29-0：failed 项的取消 = 从浮层移除失败项（事实保持 failed，句柄终态不变）
+  if (cancelled.state === 'failed') {
+    return { ok: true, cancelled: true, dismissed: true, operation_id, state: 'failed' };
+  }
   return { ok: true, cancelled: true, operation_id, state: 'cancelled', cancelled_at: cancelled.cancelled_at ?? null };
+};
+// R29-0：失败项重新入队（浮层「重新发送」）——同一 commandId 原样重发，桌面按 sourceCommandId 幂等。
+const hubQueueResend = (ref, { operation_id, session_id = null, role = null } = {}) => {
+  if (!isOperationId(operation_id)) return { ok: false, error: 'invalid-operation-id' };
+  const entry = waitEngine.get(operation_id);
+  if (!entry || entry.target !== ref) return { ok: false, error: 'operation-not-owned' };
+  if (!sameRole(entry, role)) return { ok: false, error: 'role-mismatch',
+    message: '该排队项由另一角色登记；请用登记时的角色令牌，或 admin 令牌重新发送' };
+  if (session_id !== null && entry.session_id !== session_id) return { ok: false, error: 'session-mismatch' };
+  const requeued = waitEngine.requeueDeferred(operation_id);
+  if (!requeued) return { ok: false, error: 'operation-not-requeueable', state: entry.state ?? null,
+    message: '只有派发永久失败的排队项可重新发送' };
+  void flushDeferred();
+  return { ok: true, operation_id, state: 'working', input_id: requeued.input_id };
 };
 // WS2 网关用的目标绑定队列面：只暴露给该目标自己的页面桥，不跨设备/窗口。
 const hubQueueFor = (ref, broker = null) => ({
   list: options => hubQueueList(ref, options),
   cancel: options => hubQueueCancel(ref, options),
+  resend: options => hubQueueResend(ref, options),
   enqueue: async ({ session_id, args }) => {
     let ctx;
     try { ctx = contextFor(ref); } catch { return { ok: false, error: 'target-not-found' }; }
@@ -721,6 +748,21 @@ const hubQueueFor = (ref, broker = null) => ({
 
 // 派发器：同会话按登记先后发出，每条都等会话空闲（前台回合结束、无待回答、桌面队列为空）才开始发。
 // 上次发送结果不明（连接处置）时，重试前先核对历史与桌面队列，已送达就归位，绝不重复执行。
+// R29-0：瞬时失败（运行时未就绪/上游重连/超时/回执不明）按句柄预算退避重试；永久失败（参数无效、
+// 会话不存在、被拒绝）落终态 failed 并保留完整命令——失败原因进页面命令台账，Hub 队列浮层保留失败项。
+const TRANSIENT_DEFERRED_ERRORS = new Set(['send-not-accepted', 'upstream-reconnecting', 'send-unconfirmed',
+  'upstream-no-ack', 'upstream-error', 'operation-timeout', 'state-unavailable',
+  'awaiting-input', 'desktop-queue-pending']);
+const transientDeferredError = sent => {
+  const code = String(sent?.error ?? '');
+  return TRANSIENT_DEFERRED_ERRORS.has(code) || /unavailable$/i.test(code) || /timeout$/i.test(code) || /^upstream/i.test(code);
+};
+const dispatchOutcome = promise => promise.then(ack => {
+  const ok = ack?.status === 'accepted';
+  return { ok, delivery: ack?.result?.input?.delivery ?? ack?.result?.delivery ?? 'startNow',
+    inputId: ack?.result?.inputId ?? ack?.inputId ?? null,
+    ...(ok ? {} : { error: String(ack?.reasonCode ?? ack?.message ?? `ack-${ack?.status ?? 'unknown'}`), message: ack?.message ?? null }) };
+}).catch(error => ({ ok: false, error: errorCode(error) }));
 let flushingDeferred = false;
 const flushDeferred = async () => {
   if (flushingDeferred) return;
@@ -740,6 +782,8 @@ const flushDeferred = async () => {
         waitEngine.markUntracked(next.operation_id, 'stale');
         continue;
       }
+      // R29-0：退避未到的句柄本轮跳过（不占上游、不重读状态）
+      if (!waitEngine.deferredRetryDue(next.operation_id)) continue;
       // 同会话更早的句柄还在等自己的回合、且没有 waiter 在驱动它（workingOperationIds 不含在驱动条目）：先等它结算
       const blocked = waitEngine.workingOperationIds().some(id => {
         const other = waitEngine.get(id);
@@ -752,20 +796,40 @@ const flushDeferred = async () => {
       const call = callFor('codex', ctx);
       let state = null;
       if ((next._deferAttempts ?? 0) > 0) {
-        const probe = await call(environment => (async () => ({
-          history: await service.history(environment, { session_id: sessionId, limit: 60 }),
-          state: await service.state(environment, { session_id: sessionId }),
-        }))()).catch(() => null);
-        if (!probe) continue;
-        state = probe.state;
-        if ((probe.history?.messages ?? []).some(message => message?.sourceCommandId === next.input_id)) {
-          waitEngine.adoptDeferred(next.operation_id, { delivery: 'startNow' });
-          console.log(`[defer] op=${next.operation_id} already-delivered`);
+        // 对账（仅重试前），按权威度递减：
+        // ① 桌面命令台账直查（clock 形态绕过 hub 本地台账）——回执在传输层丢失时这是唯一
+        //    权威：受理过 → 直接归位不重发（input_id 改写为桌面登记的 inputId，等待按消息对
+        //    账），杜绝重复执行；
+        // ② 桌面队列里已有该 commandId 的条目 = 已受理待发；
+        // ③ 会话消息流里已有该 commandId 的输入行（旧桌面兜底）。
+        const receiptBroker = ctx.broker ?? null;
+        const desktopReceipt = receiptBroker?.desktopCommandStatus
+          ? await receiptBroker.desktopCommandStatus({
+              workspacePath: next.deferred_command?.workspacePath ?? next.deferred_command?.envelope?.workspacePath ?? null,
+              commands: [{ sessionId, commandId: next.input_id }],
+            }).catch(() => null)
+          : null;
+        const desktopResult = desktopReceipt?.results?.[0]?.result;
+        if (desktopResult && typeof desktopResult === 'object' && desktopResult.status === 'accepted') {
+          try { receiptBroker?.recordCommand?.(next.input_id, sessionId, desktopResult,
+            next.deferred_command?.envelope?.clientId ?? null); } catch { /* 台账尽力而为 */ }
+          waitEngine.adoptDeferred(next.operation_id, { delivery: 'startNow',
+            ...(desktopResult?.result?.inputId ? { input_id: desktopResult.result.inputId } : {}) });
+          console.error(`[defer] op=${next.operation_id} reconciled-accepted`);
           continue;
         }
+        const probe = await call(environment => service.state(environment, { session_id: sessionId })).catch(() => null);
+        if (!probe) continue;
+        state = probe;
         if ((state?.queue?.items ?? []).some(item => item?.sourceCommandId === next.input_id)) {
           waitEngine.adoptDeferred(next.operation_id, { delivery: 'queue' });
-          console.log(`[defer] op=${next.operation_id} desktop-queued`);
+          console.error(`[defer] op=${next.operation_id} desktop-queued`);
+          continue;
+        }
+        const history = await call(environment => service.history(environment, { session_id: sessionId, limit: 60 })).catch(() => null);
+        if ((history?.messages ?? []).some(message => message?.sourceCommandId === next.input_id)) {
+          waitEngine.adoptDeferred(next.operation_id, { delivery: 'startNow' });
+          console.error(`[defer] op=${next.operation_id} already-delivered`);
           continue;
         }
       }
@@ -786,37 +850,47 @@ const flushDeferred = async () => {
       // 绑定值并记命令台账（桌面按连接校验 clientId，带着页面原 clientId 直接发命令会被拒收）。
       let dispatchBroker = null;
       if (rawArgs) { try { dispatchBroker = contextFor(fresh.target)?.broker ?? null; } catch { dispatchBroker = null; } }
+      const ledgerBroker = dispatchBroker ?? ctx.broker ?? null;
+      const ledgerSource = fresh.deferred_command?.envelope?.clientId ?? null;
       const sent = rawArgs
         ? dispatchBroker
-          ? await dispatchBroker.sendCommand(rawArgs)
-            .then(ack => ({ ok: ack?.status === 'accepted',
-              delivery: ack?.result?.input?.delivery ?? ack?.result?.delivery ?? 'startNow',
-              inputId: ack?.result?.inputId ?? ack?.inputId ?? null }))
-            .catch(error => ({ ok: false, error: errorCode(error) }))
-          : await call(environment => service.sendRawV4(environment, { args: rawArgs }))
-            .then(result => ({ ok: result.ok, delivery: 'startNow', inputId: result.inputId }))
-            .catch(error => ({ ok: false, error: errorCode(error) }))
+          ? await dispatchOutcome(dispatchBroker.sendCommand(rawArgs))
+          : await dispatchOutcome(call(environment => service.sendRawV4(environment, { args: rawArgs })))
         : await call(environment => service.submitSend(environment, {
           session_id: sessionId, text: fresh.deferred_text, mode: 'send', wait_seconds: 0,
           target: fresh.target, target_snapshot: fresh.target_snapshot,
           command_id: fresh.input_id, existing_operation_id: fresh.operation_id,
-        })).catch(error => ({ ok: false, error: errorCode(error) }));
+        })).then(result => ({ ...result, delivery: result.ok ? (result.delivery ?? 'startNow') : undefined,
+          inputId: result.inputId ?? null,
+          ...(result.ok ? {} : { error: result.error ?? 'send-not-accepted',
+            reason_code: result.reason_code ?? result.ack?.reasonCode ?? null }) }))
+          .catch(error => ({ ok: false, error: errorCode(error) }));
       if (sent?.ok && fresh.deferred_command) {
-        waitEngine.adoptDeferred(fresh.operation_id, { delivery: sent.delivery ?? 'startNow' });
+        // 与 submitSend 的归位同口径：input_id 改写为桌面回执的 inputId（等待引擎按
+        // 消息级 sourceCommandId 对账；行级 sourceCommandId 仍是原 commandId 供页面核对）。
+        waitEngine.adoptDeferred(fresh.operation_id, { delivery: sent.delivery ?? 'startNow',
+          ...(sent.inputId ? { input_id: sent.inputId } : {}) });
         // 经 broker 派发时台账已由 broker 记下真实 ACK（含登记来源）；只有无 broker 的环境才在这里补记
         if (!dispatchBroker) {
-          try { contextFor(fresh.target)?.broker?.recordCommand?.(fresh.input_id, sessionId,
-            { status: 'accepted', delivery: sent.delivery ?? 'startNow', inputId: sent.inputId ?? null }, null); }
+          try { ledgerBroker?.recordCommand?.(fresh.input_id, sessionId,
+            { status: 'accepted', delivery: sent.delivery ?? 'startNow', inputId: sent.inputId ?? null }, ledgerSource); }
           catch { /* 目标已移除：队列项仍已送达，不影响对账以外的流程 */ }
         }
       }
       if (sent?.ok) {
-        console.log(`[defer] op=${next.operation_id} session=${sessionId} sent delivery=${sent.delivery ?? 'startNow'}`);
-      } else if (['send-not-accepted', 'upstream-reconnecting', 'send-unconfirmed'].includes(sent?.error)) {
-        console.log(`[defer] op=${next.operation_id} retry reason=${sent?.error}`);
+        console.error(`[defer] op=${next.operation_id} session=${sessionId} sent delivery=${sent.delivery ?? 'startNow'}`);
+      } else if (transientDeferredError(sent)) {
+        // R29-0：瞬时失败——句柄留在队列按退避重试；台账回到 pending（页面读到 unknown 直到结算）
+        try { ledgerBroker?.recordCommand?.(fresh.input_id, sessionId, null, ledgerSource); } catch { /* 台账尽力而为 */ }
+        console.error(`[defer] op=${next.operation_id} retry reason=${sent?.error} attempt=${fresh._deferAttempts ?? 1}`);
       } else {
-        waitEngine.failDeferred(next.operation_id, { code: 'deferred-send-failed', message: String(sent?.message ?? sent?.error ?? 'send-failed') });
-        console.log(`[defer] op=${next.operation_id} failed reason=${sent?.error}`);
+        // R29-0：永久失败——终态 failed（完整命令保留，可重新发送）；原因写进页面命令台账与浮层失败项
+        const reasonCode = String(sent?.reason_code || sent?.error || sent?.message || 'deferred-send-failed').slice(0, 120);
+        waitEngine.failDeferred(fresh.operation_id,
+          { code: 'deferred-send-failed', reason_code: reasonCode, message: String(sent?.message ?? reasonCode) });
+        try { ledgerBroker?.recordCommand?.(fresh.input_id, sessionId,
+          { status: 'failed', reasonCode, delivery: 'hub-deferred' }, ledgerSource); } catch { /* 台账尽力而为 */ }
+        console.error(`[defer] op=${next.operation_id} failed reason=${reasonCode}`);
       }
     }
   } catch (error) {
@@ -1233,6 +1307,14 @@ const server = http.createServer(async (req, res) => {
       const outcome = hubQueueCancel(ctx.ref, { operation_id: body?.operation_id,
         session_id: body?.session_id ?? null, reason: body?.reason ?? null, role });
       observer.event('deferred-cancel', { role, operation: body?.operation_id ?? null, ok: outcome.ok });
+      return send(res, outcome.ok ? 200 : 409, withDeviceReceipt(outcome, ctx));
+    }
+    // R29-0：失败项重新发送（同一 commandId 原样重发；角色/目标/会话隔离与取消一致）
+    if (route === 'POST /v1/hub-queue/resend') {
+      const ctx = await resolveContext(url, body);
+      const outcome = hubQueueResend(ctx.ref, { operation_id: body?.operation_id,
+        session_id: body?.session_id ?? null, role });
+      observer.event('deferred-resend', { role, operation: body?.operation_id ?? null, ok: outcome.ok });
       return send(res, outcome.ok ? 200 : 409, withDeviceReceipt(outcome, ctx));
     }
     if (route === 'POST /v1/hub-queue/enqueue') {

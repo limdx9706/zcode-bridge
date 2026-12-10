@@ -649,6 +649,17 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       return { results };
     },
 
+    /** R29-0：桌面命令台账直查（clock 探测形态，绕过 RPC 层 queryConversationCommandsV4 的
+     *  本地台账拦截直达桌面；桌面实现见 app.asar——带 clock 的查询不经 workspace 绑定校验
+     *  直达底层台账）。hub 本地台账只记自己收到的回执，回执在传输层丢失时桌面记录是唯一
+     *  权威。查询失败返回 null（调用方按「未知」处理，回落桌面队列/历史核对）。 */
+    async desktopCommandStatus(args) {
+      try {
+        return await agentChannel().call('queryConversationCommandsV4',
+          [{ workspacePath: args?.workspacePath ?? null, commands: args?.commands ?? [], clock: { sentAt: Date.now() } }]);
+      } catch { return null; }
+    },
+
     /** 页面 flowState 终结：记录 per-connection 状态，gateway 据此门控下行队列；
      *  绝不透传上游（terminal-client 固定拒绝）。 */
     flowState(params) {

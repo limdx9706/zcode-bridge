@@ -254,8 +254,9 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           .finally(() => clearTimeout(actionTimer));
         return;
       }
-      if (type === 'hub-queue-list-request' || type === 'hub-queue-cancel-request') {
+      if (type === 'hub-queue-list-request' || type === 'hub-queue-cancel-request' || type === 'hub-queue-resend-request') {
         // R28-A：手机页面查询/取消 Hub 队列项（不是桌面队列的编辑/立即发送能力）。
+        // R29-0：resend = 重新发送派发永久失败的排队项（同一 commandId，桌面按 sourceCommandId 幂等）。
         const requestId = payload.requestId;
         const reply = fields => session.push({ zcode_type: type.replace('-request', '-response'), requestId, ...fields });
         const up = upstreamFor(session);
@@ -267,8 +268,10 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
         // 手机桥只操作 phone 角色登记的排队项；其他角色的项需用原角色或 admin 令牌处理。
         const outcome = type === 'hub-queue-list-request'
           ? up.hubQueue.list({ session_id: payload.session_id ?? null, role: 'phone' })
-          : up.hubQueue.cancel({ operation_id: payload.operation_id, session_id: payload.session_id ?? null,
-            reason: payload.reason ?? null, role: 'phone' });
+          : type === 'hub-queue-cancel-request'
+            ? up.hubQueue.cancel({ operation_id: payload.operation_id, session_id: payload.session_id ?? null,
+              reason: payload.reason ?? null, role: 'phone' })
+            : up.hubQueue.resend({ operation_id: payload.operation_id, session_id: payload.session_id ?? null, role: 'phone' });
         emit('hub-queue', { type, terminalSid: session.terminalSid.slice(0, 12), ok: outcome.ok !== false });
         reply({ success: outcome.ok !== false, ...outcome });
         return;

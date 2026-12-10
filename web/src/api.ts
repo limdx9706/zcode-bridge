@@ -167,9 +167,12 @@ export const api = {
     call<{ ok: true; ack?: unknown }>(`/v1/sessions/${sessionId}/send`, { text, mode }),
 
   // R28-A：Hub 队列（不是桌面队列；只有尚未派发的条目可取消）
+  // R29-0：failed 条目保留在列表里（原因 + 重新发送），不再无影无踪
   hubQueueList: () => call<HubQueueResult>("/v1/hub-queue"),
   hubQueueCancel: (operationId: string) =>
     call<{ ok: true; cancelled: true; operation_id: string }>("/v1/hub-queue/cancel", { operation_id: operationId }),
+  hubQueueResend: (operationId: string) =>
+    call<{ ok: true; operation_id: string; state: string }>("/v1/hub-queue/resend", { operation_id: operationId }),
 };
 
 export type HubQueueItem = {
@@ -184,6 +187,8 @@ export type HubQueueItem = {
   attachments: number;
   requested_delivery?: string;
   context_refs?: number;
+  failed_at?: number | null;
+  last_error?: { code: string | null; reason_code: string | null; message: string | null } | null;
 };
 
 export type HubQueueResult = { ok: true; items: HubQueueItem[] };

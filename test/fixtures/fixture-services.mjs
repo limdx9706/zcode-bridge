@@ -327,6 +327,10 @@ function attachConversationFrames(state) {
 
 /** 任务列表夹具（计划 4.4）：两个项目、置顶、未读、长标题等由 overrides 扩展。 */
 export function createFixtureChannels({ state, overrides = {}, workspacePathOf = () => '/tmp/fixture-workspace' } = {}) {
+  // 4.2.0 zcodeAgentConnectionScope 按连接绑定 clientId：夹具 state 跨桥代共享，而本工厂
+  // 每次调用对应一条新桥（新连接，relay 在 workspace-bridge-open 时重建 handlers）——
+  // 旧连接的绑定随旧桥作废，新连接（如重启后的 hub 进程）用自己的 clientId 重新绑定。
+  state.boundClientId = null;
   const conversationFrameListenerFactory = attachConversationFrames(state);
   // 会话消息台账（readSession 动态化 + sendText 回复仿真）：
   // sendText 命令 → 追加 user/assistant 消息 → emit deltas（页面实时可见）
@@ -719,7 +723,20 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
             auth: {},
           };
         }
-        if (command === 'initializeConversationV4') { state.commands.push({ kind: 'initialize', clientId: args?.[0]?.clientId }); return undefined; }
+        if (command === 'initializeConversationV4') {
+          // 4.2.0 zcodeAgentConnectionScope（本地 asar 原文）：首次 initialize 绑定连接 clientId（p）；
+          // 再绑不同值 → fault.connection.clientChanged。hub 上游由 vendored 官方握手以自己的
+          // 稳定 clientId 初始化——此后该连接上的命令必须带同一 clientId。
+          const incoming = args?.[0]?.clientId;
+          if (typeof incoming === 'string' && incoming) {
+            if (state.boundClientId && state.boundClientId !== incoming) {
+              throw Object.assign(new Error('fault.connection.clientChanged'), { code: 'fault.connection.clientChanged' });
+            }
+            state.boundClientId ??= incoming;
+          }
+          state.commands.push({ kind: 'initialize', clientId: args?.[0]?.clientId });
+          return undefined;
+        }
         if (/^subscribe/.test(command)) {
           state.subscribes.push({ channel: 'agent', command, args: args?.[0] });
           const subscriptionId = `sub-${state.subscribes.length}`;
@@ -793,8 +810,52 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           const target = args?.[0]?.sessionId;
           return { rows: [], atSeq: 1, atRevision: 1, atLogEpoch: FIXTURE_EPOCH, hasMore: false, ...(target ? {} : {}) };
         }
+        if (command === 'queryConversationCommandsV4') {
+          // 桌面命令台账（官方页面 queryConversationCommandsV4 的实现面；clock 探测同样到达这里）。
+          // 受理决定即登记——回执是否送达客户端不影响桌面自己的记录（对账权威）。
+          const ledger = state.commandLedger ??= new Map();
+          return { results: (args?.[0]?.commands ?? []).map(item => ({
+            key: { sessionId: item?.sessionId ?? null, commandId: item?.commandId ?? '' },
+            result: ledger.get(item?.commandId) ?? 'unknown',
+          })) };
+        }
         if (command === 'sendConversationCommandV4') {
           const envelope = args?.[0]?.envelope;
+          // 4.2.0 zcodeAgentConnectionScope（本地 asar 原文）：terminal-client 连接强制
+          // envelope.clientId === 绑定值，否则 throw fault.command.clientMismatch——
+          // RPC fault（异常），不是 failed ack。R28 的 P0（页面原 clientId 派发被桌面拒收）正是这条。
+          if (state.boundClientId && envelope?.clientId !== state.boundClientId) {
+            throw Object.assign(new Error('fault.command.clientMismatch'), { code: 'fault.command.clientMismatch' });
+          }
+          // 用例注入：运行时未就绪（回执 failed + ZCODE_AGENT_RUNTIME_UNAVAILABLE）。
+          // 命令未受理：不落命令台账（真实桌面即如此——拒收的命令不出现在历史/命令流）。
+          if (envelope?.type === 'sendText' && Number(state.failNextSendWithRuntimeUnavailable) > 0) {
+            state.failNextSendWithRuntimeUnavailable -= 1;
+            return { commandId: envelope.commandId, status: 'failed',
+              reasonCode: 'ZCODE_AGENT_RUNTIME_UNAVAILABLE', revisionAtDecision: 1 };
+          }
+          // 用例注入：命令已受理并执行，但 ack 在传输层丢失（回执不明 → 对账重试的基座）。
+          if (envelope?.type === 'sendText' && state.dropAckForCommandIds?.has(envelope.commandId)) {
+            state.dropAckForCommandIds.delete(envelope.commandId);
+            state.commands.push(envelope);
+            state.lastSendCommandId = envelope.commandId;
+            const lostAckInputId = 'input-' + randomUUID();
+            // 桌面台账在受理决定时就登记（ack 丢失不影响桌面自己的记录）
+            (state.commandLedger ??= new Map()).set(envelope.commandId, {
+              commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1,
+              result: { type: 'sendText', input: { delivery: envelope.payload?.requestedDelivery ?? 'startNow', inputId: lostAckInputId }, inputId: lostAckInputId },
+            });
+            setTimeout(() => {
+              try { state.simulateSendText?.(envelope.sessionId, envelope.payload?.text ?? '', { inputId: lostAckInputId, commandId: envelope.commandId }); }
+              catch { /* 台账异常不阻断 fault */ }
+            }, state.replyDelayMs);
+            throw Object.assign(new Error('fixture: ack lost in transit'), { code: 'upstream-error' });
+          }
+          // 用例注入：确定性拒绝（admission 拒绝场景；与 rejectNextSendText 同型，可重复命中）。
+          if (envelope?.type === 'sendText' && state.rejectSendTexts?.has(String(envelope.payload?.text ?? ''))) {
+            return { commandId: envelope.commandId, status: 'rejected',
+              reasonCode: 'fixture_admission_rejected', message: `fixture: 拒绝 ${envelope.payload?.text}`, revisionAtDecision: 1 };
+          }
           state.commands.push(envelope);
           const ackInputId = 'input-' + randomUUID();
           if (envelope?.type === 'resolveInteraction') {
@@ -899,9 +960,13 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
             return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1, memoryEnabled: true,
               result: { type: 'createSession', sessionId: envelope.payload?.sessionId, input: { delivery: 'startNow', inputId: ackInputId }, inputId: ackInputId } };
           }
+          // 桌面台账在受理决定时登记（回执送达与否不影响桌面自己的记录——对账权威）
+          (state.commandLedger ??= new Map()).set(envelope.commandId, {
+            commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1,
+            result: { type: envelope.type, input: { delivery: envelope.payload?.requestedDelivery ?? 'startNow', inputId: ackInputId }, inputId: ackInputId },
+          });
           return { commandId: envelope?.commandId, status: 'accepted', result: { type: envelope.type, input: { delivery: envelope.payload?.requestedDelivery ?? 'startNow', inputId: ackInputId }, inputId: ackInputId }, revisionAtDecision: 1 };
         }
-        if (command === 'queryConversationCommandsV4') return { results: [] };
         // 聊天页挂载即读的两项（V4 结果 schema，shared/zcode-protocol-v4/transport.ts:598/770）
         if (command === 'conversationPlansV4') return { revision: 0, plans: [], atSeq: 1, atLogEpoch: FIXTURE_EPOCH };
         if (command === 'conversationWorkflowRunsV4') return { revision: 0, runs: [] };
