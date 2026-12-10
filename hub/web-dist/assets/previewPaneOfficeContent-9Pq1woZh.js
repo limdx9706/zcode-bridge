@@ -1,0 +1,1 @@
+import{t as e}from"./index-F2XMJ36J.js";export{e as PreviewPaneOfficeContent};

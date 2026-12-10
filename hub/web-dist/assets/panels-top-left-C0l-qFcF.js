@@ -1,0 +1,1 @@
+import{fr as e,pr as t}from"./index-F2XMJ36J.js";export{t as __iconNode,e as default};
