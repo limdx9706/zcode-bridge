@@ -40,7 +40,7 @@ R23 的证据：在 0.9.2 上以 1ms 采样做 CPU profile（540 秒），两次
 - 等待绑定任务名下的在途工作（R18-2）：后台 shell 未结束时句柄保持 working，每 45 分钟返回一次 `checkpoint: background-running`，自创建起 3 小时后转 `unknown/stale`。R20 句柄 `op_842eb137…` 因一个遗留的测试进程走到 stale，工作本身已在桌面交付。
 - 回合在产生首条助手行之前就失败时没有可判静默的行，仍无法结算。
 - 2026-12-09 20:21:23 Hub 进程以退出码 0 自行退出一次并被 restart 策略拉起，当时正处于空转期间；隔离复现（SIGUSR1 → 采样 → 断开，观察 4 分钟）未复现退出，原因未确定。0.9.4 起退出原因写入 `[life]` 日志。
-- 排队输入与插话的现行口径见 `docs/QUEUE-STEER-R25-20261210.md`：桌面 4.2.0 在回合结束后不自动消费远程排队输入，手机页与 direct 传输的 queue 句柄回 `stalled / queue-stuck`；hub 传输下 codex 角色的 queue 由 hub 排队。
+- 排队输入与插话的现行口径见 `docs/QUEUE-STEER-R25-20261210.md`：桌面 4.2.0 在会话 Goal 未完成时不自动发出排队输入（`docs/QUEUE-GOAL-R27-20261210.md`），手机页与 direct 传输的 queue 句柄回 `stalled / queue-stuck` 并带 `goal`；hub 传输下 codex 角色的 queue 由 hub 排队。
 - 句柄结果与在途工作按运行归属（`docs/RUN-ATTRIBUTION-R26-20261210.md`）：行不带父行 id 的旧桌面沿用边界切片；后台结果被当时正在运行的别的回合消化时，输出留在那个回合。
 - 已启动的 Codex MCP 子进程不热替换模块，需重启后加载新版 bridge 客户端（分片硬上限）；服务端修复部署后即时生效。
 - 独立复审（ZCode，只读）：`076b4d5` `7f830fb` `3594d8a` `db044cd` 结论为通过，附两条论证为不影响正确性的观察：被中止的驱动里已在途的 classify 无法取消，其 settle 仍可能写回，但判定来自真实权威快照且幂等；上游任务超时释放执行位后，僵尸 inspect 的迟到 detach 理论上可落到下一个 attach→detail 之间，造成一次性 state-unavailable → classify blocked，下一个分片自愈。

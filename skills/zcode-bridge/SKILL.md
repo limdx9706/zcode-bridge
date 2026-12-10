@@ -40,7 +40,7 @@ What `zcode_wait` can return:
 | `working` + `wait_timed_out` | budget ran out, task continues | `zcode_wait` the same operation_id again |
 | `working` + `checkpoint: background-running` | the turn ended but this task's background work is still running | keep `zcode_wait`-ing the same operation_id |
 | `stalled` | a background work finished but ZCode was not woken to consume the result | send a short nudge message, then `zcode_wait` the same operation_id |
-| `stalled` + `stall_reason: queue-held` / `queue-stuck` | the queued input has not started (desktop queue paused / not drained once idle) | follow `hint`, then `zcode_wait` the same operation_id |
+| `stalled` + `stall_reason: queue-held` / `queue-stuck` | the queued input has not started (desktop queue paused / not sent once idle; a `goal` field names the session goal status holding the desktop queue — `paused` = a goal stopped by the user keeps holding it until it ends or the user clicks send-now) | follow `hint`, then `zcode_wait` the same operation_id |
 | `failed` + `last_error.code: queued-input-dropped` | the queued input never ran (neither queued nor in history) | resend the task |
 
 `completed` means the triggered turn ended **and** the session has no in-flight
@@ -78,8 +78,9 @@ Pass `mode` only to override the session: `"queue"` queues even where the sessio
 would steer; `"guide"` steers the *current* run — its handle only waits for the tail
 of that run, so it's not a way to get an independent answer; `"send"` needs an idle
 session. `desktop-queue-pending` means the desktop queue still holds undelivered
-inputs (desktop 4.2.0 does not drain them when a turn ends): ask the user to send or
-clear them in ZCode, then resend. `upstream-reconnecting` means not delivered (retry);
+inputs; a `goal` field means an unfinished session goal holds that queue (the desktop
+sends queued inputs only when the session has no goal or the goal is complete): ask the
+user to send or clear them in ZCode, or clear that goal, then resend. `upstream-reconnecting` means not delivered (retry);
 `send-unconfirmed` carries a `command_id` — check zcode_read_session for that input
 row before resending.
 
