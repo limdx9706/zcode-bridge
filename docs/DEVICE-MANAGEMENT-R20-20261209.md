@@ -119,7 +119,7 @@ Hub 新 capabilities 做能力预检，老 hub 的重命名／新选择语义返
 
 文件职责与改动范围：新增上述两个lib模块和DeviceNameManager；修改lib/bridge.mjs（适配和实例选择/队列）、lib/execution-wait.mjs与lib/session-service.mjs（目标快照及幂等）、hub/server.mjs（发现/解析/命名API与回执）、hub/target-store.mjs（仅必要的账号元信息兼容，不重写旧ref）、mcp/tools.mjs与server/tasks适配（schema/指引/回执）、bin入口和lib/mcp-config.mjs（真实配置）、web/api/ports/remoteSession（命名与刷新）、相关test及文档版本源。现有terminal/protocol连接握手复用；不修改协议包或上游官方UI源码。需要超出上述架构范围时先报具体阻塞，不自行改产品决定。
 
-更新README中英、CLI help、MCP inputSchema/descriptions/server instructions及仓库skill，写清先list→按名字辨认→用ID select或逐次device→send→wait（wait按句柄）；名字不作为路由参数。全量检查旧“direct只支持本机”的说明并更新到最终口径，不能留下互相矛盾的指导。不覆盖用户 `docs/EXECUTOR-ABSORPTION-PLAN.md`。
+更新README中英、CLI help、MCP inputSchema/descriptions/server instructions及仓库skill，写清先list→按名字辨认→用ID select或逐次device→send→wait（wait按句柄）；名字不作为路由参数。全量检查旧“direct只支持本机”的说明并更新到最终口径，不能留下互相矛盾的指导。
 
 ## 9. 必须提交的行为证据
 

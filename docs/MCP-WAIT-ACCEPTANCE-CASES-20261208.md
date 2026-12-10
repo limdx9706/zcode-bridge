@@ -276,7 +276,7 @@ R14 + R15 通过。「一次调用阻塞到任务完成再退出」与「sweeper
 
 **全量回归**：`npm test` = **218/218**（204 基线 + R17 4 条 + upstream-loss 改造后 +4、upgrade 6 条、清单断言更新）。工具清单相关断言同步更新（mcp 13、cli tools/list 13、mcp-e2e 清单含 zcode_hub_update）。
 
-**未完成/待办**：无清单内遗留。`zcode_hub_update(action: deploy)` 的真实部署路径（rsync+deploy.sh 打真实服务器）未在本轮实测——单测全注入覆盖了流程与失败分支；生产首次使用时以 `--check` 先行核对。`docs/EXECUTOR-ABSORPTION-PLAN.md` 的未提交改动保持原样（未夹带）。
+**未完成/待办**：无清单内遗留。`zcode_hub_update(action: deploy)` 的真实部署路径（rsync+deploy.sh 打真实服务器）未在本轮实测——单测全注入覆盖了流程与失败分支；生产首次使用时以 `--check` 先行核对。
 ## 8.9 0.8.2 验收记录（Codex 独立复核，2026-12-09）
 
 独立重跑 `npm test` = **218/218**（exit 0，82s）；逐项代码审读 + 生产验证。提交 `423b9d3` / `51c2746` / `5a84798` / `374e9dc`。
@@ -450,7 +450,7 @@ goalActive:      boolean     // snapshot.goal?.status 为 'active' 或 'verifyin
 ### 交付约束
 
 - R18 与返修分批提交。实现期间自测请**前台**运行：不要把测试放后台后结束回合（生产引擎在 0.8.3 部署前仍会在回合尾部返回 completed）。
-- 完成后 `npm test` 全量通过；交付说明追加到本文档（8.13）；不提交 `docs/EXECUTOR-ABSORPTION-PLAN.md`。
+- 完成后 `npm test` 全量通过；交付说明追加到本文档（8.13）。
 - 0.8.3 的生产部署由 Codex 执行，并**使用修好的 `upgrade` 命令**，作为 F1–F9 的真实服务器验证。
 
 
