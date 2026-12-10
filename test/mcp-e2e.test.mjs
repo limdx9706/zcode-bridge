@@ -37,7 +37,7 @@ function mcpClient(child, timeoutMs = 45_000, { onNotification = null } = {}) {
   });
 }
 
-test('stdio MCP e2e（受控 hub）：15 工具 + 交互/设备/停止/置顶/归档/select/rename 全走通', { timeout: 180_000 }, async t => {
+test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/归档/select/rename/Goal 全走通', { timeout: 180_000 }, async t => {
   const stack = await startControlledStack({});
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-mcp-e2e-'));
   const child = spawn(process.execPath, [BIN, 'mcp', '--transport', 'hub'], {
@@ -64,7 +64,8 @@ test('stdio MCP e2e（受控 hub）：15 工具 + 交互/设备/停止/置顶/�
     if (row.method === 'notifications/progress') taskedNotifications.push(row);
   } });
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
-  assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_hub_update', 'zcode_list_devices', 'zcode_list_models',
+  assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_goal_clear', 'zcode_goal_get',
+    'zcode_goal_pause', 'zcode_goal_resume', 'zcode_goal_set', 'zcode_hub_update', 'zcode_list_devices', 'zcode_list_models',
     'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_rename_device', 'zcode_resolve_interaction',
     'zcode_select_device', 'zcode_send_message', 'zcode_status', 'zcode_stop_session', 'zcode_wait']);
   const invoke = async (name, args) => {

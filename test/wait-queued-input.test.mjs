@@ -234,7 +234,10 @@ test('R27：inspect 带出 goalStatus、state() 带出 Goal 摘要；桌面排�
   const inspected = await service.inspect(serviceEnv, { session_id: 'sess_r27' });
   assert.equal(inspected.goalStatus, 'paused');
   const state = await service.state(serviceEnv, { session_id: 'sess_r27' });
-  assert.deepEqual(state.goal, { status: 'paused', targetId: 'target-1208', objective: '旧目标正文' });
+  assert.equal(state.goal.status, 'paused');
+  assert.equal(state.goal.targetId, 'target-1208');
+  assert.equal(state.goal.objective, '旧目标正文');
+  assert.equal(state.goal.source, 'snapshot-projection');
   const sent = await service.submitSend(serviceEnv, { session_id: 'sess_r27', text: 'x', mode: 'queue' });
   assert.equal(sent.ok, true);
   assert.equal(sent.delivery, 'queue');

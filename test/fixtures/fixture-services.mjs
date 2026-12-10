@@ -613,6 +613,22 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           case 'getTaskSessionFilePath': return { path: `${args?.[0]?.workspacePath ?? '/tmp/fixture-workspace'}/.zcode/sessions/${args?.[0]?.taskId}.json`, exists: true };
           case 'getTaskNativeSessionLogFile': return { provider: null, path: null, exists: false };
           case 'getWorkspaceProviderConfigFile': return { provider: args?.[0]?.provider ?? 'zcode', path: `${args?.[0]?.workspacePath ?? '/tmp/fixture-workspace'}/.zcode/settings.json`, exists: true };
+          // R28-B：原生 clear 通道（V4 命令面没有 clearGoal；只有原生 goalSession 能清目标）。
+          // 用例置 state.goalSessionUnavailable=true 模拟客户端未提供该原生能力（不得伪报成功）。
+          case 'goalSession': {
+            const params = args?.[0] ?? {};
+            (state.goalSessionCalls ??= []).push(params);
+            if (state.goalSessionUnavailable)
+              throw new Error('services.zcodeTaskService.goalSession is not a function');
+            const target = tasks.find(t => t.taskId === params.taskId && !t.deleted);
+            if (!target) throw new Error('task not found');
+            // 用例可显式注入原生 revision 做 CAS 失败断言；未注入时不额外制造冲突。
+            if (params.action === 'clear' && state.goalRevisionFor &&
+                params.expectedRevision !== state.goalRevisionFor(target.taskId))
+              throw new Error('目标已变化');
+            if (params.action === 'clear') state.setBackground?.(target.taskId, { goal: null });
+            return { status: 'accepted' };
+          }
           default: return undefined;
         }
       },
@@ -818,6 +834,30 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
             }
             return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: 1 };
           }
+          if (['sendGoalCommand', 'pauseGoal', 'resumeGoal'].includes(envelope?.type)) {
+            // R28-B：V4 结构化 Goal 命令；不发送 slash 文本。baseRevision/baseLogEpoch 是官方 CAS 字段。
+            const target = tasks.find(t => t.taskId === envelope.sessionId && !t.deleted);
+            const reasonCode = state.goalCommandFailure?.(envelope) ?? null;
+            const currentRevision = state.goalRevisionFor?.(envelope.sessionId) ?? null;
+            if (!target || reasonCode) {
+              (state.goalCommands ??= []).push({ envelope, status: 'failed', reasonCode });
+              return { commandId: envelope.commandId, status: 'failed',
+                reasonCode: reasonCode ?? 'session-not-found', revisionAtDecision: currentRevision ?? 1 };
+            }
+            if (currentRevision !== null && envelope.baseRevision !== currentRevision) {
+              (state.goalCommands ??= []).push({ envelope, status: 'failed', reasonCode: 'goal-revision-conflict' });
+              return { commandId: envelope.commandId, status: 'failed', reasonCode: 'goal-revision-conflict', revisionAtDecision: currentRevision };
+            }
+            const patch = envelope.type === 'sendGoalCommand'
+              ? { targetId: `goal-fixture-${randomUUID().slice(0, 8)}`, objective: String(envelope.payload?.text ?? ''),
+                  status: 'active', summaryTitle: null, timeUsedSeconds: 0, activeRunStartedAtMs: null,
+                  iteration: 1, verifications: [] }
+              : { ...(target.goal ?? {}), status: envelope.type === 'pauseGoal' ? 'paused' : 'active' };
+            state.setBackground?.(envelope.sessionId, { goal: patch });
+            (state.goalCommands ??= []).push({ envelope, status: 'accepted' });
+            return { commandId: envelope.commandId, status: 'accepted', revisionAtDecision: currentRevision ?? 1,
+              result: { type: envelope.type } };
+          }
           if (envelope?.type === 'createSession') {
             // 实测官方流程（a4b44451 UI）：createSession{workspaceId, sessionId} → 紧接着对新会话 sendText。
             // 这里只登记占位任务；标题由首条输入生成（真实桌面为 titleSource=generated）。
@@ -874,10 +914,14 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         if (command === 'readSession') {
           // 会话消息走动态台账（sendText 会追加；初始为 m1/m2 静态两条）
           const sessionId = args?.[0]?.sessionId;
+          // R28-B：原生 readSession 的目标记录（clear 用它做最终 CAS 复核；与快照投影分开）。
+          const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
           return {
-            session: { sessionId, workspace: { workspacePath: args?.[0]?.workspacePath ?? '/tmp/fixture-workspace' } },
+            session: { sessionId, workspace: { workspacePath: args?.[0]?.workspacePath ?? '/tmp/fixture-workspace' },
+              ...(task?.goal ? { target: { targetId: task.goal.targetId } } : {}) },
             messages: messagesOf(sessionId),
             revision: 1,
+            runtime: { stateRevision: 1 }, // 原生 CAS 用（clear 的 expectedRevision 来源）
           };
         }
         return undefined;

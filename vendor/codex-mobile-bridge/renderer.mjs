@@ -534,6 +534,19 @@ export async function nativeRequest(request, environment) {
     if (hasSkills && body.section !== 'models') value.skills = await skills();
     return value;
   }
+  // R28-A：手机 WS2 排队输入的原样重发。只接受本会话/本工作区的 sendText wire 参数，
+  // 不重建 envelope（attachments、context_refs 等字段必须逐字段保留）。
+  if (request.action === 'send-v4') {
+    const args = body?.args;
+    const envelope = args?.envelope;
+    if (!envelope || envelope.type !== 'sendText' || envelope.sessionId !== request.sessionId ||
+        args.workspacePath !== request.workspace ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(envelope.commandId ?? '')))
+      throw Error('无效的排队输入参数');
+    if (!same(await identity(), current)) throw Error('ZCode owner changed before dispatch');
+    checkDeadline();
+    return await agent.sendConversationCommandV4(args);
+  }
   let type, payload;
   if (request.action === 'send') {
     const mode = body.mode || 'send', routing = before.inputRouting?.mode;
@@ -623,14 +636,21 @@ export async function nativeRequest(request, environment) {
         before.queue.items.length || before.config.planEnabled || before.config.mode === 'plan'))
       throw Error('请结束当前任务并退出计划模式后再开启目标');
     if (body.operation === 'set') {
-      if (before.goal && before.goal.status !== 'verified') throw Error('请先关闭当前目标');
+      // R28-B：set 不默认覆盖已有目标；显式 replace=true 才走官方替换语义。
+      if (before.goal && body.replace !== true) throw Error('请先关闭当前目标');
       type = 'sendGoalCommand'; payload = { text: body.objective };
     } else if (body.operation === 'clear') {
       // Use the App's structured native goal operation; never send a slash prompt.
+      // clear 只在原生 goalSession 存在的客户端可用；远控 V4 命令面没有 clearGoal。
+      if (typeof services.zcodeTaskService?.goalSession !== 'function')
+        return { unsupported: true, reason: 'native-goal-service-unavailable',
+          message: '当前 ZCode 客户端未提供原生 goalSession：clear 不可用（未执行，未停止会话）' };
       if (!same(await identity(), current)) throw Error('ZCode owner changed before dispatch');
       const latest = await read();
       if (latest.session.target?.targetId !== before.goal.targetId) throw Error('目标已变化，请刷新后操作');
       checkDeadline();
+      // 原生 CAS 用刚读到的 stateRevision；调用方给的快照 revision 只用于展示/预检，
+      // 不拿去冒充原生 revision（两者口径不同）。
       await services.zcodeTaskService.goalSession({ taskId: request.sessionId, workspacePath: request.workspace,
         inputId: body.id, action: 'clear', expectedRevision: latest.runtime.stateRevision });
       return { status: 'accepted' };
@@ -666,7 +686,11 @@ export async function nativeRequest(request, environment) {
   checkDeadline();
   const ack = await agent.sendConversationCommandV4({ workspacePath: request.workspace,
     envelope: { commandId: body.id, clientId: current.clientId, sessionId: request.sessionId,
-      ...(['switchModelConfig', 'switchCollaborationMode', 'pauseGoal', 'resumeGoal', 'forkAssistant', 'editUserQuery'].includes(type) ? { baseRevision: before.revision, baseLogEpoch: before.logEpoch } : {}),
+      ...(['switchModelConfig', 'switchCollaborationMode', 'pauseGoal', 'resumeGoal', 'forkAssistant', 'editUserQuery'].includes(type) ? {
+        // R28-B：调用方带来的目标绑定优先（目标已替换时由 CAS 拒绝，不能落到新目标上）
+        baseRevision: Number.isSafeInteger(body.revision) ? body.revision : before.revision,
+        baseLogEpoch: typeof body.log_epoch === 'string' && body.log_epoch ? body.log_epoch : before.logEpoch,
+      } : {}),
       type, payload, issuedAt: Date.now() } });
   if (type === 'forkAssistant' && ack.status === 'accepted' && ack.result?.sessionId) {
     const sid = ack.result.sessionId;

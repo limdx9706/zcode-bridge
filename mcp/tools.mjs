@@ -183,6 +183,57 @@ export const TOOLS = [
       device: { type: 'string', description: '可选：device_ref / 完整 device_mid / 完整 device_sid——校验该设备属于账号（否则 device-not-found / device-ambiguous），并在回执的 device 字段标注它；列表仍为全量' },
     }, additionalProperties: false },
   },
+  {
+    name: 'zcode_goal_get',
+    description: '只读获取会话 Goal：返回 status / targetId / objective / revision / logEpoch，source=snapshot-projection。只读远控快照投影，不读本机 SQLite、不读私密配置；快照 verified 不代表桌面底层目标记录已完成，队列是否被 Goal 挡住以 zcode_wait 的 cause=session-goal 为准。',
+    inputSchema: { type: 'object', required: ['session_id'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
+        device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid' },
+      } },
+  },
+  {
+    name: 'zcode_goal_set',
+    description: '用官方结构化命令设置会话 Goal（不发 slash 文本、不写 SQLite）。默认不覆盖已有 Goal：已有目标返回 goal-exists 并附 current；确认替换须显式 replace=true。忙、有待答交互、队列非空或计划模式返回 goal-busy。ACK 只代表命令受理，请再用 zcode_goal_get 读状态。',
+    inputSchema: { type: 'object', required: ['session_id', 'expected_goal_id', 'objective'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string' },
+        expected_goal_id: { type: 'string', description: '期望的当前 targetId：无目标时传空串；有目标时用 zcode_goal_get 的 targetId' },
+        objective: { type: 'string', description: '目标正文（1–4000 字）' },
+        replace: { type: 'boolean', description: '默认 false：已有 Goal 时不覆盖；true 才显式替换' },
+        device: { type: 'string', description: '可选：目标设备' },
+      } },
+  },
+  {
+    name: 'zcode_goal_pause',
+    description: '暂停 active Goal（官方 V4 pauseGoal + 目标身份/CAS 绑定）。只作用于 targetId 与 expected_goal_id 一致的 active 目标；目标被替换返回 goal-changed，状态不符 goal-state-conflict。revision / log_epoch 用 zcode_goal_get 的值形成 baseRevision/baseLogEpoch CAS；不等于停止整个会话。',
+    inputSchema: { type: 'object', required: ['session_id', 'expected_goal_id'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string' }, expected_goal_id: { type: 'string' },
+        revision: { type: 'integer', minimum: 0, description: '可选 CAS：zcode_goal_get 的快照 revision' },
+        log_epoch: { type: 'string', description: '可选 CAS：zcode_goal_get 的快照 logEpoch' },
+        device: { type: 'string', description: '可选：目标设备' },
+      } },
+  },
+  {
+    name: 'zcode_goal_resume',
+    description: '恢复 paused Goal（官方 V4 resumeGoal + 目标身份/CAS 绑定）。只作用于 targetId 一致的 paused 目标；目标被替换返回 goal-changed，忙/计划模式返回 goal-busy。恢复按官方语义续跑；不等于启动新回合。',
+    inputSchema: { type: 'object', required: ['session_id', 'expected_goal_id'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string' }, expected_goal_id: { type: 'string' },
+        revision: { type: 'integer', minimum: 0 }, log_epoch: { type: 'string' },
+        device: { type: 'string', description: '可选：目标设备' },
+      } },
+  },
+  {
+    name: 'zcode_goal_clear',
+    description: '清空会话 Goal（官方原生 goalSession 的 clear，不用 slash 文本、不停止整个会话）。以 expected_goal_id 绑定当前 targetId，桌面侧再用原生 stateRevision CAS；目标已替换返回 goal-changed。当前客户端/传输没有原生 goalSession 时返回可辨识的 goal-native-unsupported（未执行、不伪报成功），可改用桌面目标面板的「清空目标」。',
+    inputSchema: { type: 'object', required: ['session_id', 'expected_goal_id'], additionalProperties: false,
+      properties: {
+        session_id: { type: 'string' }, expected_goal_id: { type: 'string' },
+        device: { type: 'string', description: '可选：目标设备' },
+      } },
+  },
 ];
 
 // initialize 返回的 instructions：Codex 等客户端会把它注入该 namespace 每个工具的 description
@@ -194,6 +245,7 @@ export const SERVER_INSTRUCTIONS = [
   'Never poll with sleep + zcode_read_session and never resend because a reply is slow. Omit mode: delivery follows the session (idle: sent now; busy: steer when the session is set to guide, otherwise queued by the hub and sent when idle). On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On desktop-queue-pending, have the user send or clear the queued inputs in ZCode (a goal field means the snapshot shows an unfinished session goal, which may be holding the desktop queue: clear that goal or click send-now), then resend.',
   'completed means the triggered turn ended AND no in-flight work this task left behind (background shells / subagents / active goal); status=working with checkpoint=background-running, or status=stalled, means keep waiting or nudge the session with a short message — resume with the same operation_id, never resend. status=stalled with stall_reason=queue-held / queue-stuck means the queued input has not started (follow hint, then resume the same operation_id); cause=session-goal means the session goal record (as the desktop recorded it) is what holds the queue — ask the user to click send-now or clear the goal in ZCode; the goal field is only what the snapshot claims and may disagree with that record; failed with last_error.code=queued-input-dropped means it never ran and must be resent. Interjections into a running turn (UI messages or guide) never end the turn.',
   'Multiple devices: zcode_list_devices first, identify a machine by display_name, then pass its device_ref (or full device_mid / device_sid) as the per-call device argument — or switch the instance default once with zcode_select_device. Names/aliases are never routing keys. zcode_wait binds to the handle\'s device: omit device, or pass the same device as the send.',
+  'Goal tools: zcode_goal_get reads the snapshot projection (never treat verified as a completed native record); zcode_goal_set does not overwrite an existing goal unless replace=true; pause/resume/clear bind to the current targetId from get and refuse goal-changed/goal-busy; clear may return goal-native-unsupported when the desktop lacks the native goalSession — do not claim success. None of them stops the session.',
   'zcode_rename_device sets a display alias only (never a routing key); zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');
 
