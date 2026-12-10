@@ -11,6 +11,8 @@ const D = () => Date.now();
 export function buildConversationSnapshot(sessionId, {
   title = '夹具会话',
   phase = 'completedSuccess',
+  // 会话级 lastError（setPhase 注入）：权威快照与订阅增量同形状，重取快照不得丢失
+  lastError = null,
   pendingInteractions = [],
   rows = [],
   provider = 'provider-glm',
@@ -52,7 +54,7 @@ export function buildConversationSnapshot(sessionId, {
       // running 时带前台执行 ID（官方 activeWorks 项；stop 命令与 R29-2 运行归属判定的门控依据）
       activeWorks: activeWorks ?? (running
         ? [{ kind: 'primaryTurn', foregroundExecutionId: 'fixture-exec-1', startedAt: D() }] : []),
-      lastError: null,
+      lastError,
       apiRetry: null,
     },
     availability: { // dn 判别联合：不允许时带 reasonCode（真实捕获实证）

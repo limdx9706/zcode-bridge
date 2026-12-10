@@ -409,6 +409,8 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         thought: selection.options?.reasoningLevel ?? found?.model.levels.at(-1) ?? 'off',
         thoughtLevels: found?.model.levels ?? ['off'],
         phase: task?.phase ?? 'completedSuccess',
+        // setPhase 注入的会话级 lastError 同样记在任务上：快照重取（订阅首帧/恢复）不丢
+        lastError: task?.lastError ?? null,
         pendingInteractions: task?.pendingInteractions ?? [],
         seq,
         revision: seq,
@@ -434,6 +436,9 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
     if (task) {
       if (extra.activeWorks) task.activeWorks = extra.activeWorks;
       else if (phase !== 'running') task.activeWorks = null;
+      // 会话级 lastError 与 activeWorks 同口径：记在任务上，权威快照重取时同样可见
+      //（订阅首帧与增量帧同形状，error/completedInterrupted 的失败原因不因快照重建丢失）。
+      task.lastError = extra.lastError ?? null;
       task.phase = phase; task.liveStatus = phase === 'running' ? 'running' : 'idle'; state.controller?.emitTasksDelta({ op: 'task.upserted', task: controllerRowOf(task) });
     }
     state.updateState(sessionId, { control: controlOf(phase, extra), inputRouting: inputRoutingFor(phase) });
