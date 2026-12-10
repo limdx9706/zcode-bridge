@@ -49,7 +49,10 @@ Auto-wake turns triggered by background notifications are waited through; the
 `turns` field is a timing-based estimate, not an exact turn count or a completion signal.
 
 Interjections into a running turn (UI messages or `guide`) never end the turn: the task's own
-handle returns the turn's last output. After `input_required`, answer and `zcode_wait` the same
+handle returns the turn's last output. A handle's result is the last output of its own run (its turn, the
+interjections inside it, and continuation turns woken by the background work it left behind): when a queued
+task and an earlier task's background continuation interleave, each handle returns its own.
+After `input_required`, answer and `zcode_wait` the same
 handle — it resumes once the interaction is resolved.
 
 **Never** substitute `sleep` + `zcode_read_session` for `zcode_wait`. Reading

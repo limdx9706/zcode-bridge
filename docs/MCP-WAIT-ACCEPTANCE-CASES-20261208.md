@@ -672,7 +672,57 @@ PW 受控 80/80：2026-12-10 01:25–02:00 按 A→J 顺序在 `c39e843` 上逐�
 - 02:00 `upgrade --force --yes`（同版本、代码不同）重新部署 `c39e843`：五步全过，容器 healthy（镜像 `40dcf716177a`），三台设备上游重连完成；回滚镜像 `rollback-20261210-v096-r25`（`af1e0cb99d10`，即 `1de2716`）。
 - 探针（01:15:27，会话空闲，`mode: queue`）：回执 `delivery: startNow`、桌面 ack 受理，句柄 `op_4cc5974995d41bde71a7e4ee`。01:15:28 桌面回合失败（`ake_code` 403「用户额度不足」）；`zcode_wait(180000)` 81 毫秒返回 `failed` + 结构化 `last_error`，Hub 日志 `[wait] … status=failed elapsed=2ms`。上游 403，没有模型用量。失败发生在受理后 0.8 秒，本探针只覆盖空闲直发与错误回执。
 
-### 待额度恢复后的生产复测
+### 生产复测
 
-1. R25-A：send（前台约 110 秒）进行中发 guide → send 句柄返回回合最终回复。
-2. R25-D：send（长任务）进行中发 queue → 回执 `delivery: deferred`；前一个结算后第二个执行，两个句柄各拿到自己的回复。
+两项都在 0.9.7 上完成（R25-A 见 §8.19 的 run3 / run7，R25-D 见 §8.19 的 run4 / run9）。复测中发现并修复了排队任务与前一任务后台续接交错时的结果归属问题，见 `docs/RUN-ATTRIBUTION-R26-20261210.md`。
+
+## 8.19 0.9.7 交付与验收（省略 mode 跟随会话设置 + R26 运行归属，2026-12-10）
+
+`zcode_send_message` 省略 `mode`（或 `mode: auto`，新默认）时跟随会话自己的「交互行为」设置。结果归属与在途工作的现行口径见 `docs/RUN-ATTRIBUTION-R26-20261210.md`。本版由 Codex 实现。
+
+### 交付
+
+| 内容 | 位置 |
+|---|---|
+| `resolveSendMode`：按发送前的权威快照解析投递方式；显式 `send / queue / guide` 原样返回 | `lib/session-service.mjs` |
+| `submitSend`：auto 落到排队且由 hub 持有时返回 `held`，不向桌面发送；桌面队列里还有未发出的输入时回执 `desktop-queue-pending`（附 `queue` 与 `hint`） | `lib/session-service.mjs` |
+| `handleSend`：省略或未知 `mode` 按 `auto` 处理，codex 角色的 `held` 转入 hub 排队；回执带 `routing` | `hub/server.mjs` |
+| `state()` 带出 `inputRouting` 与 `followupMode`；`zcode_read_session(include_state)` 同源 | `lib/session-service.mjs` |
+| 工具描述、`SERVER_INSTRUCTIONS`、CLI、README 与 skill：省略 mode 跟随会话设置 | `mcp/tools.mjs`、`lib/bridge.mjs`、`bin/zcode-remote.mjs`、`README.md`、`README.en.md`、`skills/zcode-bridge/SKILL.md` |
+| R26 运行归属：结果行与在途工作按「本次输入发起的运行」取 | `lib/execution-wait.mjs`、`lib/terminal.mjs` |
+
+| 会话状态（发送前的快照） | 省略 mode 的投递 | 回执 |
+|---|---|---|
+| 空闲 | 立即发送 | `mode: send`、`delivery: startNow` |
+| 运行中，会话设为「引导」 | 插话当前回合 | `mode: guide` |
+| 运行中，会话设为「队列」（或压缩中 / Goal 校验中 / 队首编辑中） | hub 排队，会话空闲后发出 | `mode: queue`、`delivery: deferred` |
+| 等待交互回答 | 按 send 提交 | `awaiting-input` + `pending` |
+| 桌面队列里还有未发出的输入，或队列暂停待选择 | 不发送 | `desktop-queue-pending` + `queue` + `hint` |
+
+回执的 `mode` 是实际投递方式，`routing` 是会话自己的路由（`startNow / enqueue / guide / choice`）。显式 `send / queue / guide` 的行为与 0.9.6 相同。
+
+提交（main）：`f65c009`（省略 mode 跟随会话路由）、`a1bb1b8`（README / skill / 工具描述）、`1482d9a`（hub 按提交时的同一份快照决定 auto 是否交给 hub 排队）、`c7a1a32`（派发器注释）、`2b45b96` 与 `809074c`（R26）。
+
+### 测试
+
+`test/send-auto-mode.test.mjs` 12 条（服务层 8 + 受控栈 hub 链路 4）；`test/wait-run-attribution.test.mjs` 14 条。全量 `node --test --test-concurrency=3 test/*.test.mjs` 357/357（331 + 12 + 14，206 秒）。同机默认并发的 `npm test` 在当天负载（load average 100–240）下有 1–3 条起真实 CLI 子进程的用例超出时限（`test/cli.test.mjs` 单独运行 10/10）。
+
+### 部署
+
+- 10:55 首次部署 `a1bb1b8`（镜像 `b46c9944de3c`）；11:08 `upgrade --force --yes` 部署 `1482d9a`（镜像 `6e730ea3c422`）；12:00 部署 `2b45b96`（镜像 `421014b6cbab`）；12:12 部署 `809074c`（镜像 `599b4ce129f0`，12:12:02 启动）。每次 preflight / rsync / deploy.sh / healthz / release-cleanup 五步全过，容器 healthy，`compatibility: supported`，`capabilities.deferredQueue: true`。回滚镜像 `rollback-20261210-v096-final`（`40dcf716177a`，0.9.6 `c39e843`）。系统盘余 1.7G。
+
+### 生产探针（CLI 经 hub，`opencode-go-messages/deepseek-v4.1-flash`）
+
+会话 `sess_cbc7de7c-e525-4d8d-9967-f3faa4772221`（11:09–11:15，`1482d9a`，交互行为 = 队列）与 `sess_32e89986-1ca0-4b3a-9186-0a290e6f8a69`（12:04–12:16），测后都已归档。原始回执在 `.local/acceptance-auto-20261210/`。
+
+| 构建 | 场景 | 回执 | 结果 |
+|---|---|---|---|
+| `1482d9a` | 空闲省略 mode（A2） | `mode: send`、`routing: startNow`、`delivery: startNow` | 句柄 `op_405f63ac…` 挂起 32.3 秒 `completed` |
+| `1482d9a` | A2 运行中省略 mode（B2） | `mode: queue`、`routing: enqueue`、`delivery: deferred`；Hub 日志 11:09:34 登记 → 11:09:48 发出 | 句柄 `op_a8cd0beb…` 挂起 16.1 秒 `completed`；这个构建上结果取到了 A2 的续接输出（R26 修复，复测见下面 run4 / run9 两行） |
+| `1482d9a` | A3 运行中显式 `guide`（G） | `mode: guide`、`delivery: startNow`，插话行 `steer: true` | 插话句柄 `op_4ddb95d6…` 挂起 56.0 秒、原任务句柄 `op_986faad0…` 都 `completed`，结果「A3 完成」 |
+| `2b45b96` | A4 运行中省略 mode（B4），会话设置 = 队列（run4） | B4：`mode: queue`、`delivery: deferred`，12:04:21 登记 → 12:04:41 发出 | A4 句柄 `op_aec7b70b…` 挂起 56.0 秒 → 「A4 完成。」；B4 句柄 `op_9aff3aa9…` → 「B4 完成。」 |
+| `809074c` | A5 前台回合结束后显式 `guide`（G5）（run7） | 受理为插话，行带 `steer: true` | G5 句柄 `op_3f604b27…` 挂起 57.9 秒、A5 句柄 `op_9e139616…` → 「A5 完成。」 |
+| `809074c` | A4′ 运行中省略 mode（B4′），会话设置 = 引导（run8） | `mode: guide`、`routing: guide` | 两个句柄 `op_869ef09b…`、`op_16f332ee…` → 该运行的最后一条输出「A4 完成。」 |
+| `809074c` | A6 运行中显式 `queue`（B6）（run9） | `delivery: deferred`，12:15:49 登记 → 12:16:00 发出 | A6 句柄 `op_7e498120…` 挂起 55.3 秒 → 「A6 完成。」；B6 句柄 `op_26c4b54f…` → 「B6 完成。」 |
+
+R25-A（插话后取运行的最后一条输出）与 R25-D（忙时 hub 排队、空闲后发出、两个句柄各拿自己的回复）的生产复测随本版完成。

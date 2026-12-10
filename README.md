@@ -149,7 +149,7 @@ zcode-bridge archive --session sess_ID --session sess_OTHER
 
 `mode=queue` 的句柄：hub 传输下由 hub 排队（回执 `delivery: deferred`），会话空闲后自动发出，同会话多条按先后串行；`waiting_on: deferred` 表示仍在队列。手机页与 direct 传输沿用桌面队列，桌面受理为排队的输入（回执 `delivery: queue`，附 `queue` 摘要）在输入行落盘前不结算，并如实回执：`status: stalled` + `stall_reason: queue-held`（桌面队列已暂停）或 `queue-stuck`（会话空闲后桌面没有自动消费队列）——输入尚未执行，按 `hint` 处理后用同一句柄续等；`status: failed` + `last_error.code: queued-input-dropped`（输入既不在队列也未进入历史，任务未执行，需要重新发送）。发送失败回执：`upstream-reconnecting`（未送达，可重试）、`send-unconfirmed`（带 `command_id`，先用 zcode_read_session 核对是否已有该输入的用户行再重发）、`desktop-queue-pending`（桌面队列里还有未发出的排队输入：让用户在 ZCode 界面或手机页点「立即」或清空队列后重发）。
 
-`mode=guide` 的句柄语义：guide 是对当前回合插话（steer），其句柄等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复用 send/queue。回合进行中的插话（界面直接发消息或 guide）不构成回合边界：原任务的句柄继续等到回合真正结束，结果取该回合最后一条输出。完成/取消/失败分别以 `status: completed / cancelled / failed`（失败附 `last_error`）返回，不再把用户中断误报为完成；桌面失联（连续读取失败）返回 `status: unknown + error: upstream-unreachable`，恢复后同句柄续等。
+`mode=guide` 的句柄语义：guide 是对当前回合插话（steer），其句柄等待的是「插话点之后到下一条输入之前」的回合尾部，不是插话单独的答复——需要独立答复用 send/queue。回合进行中的插话（界面直接发消息或 guide）不构成回合边界：原任务的句柄继续等到回合真正结束，结果取该回合最后一条输出。每个句柄的结果是它所属运行的最后一条输出（运行 = 本次输入发起的回合 + 回合内的插话 + 它留下的后台工作触发的续接回合），与别的任务的输出交错时各取各的。完成/取消/失败分别以 `status: completed / cancelled / failed`（失败附 `last_error`）返回，不再把用户中断误报为完成；桌面失联（连续读取失败）返回 `status: unknown + error: upstream-unreachable`，恢复后同句柄续等。
 
 只读等待：不创建模型回合、不切换协作模式、不停止执行（停止用 `zcode_stop_session`）。任务只投递一次；重复等待同一句柄返回缓存结果，不会重新执行；调用方断开（MCP EOF / HTTP abort）即取消本次等待，执行不受影响。
 

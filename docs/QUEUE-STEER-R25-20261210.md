@@ -1,6 +1,6 @@
 # R25：插话行、排队输入与上游换代下的等待结算（0.9.6）
 
-日期：2026-12-10。生产 Hub：0.9.6（01:14 部署 `1de2716`，02:00 重新部署 `c39e843`，镜像 `40dcf716177a`；回滚镜像 `rollback-20261210-v096-r25`、`rollback-20261210-v095`）。提交（main）：`1de2716`（修复与测试）、`c39e843`（任务面读取补排队等待态）。
+日期：2026-12-10。生产 Hub：0.9.6（01:14 部署 `1de2716`，02:00 重新部署 `c39e843`，镜像 `40dcf716177a`；回滚镜像 `rollback-20261210-v096-r25`、`rollback-20261210-v095`）。提交（main）：`1de2716`（修复与测试）、`c39e843`（任务面读取补排队等待态）。0.9.7（`1482d9a` 起）省略 `mode` 跟随会话输入路由，auto 落到排队的输入同样由 hub 排队；生产复测见本文「生产复测」与 `docs/MCP-WAIT-ACCEPTANCE-CASES-20261208.md` §8.19。
 
 ## 生产实测事实（0.9.5，2026-12-10 00:14–00:45）
 
@@ -57,7 +57,7 @@ hub 排队（hub 传输、codex 角色、`mode: queue`；`capabilities.deferredQ
 |---|---|
 | 受理时会话空闲 | 立即发出：`delivery: startNow`，带桌面 ack |
 | 受理时会话忙或读不到状态 | `delivery: deferred`，`inputId` 即 commandId；`zcode_wait` 回 `working` + `waiting_on: deferred` + `queue_position` |
-| 同会话更早的句柄已结算且桌面空闲 | 派发器以同一 commandId 发出（桌面按 `sourceCommandId` 幂等），句柄归位，同句柄等到它自己的回复 |
+| 会话空闲（前台回合结束、无待回答、桌面队列为空） | 派发器以同一 commandId 发出（桌面按 `sourceCommandId` 幂等），句柄归位，同句柄等到它自己的回复 |
 | 上次发送结果不明 | 重试前先核对历史与桌面队列：已在历史 → 归位为已发出；在桌面队列 → 归位为 `delivery: queue` |
 | 正文非法等确定性失败 | `failed` + `last_error.code: deferred-send-failed` |
 | 登记起满一个等待上限（默认 3 小时）仍未发出 | `unknown` + `unknown_reason: stale`，不再派发 |
@@ -89,14 +89,14 @@ PW 受控 80/80（`c39e843`，2026-12-10 01:25–02:00，按 A→J 逐组首轮�
 
 会话空闲时以 `mode: queue` 发送一条自检消息：回执 `delivery: startNow`、桌面 ack 受理，句柄 `op_4cc5974995d41bde71a7e4ee`。桌面回合在 01:15:28 失败（`ake_code` 403「用户额度不足」）。`zcode_wait(180000)` 81 毫秒返回 `failed` + 结构化 `last_error`（`provider_not_configured` / `auth_failed` / 403 / `retryable: false`），Hub 日志 `[wait] … status=failed elapsed=2ms`。失败发生在受理后 0.8 秒，本探针覆盖空闲直发与错误回执；上游返回 403，没有模型用量。
 
-## 待额度恢复后的生产复测
+## 生产复测（0.9.7，2026-12-10）
 
-1. R25-A：send（前台约 110 秒）进行中发 guide → send 句柄返回回合的最终回复。
-2. R25-D：send（长任务）进行中发 queue → 回执 `delivery: deferred`；前一个结算后第二个执行，两个句柄各拿到自己的回复。
+1. R25-A：A3（前台回合结束后后台 `sleep 25`）进行中显式 guide → 插话行带 `steer: true` 落盘、回合继续，插话句柄与原任务句柄都返回该运行的最后一条输出（`docs/MCP-WAIT-ACCEPTANCE-CASES-20261208.md` §8.19 的 run3、run7）。
+2. R25-D：A2 进行中发出 B2 → 回执 `delivery: deferred`，hub 在会话空闲时发出；A2 的后台工作结束并续接后，两个句柄各拿到自己的回复（同上 run4、run9）。hub 在前台回合结束时即可发出排队输入，这时前一个任务的后台工作可能仍在跑，结果按运行归属（`docs/RUN-ATTRIBUTION-R26-20261210.md`）。
 
 ## 已知边界
 
-- 桌面 4.2.0 在回合结束后不自动消费远程排队输入（三次实测，含手机页全程挂着订阅的一次；原因在桌面侧，未定位）。手机页与 direct 传输的 queue 受此影响：句柄回 `stalled / queue-stuck`，需在界面或手机页点「立即」。hub 传输下 codex 角色的 queue 由 hub 排队，不依赖桌面队列。
+- 桌面 4.2.0 在回合结束后不自动消费远程排队输入（三次实测，含手机页全程挂着订阅的一次）。机制：官方已知缺陷 [zai-org/feedback #1112](https://github.com/zai-org/feedback/issues/1112)（Open，P2）——排队项靠一次「取下一条」的动作发出，该动作只在入队、会话就绪、提升（或点「立即」）时触发，回合结束本身不触发；远程 `sendText requestedDelivery=queue` 走同一条路径。手机页与 direct 传输的 queue 受此影响：句柄回 `stalled / queue-stuck`，需在界面或手机页点「立即」。hub 传输下 codex 角色的 queue 由 hub 排队，不依赖桌面队列。
 - 旧桌面不给用户行带 `sourceCommandId`（W03），其排队输入不做队列判定，沿用既有兜底。
 - 回合在产生首条助手行之前失败、且桌面没有留下收尾行时，仍无可结算的行。
 - hub 排队以「同会话没有更早的在途句柄」且「桌面报告空闲」为发送条件；会话被界面或手机页占用时继续等。转 `stale` 的排队句柄不再派发，正文随句柄留在数据文件里。
