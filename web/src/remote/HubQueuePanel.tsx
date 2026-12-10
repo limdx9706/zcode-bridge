@@ -1,6 +1,6 @@
 // R28-A：Hub 队列浮层——展示尚未派发的排队输入及位置/状态，并允许取消。
 // 这里只显示 Hub 句柄（deferred），不映射桌面队列的编辑 / 立即发送 / 排序等能力。
-// R29-0：派发永久失败的条目保留在浮层（原因 + 重新发送），消息不再无影无踪。
+// R29-0：派发永久失败的条目保留在浮层（原因 + 重新发送/忽略），消息不再无影无踪。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type HubQueueItem } from "../api";
 
@@ -143,9 +143,14 @@ export function HubQueuePanel() {
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                 <span>{stateLabel(item)}</span>
                 {item.state === "failed" ? (
-                  <button type="button" disabled={busy === item.operation_id}
-                    onClick={() => void resend(item.operation_id)}
-                    data-testid="hub-queue-resend">重新发送</button>
+                  <span style={{ display: "flex", gap: 6 }}>
+                    <button type="button" disabled={busy === item.operation_id}
+                      onClick={() => void resend(item.operation_id)}
+                      data-testid="hub-queue-resend">重新发送</button>
+                    <button type="button" disabled={busy === item.operation_id}
+                      onClick={() => void cancel(item.operation_id)}
+                      data-testid="hub-queue-dismiss">忽略</button>
+                  </span>
                 ) : (
                   <button type="button" disabled={busy === item.operation_id}
                     onClick={() => void cancel(item.operation_id)}
@@ -164,7 +169,7 @@ export function HubQueuePanel() {
             </div>
           ))}
           <div style={{ color: "#57606a", marginTop: 8, fontSize: 12 }}>
-            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。发送失败的条目可重新发送（同一输入不会重复执行）。页面空闲时不轮询队列，打开浮层即刷新。
+            仅可取消尚未派发的 Hub 排队项；已派发的输入请到会话里处理。发送失败的条目可重新发送（同一输入不会重复执行）或忽略（从列表移除，句柄保持失败事实）。页面空闲时不轮询队列，打开浮层即刷新。
           </div>
         </div>
       ) : null}

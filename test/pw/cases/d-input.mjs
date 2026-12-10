@@ -700,4 +700,65 @@ export default [
       await desk.shot('d12-desktop-hit');
     },
   },
+  {
+    id: 'PW-D13', env: '受控；运行中会话排队被拒', modes: ['controlled'], devId: '0.11.1',
+    setup: '运行中会话排队一条夹具确定性拒收的文本 → 会话空闲派发时被拒 → 派发永久失败，浮层出现失败项',
+    summary: '失败项带失败原因、「重新发送」与「忽略」两个操作；点忽略后条目从浮层移除、句柄保持 failed',
+    expected: '失败项可见原因与两个操作键；忽略后浮层空态、REST 队列清空，GET operations 仍 failed（事实不改写）',
+    stackOptions: {
+      channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
+      hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '1000' },
+    },
+    timeoutMs: 120_000,
+    async fn(t) {
+      const { page } = t;
+      const text = `QA_D13 被拒 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      // 排队（夹具对该文本确定性拒绝）→ 会话空闲 → 派发失败落账
+      const rejects = t.stack.state.rejectSendTexts ?? new Set();
+      t.stack.state.rejectSendTexts = rejects;
+      rejects.add(text);
+      const send = await fetch(`${t.stack.baseUrl}/v1/sessions/sess_ddgroup11/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, mode: 'queue', wait_seconds: 0 }),
+        signal: AbortSignal.timeout(45_000),
+      }).then(res => res.json());
+      t.ev.observe('d13.delivery', send.delivery);
+      if (send.delivery !== 'deferred') throw new Error(`排队回执应 deferred：${JSON.stringify(send).slice(0, 200)}`);
+      t.stack.state.setPhase('sess_ddgroup11', 'completedSuccess');
+      await t.until(async () => {
+        const listed = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
+          headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
+        }).then(res => res.json());
+        return listed.items?.some(row => row.state === 'failed' && row.text === text) ? listed : null;
+      }, { timeout: 20_000, what: '派发失败项进入队列列表' });
+      // 打开浮层：失败项带原因与「重新发送」「忽略」两个操作键
+      const toggle = page.getByRole('button', { name: /Hub 队列/ });
+      await t.tap(toggle, '打开 Hub 队列浮层');
+      const item = page.getByTestId('hub-queue-item').first();
+      await item.waitFor({ timeout: 10_000 });
+      await item.getByTestId('hub-queue-resend').waitFor({ timeout: 5000 });
+      await item.getByTestId('hub-queue-dismiss').waitFor({ timeout: 5000 });
+      await item.getByTestId('hub-queue-failure').waitFor({ timeout: 5000 });
+      t.ev.observe('d13.failureText', (await item.getByTestId('hub-queue-failure').innerText()).trim());
+      await t.shot('failed-item-two-actions');
+      // 忽略 → 条目从浮层移除（句柄事实保持 failed）
+      await t.tap(item.getByTestId('hub-queue-dismiss'), '忽略失败项');
+      await page.getByText('当前没有 Hub 排队项。', { exact: true }).waitFor({ timeout: 10_000 });
+      const listedAfter = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
+      }).then(res => res.json());
+      t.ev.observe('d13.itemsAfterDismiss', listedAfter.items?.length ?? -1);
+      if ((listedAfter.items?.length ?? 1) !== 0) throw new Error(`忽略后队列应清空：${JSON.stringify(listedAfter.items)}`);
+      const outcome = await fetch(`${t.stack.baseUrl}/v1/operations/${send.operation_id}`, {
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
+      }).then(res => res.json());
+      t.ev.observe('d13.handleState', outcome.state);
+      if (outcome.state !== 'failed') throw new Error(`忽略不改写句柄事实，应保持 failed：${JSON.stringify(outcome).slice(0, 200)}`);
+      await t.shot('after-dismiss-empty');
+    },
+  },
 ];
