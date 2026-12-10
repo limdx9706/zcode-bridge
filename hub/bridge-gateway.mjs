@@ -87,6 +87,8 @@ export function createBridgeGateway({
   session,
   target,
   broker,
+  // R28-A：由页面目标注入的 Hub 队列面；未注入（旧调用方/无 hub）时按原样走桌面，不静默改路由
+  hubQueue = null,
   schedule = async (task, _meta) => task(),
   generation = 1,
   recoveryId = 'rec-' + randomUUID(),
@@ -204,6 +206,19 @@ export function createBridgeGateway({
     }
     // 命令：broker 重写 clientId + 台账（回执不明先对账的依据）
     if (command === 'sendConversationCommandV4') {
+      // R28-A：手机显式 queue 的输入交给 hub deferred 派发器——桌面队列不持久化，且 Goal 未结束时
+      // 桌面不会自动发出。原 envelope（附件/上下文等全部字段）按登记句柄保存，空闲后原样重发。
+      // guide（回合内插话）与 send（即时发送）保持原生路径，不改语义。
+      const envelope = arg0?.envelope;
+      if (hubQueue && envelope?.type === 'sendText' && envelope.payload?.requestedDelivery === 'queue') {
+        const outcome = await hubQueue.enqueue({ session_id: envelope.sessionId, args: arg0 });
+        const receipt = outcome?.body;
+        if (!receipt?.ok) return { commandId: envelope.commandId, status: 'failed',
+          reasonCode: receipt?.error ?? 'hub-queue-rejected' };
+        return { commandId: envelope.commandId, status: 'accepted',
+          result: { type: 'sendText', input: { delivery: 'hub-deferred', inputId: receipt.inputId }, inputId: receipt.inputId },
+          revisionAtDecision: 1 };
+      }
       const lease = getLease();
       if (!lease?.valid) throw new Error('upstream disconnected');
       return broker.sendCommand(arg0);

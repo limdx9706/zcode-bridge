@@ -93,6 +93,8 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
     // R25-D：hub 排队输入的归位与失败（service.submitSend 经 engine 调用）
     adoptDeferred: (...args) => waitEngine.adoptDeferred(...args),
     failDeferred: (...args) => waitEngine.failDeferred(...args),
+    // R28-A：取消未派发的排队输入；等待路由仍按句柄原目标，不受调用方默认设备影响
+    cancelDeferred: (...args) => waitEngine.cancelDeferred(...args),
     get: operationId => waitEngine.get(operationId),
     wait: async (_binder, operationId, options = {}) => {
       const entry = waitEngine.get(operationId);

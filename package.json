@@ -1,6 +1,6 @@
 {
   "name": "zcode-bridge",
-  "version": "0.9.9",
+  "version": "0.10.0",
   "description": "ZCode desktop conversations as a portable CLI and stdio MCP server, with direct relay and shared hub transports.",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -25,7 +25,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
   },
   "keywords": [
     "zcode",

@@ -120,7 +120,7 @@ function startFakeDesktop({ upstreamClientId, behavior = {} }) {
 }
 
 /** 一条完整的候选链路：桌面 + broker + 网关（deferInit）+ 页面（官方顺序：ready 后才建 client）。 */
-async function startLink({ upstreamClientId = 'client-hub-under-test', behavior = {} } = {}) {
+async function startLink({ upstreamClientId = 'client-hub-under-test', behavior = {}, hubQueue = null } = {}) {
   const up = startFakeDesktop({ upstreamClientId, behavior });
   const lease = {
     valid: true,
@@ -151,6 +151,7 @@ async function startLink({ upstreamClientId = 'client-hub-under-test', behavior 
     broker,
     session,
     target: { workspacePath: '/tmp/proj' },
+    ...(hubQueue ? { hubQueue } : {}),
   });
   // ws2-service 顺序（内存等价）：ready 已交付 → 页面建好 adapter/ChannelClient（接收路径就绪）
   // → 才 activate 开闸发 Initialize。真实 ws2 里这是"页面处理 ready 的消息回合"先于 Initialize 帧。
@@ -211,6 +212,51 @@ test('FIX-06（REV-04）：hello/initialize 在网关终结——页面拿到下
     () => agent.initializeConversationV4({ kind: 'clientHello', protocolVersion: 3, clientId: 'client-page-B', clientKind: 'web', appVersion: 'test' }),
     /fault\.connection\.clientChanged/,
   );
+  link.gateway.dispose('test-end');
+});
+
+test('R28-A：手机 V4 显式 queue 走目标绑定 hub，桌面收不到；sendText 全字段原样登记', async () => {
+  const queued = [];
+  let link = null;
+  // 与真实 hubQueueFor 一致：受理即把同一 commandId 记入页面可见的对账台账。
+  const hubQueue = {
+    enqueue: async ({ session_id, args }) => {
+      queued.push({ session_id, args });
+      link.broker.recordCommand(args.envelope.commandId, session_id,
+        { status: 'accepted', delivery: 'hub-deferred' }, args.envelope.clientId);
+      return { status: 200, body: { ok: true, inputId: 'input-r28a', delivery: 'deferred' } };
+    },
+  };
+  link = await startLink({ hubQueue });
+  const agent = ProxyChannel.toService(link.pageClient.getChannel(ServiceChannels.ZCodeAgent));
+  await agent.initializeConversationV4({ kind: 'clientHello', protocolVersion: 3, clientId: 'client-page-A', clientKind: 'web', appVersion: 'test' });
+  const args = {
+    workspacePath: '/tmp/proj',
+    envelope: {
+      commandId: '11111111-2222-4333-8444-555555555555', clientId: 'client-page-A', sessionId: 'sess_r28a',
+      type: 'sendText', issuedAt: 1700000000,
+      payload: {
+        text: 'R28A_手机排队', requestedDelivery: 'queue',
+        attachments: [{ id: 'att-1', name: 'a.txt', data: 'AAAA' }],
+        context_refs: [{ id: 'ctx-1' }], modelSelection: { modelId: 'glm' },
+      },
+    },
+  };
+  const ack = await agent.sendConversationCommandV4(args);
+  assert.equal(ack.status, 'accepted');
+  assert.equal(ack.result.inputId, 'input-r28a');
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].session_id, 'sess_r28a');
+  assert.deepEqual(queued[0].args, args, 'attachments/context_refs/modelSelection 不得丢失');
+  assert.deepEqual(link.up.facts.commandEnvelopes.filter(e => e?.commandId === args.envelope.commandId), [],
+    '排队期间桌面不应收到该 sendText');
+  const query = await agent.queryConversationCommandsV4({ commands: [{ sessionId: 'sess_r28a', commandId: args.envelope.commandId }] });
+  assert.equal(query.results[0].result.status, 'accepted', '排队即应以原 commandId 登记，供页面对账');
+  // send（即时）不经过 hub 队列，仍走原生 V4 命令
+  const immediate = { ...args, envelope: { ...args.envelope, commandId: 'cmd-r28a-now', payload: { text: 'now', requestedDelivery: 'startNow' } } };
+  assert.equal((await agent.sendConversationCommandV4(immediate)).status, 'accepted');
+  assert.equal(queued.length, 1, '即时发送不能落 hub 队列');
+  assert.equal(link.up.facts.commandEnvelopes.filter(e => e?.commandId === 'cmd-r28a-now').length, 1);
   link.gateway.dispose('test-end');
 });
 

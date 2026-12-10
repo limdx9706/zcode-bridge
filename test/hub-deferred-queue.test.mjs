@@ -102,17 +102,27 @@ test('R25-D：发送时会话已空闲 → 立即按 startNow 发出（delivery=
   } finally { await stack.stop(); }
 });
 
-test('R25-D：手机页（phone 角色）的 queue 保持桌面队列语义，不经 hub 排队', async () => {
+test('R28-A：手机 REST 兼容入口（phone 角色）的 queue 与 codex 共用 hub deferred 派发器', async () => {
   const stack = await startStack();
   try {
     stack.state.setPhase(SESSION, 'running');
     const send = await post(stack.baseUrl, `/v1/sessions/${SESSION}/send`, stack.tokens.phone,
-      { text: 'R25D_手机排队', mode: 'queue', wait_seconds: 0 });
+      { text: 'R28A_手机REST排队', mode: 'queue', wait_seconds: 0 });
     assert.equal(send.ok, true, JSON.stringify(send).slice(0, 300));
-    assert.equal(send.delivery, 'queue');
-    assert.equal(send.ack?.result?.input?.delivery ?? send.ack?.result?.delivery, 'queue');
-    assert.equal(sendsOf(stack, 'R25D_手机排队').length, 1, '手机排队输入直接进桌面队列');
+    assert.equal(send.delivery, 'deferred');
+    assert.equal(send.queue_item?.source, 'phone');
+    assert.equal(sendsOf(stack, 'R28A_手机REST排队').length, 0, '排队期间不向桌面发送');
+    const listed = await get(stack.baseUrl, `/v1/hub-queue?session_id=${SESSION}`, stack.tokens.phone);
+    assert.ok(listed.items.some(item => item.operation_id === send.operation_id));
+    const cancelled = await post(stack.baseUrl, '/v1/hub-queue/cancel', stack.tokens.phone,
+      { operation_id: send.operation_id, session_id: SESSION });
+    assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
     stack.state.setPhase(SESSION, 'completedSuccess');
+    await new Promise(resolve => setTimeout(resolve, 900));
+    assert.equal(sendsOf(stack, 'R28A_手机REST排队').length, 0, '取消后永不发出');
+    const waited = await post(stack.baseUrl, '/v1/operations/wait', stack.tokens.phone,
+      { operation_id: send.operation_id, timeout_ms: 3000 });
+    assert.equal(waited.status, 'cancelled', JSON.stringify(waited).slice(0, 300));
   } finally { await stack.stop(); }
 });
 
@@ -130,5 +140,58 @@ test('R25-D：hub 重启后排队输入仍在，会话空闲后照常发出（�
       { operation_id: send.operation_id, timeout_ms: 40_000 });
     assert.equal(done.status, 'completed', JSON.stringify(done).slice(0, 300));
     assert.equal(sendsOf(stack, 'R25D_重启后排队').length, 1);
+  } finally { await stack.stop(); }
+});
+
+test('R28-A：跨设备/角色隔离——列表只见本目标排队项，别的目标不能取消', async () => {
+  const device = (sid, mid, prefix) => ({
+    sid, mid, name: `队列设备 ${prefix}`, workspacePath: `/tmp/proj-${prefix}`,
+    workspaces: [{ workspacePath: `/tmp/proj-${prefix}`, label: `proj-${prefix}` }],
+    channelsFactory: ({ state }) => createFixtureChannels({ state, overrides: {
+      tasks: [{ taskId: `sess_queue${prefix}-001`, title: `${prefix} 任务`, workspacePath: `/tmp/proj-${prefix}`, pinned: false, updatedAt: Date.now(), phase: 'running' }],
+    } }),
+  });
+  const stack = await startControlledStack({ devices: [device('q-a-sid', 'q-a-mid', 'A'), device('q-b-sid', 'q-b-mid', 'B')] });
+  try {
+    const [a, b] = stack.devices;
+    const sendOn = (target, token, text) => post(stack.baseUrl,
+      `/v1/sessions/${target === a.ref ? 'sess_queueA-001' : 'sess_queueB-001'}/send?target=${encodeURIComponent(target)}`,
+      token, { text, mode: 'queue', wait_seconds: 0 });
+    const listed = (target, token) => get(stack.baseUrl,
+      `/v1/hub-queue?target=${encodeURIComponent(target)}`, token);
+    const cancelled = (target, token, operation_id) => post(stack.baseUrl,
+      `/v1/hub-queue/cancel?target=${encodeURIComponent(target)}`, token,
+      { operation_id, session_id: target === a.ref ? 'sess_queueA-001' : 'sess_queueB-001' });
+
+    const fromPhone = await sendOn(a.ref, stack.tokens.phone, 'R28A_手机A排队');
+    const fromCodex = await sendOn(b.ref, stack.tokens.codex, 'R28A_CodexB排队');
+    assert.equal(fromPhone.delivery, 'deferred', JSON.stringify(fromPhone).slice(0, 400));
+    assert.equal(fromCodex.delivery, 'deferred', JSON.stringify(fromCodex).slice(0, 400));
+    assert.equal(fromPhone.queue_item.source, 'phone');
+    assert.equal(fromCodex.queue_item.source, 'codex');
+
+    const phoneA = await listed(a.ref, stack.tokens.phone);
+    const codexB = await listed(b.ref, stack.tokens.codex);
+    assert.deepEqual(phoneA.items.map(item => item.operation_id), [fromPhone.operation_id]);
+    assert.deepEqual(codexB.items.map(item => item.operation_id), [fromCodex.operation_id]);
+    assert.equal((await listed(b.ref, stack.tokens.phone)).items.length, 0, '手机看不到 codex 登记的排队项');
+    const adminA = await listed(a.ref, stack.tokens.admin);
+    assert.deepEqual(adminA.items.map(item => item.operation_id), [fromPhone.operation_id]);
+    const adminB = await listed(b.ref, stack.tokens.admin);
+    assert.deepEqual(adminB.items.map(item => item.operation_id), [fromCodex.operation_id]);
+
+    const foreign = await cancelled(a.ref, stack.tokens.codex, fromCodex.operation_id);
+    assert.equal(foreign.ok, false);
+    assert.equal(foreign.error, 'operation-not-owned');
+    const mismatchRole = await cancelled(b.ref, stack.tokens.phone, fromCodex.operation_id);
+    assert.equal(mismatchRole.ok, false);
+    assert.equal(mismatchRole.error, 'role-mismatch', '同目标跨角色取消被拒');
+    const own = await cancelled(b.ref, stack.tokens.codex, fromCodex.operation_id);
+    assert.equal(own.ok, true, 'codex 可取消自己登记的排队项');
+    assert.equal((await listed(b.ref, stack.tokens.codex)).items.length, 0);
+    assert.deepEqual((await listed(a.ref, stack.tokens.phone)).items.map(item => item.operation_id), [fromPhone.operation_id], '另一设备不受影响');
+    const adminCancel = await cancelled(a.ref, stack.tokens.admin, fromPhone.operation_id);
+    assert.equal(adminCancel.ok, true, 'admin 可跨角色取消');
+    assert.equal((await listed(a.ref, stack.tokens.phone)).items.length, 0);
   } finally { await stack.stop(); }
 });

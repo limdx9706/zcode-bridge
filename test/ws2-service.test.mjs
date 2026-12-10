@@ -25,13 +25,14 @@ function startHub({ upstream, upstreams = null }) {
   });
 }
 
-const connectedUpstream = (workspacePath = '/tmp/proj-a', ref = 'acct::mid::sid', workspaces = null) => {
+const connectedUpstream = (workspacePath = '/tmp/proj-a', ref = 'acct::mid::sid', workspaces = null, hubQueue = null) => {
   const lease = { valid: true, client: { getChannel: () => { throw new Error('no upstream channel in this test'); } } };
   const broker = createSubscriptionBroker({ getClient: () => lease.client, upstreamClientId: 'client-hub-ws2svc-test' });
   // workspaces = 该窗口上报的本地工作区（DEV-05）：缺省 = 桥工作区 + 同窗口的另一个项目
   return {
     ref, lease, broker, schedule: task => task(), desktopAppVersion: '4.1.2', workspacePath,
     workspaces: workspaces ?? [{ workspacePath, label: 'proj-a', kind: 'local' }, { workspacePath: '/tmp/proj-c', label: 'proj-c', kind: 'local' }],
+    ...(hubQueue ? { hubQueue } : {}),
     getClient: () => lease.client,
   };
 };
@@ -239,4 +240,47 @@ test('DEF-018：task-archive-request 经上游 action 通道转发并回执（�
   } finally {
     closeHub(hub);
   }
+});
+
+test('R28-A：手机 WS2 队列请求（列表/取消）经目标绑定 hubQueue，无队列面时明确不可用', async () => {
+  const calls = [];
+  const hubQueue = {
+    list: args => { calls.push(['list', args]); return { ok: true, items: [{ operation_id: 'op_q', session_id: 'sess_x', state: 'working' }] }; },
+    cancel: args => { calls.push(['cancel', args]); return { ok: true, cancelled: true, operation_id: args.operation_id }; },
+  };
+  const hub = await startHub({ upstream: connectedUpstream('/tmp/proj-a', 'acct::mid::sid', null, hubQueue) });
+  try {
+    const ticket = hub.service.tickets.issue();
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${ticket.token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'hub-queue-list-request', requestId: 'q1', session_id: 'sess_x' } });
+    const list = await ws.next(m => m.payload?.zcode_type === 'hub-queue-list-response' && m.payload.requestId === 'q1');
+    assert.equal(list.payload.success, true);
+    assert.equal(list.payload.items[0].operation_id, 'op_q');
+    assert.deepEqual(calls[0], ['list', { session_id: 'sess_x', role: 'phone' }]);
+
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'hub-queue-cancel-request', requestId: 'q2', operation_id: 'op_q', session_id: 'sess_x' } });
+    const cancel = await ws.next(m => m.payload?.zcode_type === 'hub-queue-cancel-response' && m.payload.requestId === 'q2');
+    assert.equal(cancel.payload.success, true);
+    assert.equal(cancel.payload.cancelled, true);
+    assert.deepEqual(calls[1], ['cancel', { operation_id: 'op_q', session_id: 'sess_x', reason: null, role: 'phone' }]);
+    ws.close();
+  } finally { closeHub(hub); }
+
+  const noQueue = await startHub({ upstream: connectedUpstream() });
+  try {
+    const ticket = noQueue.service.tickets.issue();
+    const ws = createWs2Client(`ws://127.0.0.1:${noQueue.port}/ws2/terminal?token=${ticket.token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'hub-queue-list-request', requestId: 'q3' } });
+    const reply = await ws.next(m => m.payload?.zcode_type === 'hub-queue-list-response');
+    assert.equal(reply.payload.success, false);
+    assert.equal(reply.payload.error, 'hub-queue-unavailable');
+    ws.close();
+  } finally { closeHub(noQueue); }
 });

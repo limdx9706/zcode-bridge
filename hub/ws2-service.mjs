@@ -141,6 +141,8 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           ...(payload.recoveryId ? { recoveryId: payload.recoveryId } : {}),
           getLease: () => (up.lease?.valid ? up.lease : null),
           broker: up.broker, // 每个目标各自的 broker（订阅/命令台账不跨目标）
+          // R28-A：Hub 队列按页面 ticket 绑定的目标注入；排队输入不静默回退桌面队列
+          ...(up.hubQueue ? { hubQueue: up.hubQueue } : {}),
           ...(typeof up.schedule === 'function' ? { schedule: up.schedule } : {}),
           session,
           // 桥绑定到页面请求的工作区（窗口内任一本地工作区）；上游仍是该目标唯一的那条连接
@@ -250,6 +252,25 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
         }, error => ({ success: false, error: String(error?.message || error).slice(0, 300) }))
           .then(reply)
           .finally(() => clearTimeout(actionTimer));
+        return;
+      }
+      if (type === 'hub-queue-list-request' || type === 'hub-queue-cancel-request') {
+        // R28-A：手机页面查询/取消 Hub 队列项（不是桌面队列的编辑/立即发送能力）。
+        const requestId = payload.requestId;
+        const reply = fields => session.push({ zcode_type: type.replace('-request', '-response'), requestId, ...fields });
+        const up = upstreamFor(session);
+        if (!up?.hubQueue) {
+          reply({ success: false, error: 'hub-queue-unavailable',
+            message: '当前目标没有可用的 Hub 队列：排队输入未受理，不会回退到桌面队列' });
+          return;
+        }
+        // 手机桥只操作 phone 角色登记的排队项；其他角色的项需用原角色或 admin 令牌处理。
+        const outcome = type === 'hub-queue-list-request'
+          ? up.hubQueue.list({ session_id: payload.session_id ?? null, role: 'phone' })
+          : up.hubQueue.cancel({ operation_id: payload.operation_id, session_id: payload.session_id ?? null,
+            reason: payload.reason ?? null, role: 'phone' });
+        emit('hub-queue', { type, terminalSid: session.terminalSid.slice(0, 12), ok: outcome.ok !== false });
+        reply({ success: outcome.ok !== false, ...outcome });
         return;
       }
       if (type === 'mobile-task-view-request') {

@@ -24,7 +24,7 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.9.9';
+const VERSION = '0.10.0';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -413,7 +413,9 @@ const targetsSummary = () => targetStore.list().map(target => {
  *  旧 deviceSelection=true（0.4.0 的 ?device= MID/SID 参数）不能当成 V2 支持。 */
 /** wait（0.6.0）：POST /v1/operations/wait 的独立等待路由；旧客户端按 capabilities 判断。 */
 const capabilities = () => ({ interactions: true, deviceSelection: true, deviceRoutingV2: true,
-  deviceRename: true, stop: true, taskActions: true, wait: true, deferredQueue: true });
+  deviceRename: true, stop: true, taskActions: true, wait: true, deferredQueue: true,
+  // R28-A/B：取消未派发的 hub 排队项；Goal 工具（clear 仍受原生服务能力门控）
+  deferredQueueCancel: true, goals: true });
 /** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
 const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
@@ -582,19 +584,21 @@ const handleSend = (sessionId, body, role, ctx) => {
       transport: 'hub', account_id: receipt.account_id ?? null, device_ref: receipt.device_ref ?? null,
       device_mid: ctx.target.deviceMid, device_sid: ctx.target.deviceSid,
     };
-    // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且会话 Goal 记录未结束时
-    // 桌面不自动发出排队输入（任务不执行，旧实现还会凭别的回合的回复结算 completed）。手机页保持桌面队列。
-    // 省略 mode = auto：跟随会话自己的输入路由（空闲立即发；忙时按会话「交互行为」设置插话或排队）
+    // R28-A：codex 与手机共用同一 hub deferred 派发器——桌面队列不持久化，且会话 Goal 记录未结束时
+    // 桌面不自动发出排队输入。显式 queue、以及 auto 按会话交互行为解析出的 queue 都按 hub 队列受理；
+    // guide 仍是回合内插话（steer），保持原生语义。
     const requestedMode = ['auto', 'send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'auto';
-    if (role === 'codex' && requestedMode === 'queue') return deferredSend(sessionId, text, ctx, targetSnapshot);
+    if (requestedMode === 'queue' || body?.queue === true) return deferredSend(sessionId, text, ctx, targetSnapshot, {
+      role, payload: body,
+    });
     const submitted = await call(environment => service.submitSend(environment, {
       session_id: sessionId, text, mode: requestedMode,
       wait_seconds: 0, target: ctx.ref, // 句柄登记所属目标：续等时按原目标路由（设备/窗口隔离，W05）
       target_snapshot: targetSnapshot,
-      // codex 的 auto 落到排队时由 hub 排队：submitSend 按发送前的同一份快照判定并以 held 回执，不向桌面发送
-      hold_queued: role === 'codex',
+      // auto 落到排队时由 hub 扣住：submitSend 按发送前的同一份快照判定并以 held 回执，不向桌面发送
+      hold_queued: true,
     }));
-    if (submitted?.held) return registerDeferred(sessionId, text, ctx, targetSnapshot, submitted.routing);
+    if (submitted?.held) return registerDeferred(sessionId, text, ctx, targetSnapshot, submitted.routing, { role });
     if (!submitted.ok) return [200, submitted];
     let reply = null;
     if (waitSeconds > 0) {
@@ -616,8 +620,8 @@ const handleSend = (sessionId, body, role, ctx) => {
 // 句柄（含待发正文）随 operations.json 落盘，hub 重启后继续派发；同一 commandId 重试，桌面按 sourceCommandId 幂等。
 const isIdleState = state => state?.ok === true && (state.activeWorks ?? []).length === 0
   && (state.pending ?? []).length === 0 && !(state.queue?.count > 0);
-const deferredSend = async (sessionId, text, ctx, targetSnapshot) => {
-  const call = callFor('codex', ctx);
+const deferredSend = async (sessionId, text, ctx, targetSnapshot, options = {}) => {
+  const call = callFor(options.role === 'phone' ? 'phone' : 'codex', ctx);
   let idle = null;
   try {
     if (ctx.up.connected || (await ensureUpstream(ctx))) {
@@ -635,20 +639,85 @@ const deferredSend = async (sessionId, text, ctx, targetSnapshot) => {
     // 发不出且无法确认是否送达：不排队、不重发，交调用方核对
     if (!['send-not-accepted', 'upstream-reconnecting'].includes(submitted.error)) return [200, submitted];
   }
-  return registerDeferred(sessionId, text, ctx, targetSnapshot);
+  return registerDeferred(sessionId, text, ctx, targetSnapshot, options.routing ?? null, options);
 };
 // 登记 deferred 句柄（含待发正文，随 operations.json 落盘）；派发器在会话空闲后按登记先后发出。
 // routing：auto 跟随会话路由落到排队时附会话路由。
-const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null) => {
-  const commandId = randomUUID();
+// R28-A：手机 V4 排队把完整 wire 参数（含附件）放 deferred_command；REST 排队保留原 body。
+const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null, options = {}) => {
+  const commandId = options.command_id ?? randomUUID();
   const operation = waitEngine.register({ session_id: sessionId, input_id: commandId, mode: 'queue', delivery: 'deferred',
-    confirmed: true, target: ctx.ref, target_snapshot: targetSnapshot, deferred_text: text });
+    confirmed: true, target: ctx.ref, target_snapshot: targetSnapshot, deferred_text: text,
+    ...(options.deferred_command ? { deferred_command: options.deferred_command } : {}),
+    ...(options.payload ? { deferred_payload: options.payload } : {}),
+    ...(options.role ? { source_role: options.role } : {}) });
   console.log(`[defer] op=${operation.operation_id} session=${sessionId} registered`);
   return [200, withDeviceReceipt({ ok: true, session: { sessionId }, mode: 'queue', delivery: 'deferred', reply: null,
     inputId: commandId, operation_id: operation.operation_id,
     ...(routing ? { routing } : {}),
-    message: '会话忙，已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id' }, ctx)];
+    queue_item: queueItemOf(operation),
+    message: '已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id；可在手机 Hub 队列取消未派发项' }, ctx)];
 };
+
+// R28-A：只向手机展示排队所需的最小面——不回传完整 wire 参数/附件内容（可能含大 base64），
+// 只给正文预览、附件数量与交互语义；状态由 wait 句柄自身给出，不是桌面队列的投影。
+const queueItemOf = entry => {
+  const envelope = entry?.deferred_command?.envelope;
+  const payload = envelope?.payload ?? entry?.deferred_payload ?? {};
+  const attachments = Array.isArray(payload.attachments) ? payload.attachments.length : 0;
+  return {
+    operation_id: entry.operation_id, session_id: entry.session_id, input_id: entry.input_id,
+    state: entry.state, queue_position: entry.queue_position ?? null,
+    created_at: entry.created_at ?? null, source: entry.source_role ?? 'codex',
+    text: String(entry.deferred_text ?? '').slice(0, 200),
+    attachments,
+    ...(payload.requestedDelivery ? { requested_delivery: payload.requestedDelivery } : {}),
+    ...(Array.isArray(payload.context_refs) ? { context_refs: payload.context_refs.length } : {}),
+    ...(entry.cancel_reason ? { cancel_reason: entry.cancel_reason } : {}),
+  };
+};
+// 按句柄登记时的目标（设备/窗口）与登记角色隔离；手机只能看到/取消自己目标、自己角色下的条目，
+// admin 是唯一可跨角色查看/取消的令牌（仍受目标与会话隔离）。
+const sameRole = (entry, role) => !role || role === 'admin' || (entry.source_role ?? 'codex') === role;
+const hubQueueList = (ref, { session_id = null, role = null } = {}) => ({ ok: true, items: waitEngine.deferredOperationIds()
+  .map(id => waitEngine.get(id))
+  .filter(entry => entry && entry.target === ref && sameRole(entry, role)
+    && (session_id === null || entry.session_id === session_id))
+  .map(queueItemOf) });
+const hubQueueCancel = (ref, { operation_id, session_id = null, reason = null, role = null } = {}) => {
+  if (!isOperationId(operation_id)) return { ok: false, error: 'invalid-operation-id' };
+  const entry = waitEngine.get(operation_id);
+  if (!entry || entry.target !== ref) return { ok: false, error: 'operation-not-owned' };
+  if (!sameRole(entry, role)) return { ok: false, error: 'role-mismatch',
+    message: '该排队项由另一角色登记；请用登记时的角色令牌，或 admin 令牌取消' };
+  if (session_id !== null && entry.session_id !== session_id) return { ok: false, error: 'session-mismatch' };
+  const cancelled = waitEngine.cancelDeferred(operation_id, { reason });
+  if (!cancelled) return { ok: false, error: 'operation-not-cancellable',
+    state: entry.state ?? null, delivery: entry.delivery ?? null,
+    message: '只有仍在 hub 队列、尚未派发的输入可取消；已派发的输入须在会话里处理' };
+  void flushDeferred(); // 立即重排同会话剩余项
+  return { ok: true, cancelled: true, operation_id, state: 'cancelled', cancelled_at: cancelled.cancelled_at ?? null };
+};
+// WS2 网关用的目标绑定队列面：只暴露给该目标自己的页面桥，不跨设备/窗口。
+const hubQueueFor = (ref, broker = null) => ({
+  list: options => hubQueueList(ref, options),
+  cancel: options => hubQueueCancel(ref, options),
+  enqueue: async ({ session_id, args }) => {
+    let ctx;
+    try { ctx = contextFor(ref); } catch { return { ok: false, error: 'target-not-found' }; }
+    const receipt = ctx.deviceReceipt ?? receiptForTarget(ctx.target);
+    const targetSnapshot = { transport: 'hub', account_id: receipt.account_id ?? null,
+      device_ref: receipt.device_ref ?? null, device_mid: ctx.target.deviceMid,
+      device_sid: ctx.target.deviceSid };
+    const text = String(args?.envelope?.payload?.text ?? '');
+    const options = { command_id: args?.envelope?.commandId, deferred_command: args, role: 'phone' };
+    const [status, body] = registerDeferred(session_id, text, ctx, targetSnapshot, null, options);
+    // 与页面 queryConversationCommandsV4 对账：排队即已受理；派发ACK 回来后覆盖同一 commandId。
+    broker?.recordCommand?.(options.command_id, session_id,
+      { status: 'accepted', delivery: 'hub-deferred' }, args?.envelope?.clientId ?? null);
+    return { status, body };
+  },
+});
 
 // 派发器：同会话按登记先后发出，每条都等会话空闲（前台回合结束、无待回答、桌面队列为空）才开始发。
 // 上次发送结果不明（连接处置）时，重试前先核对历史与桌面队列，已送达就归位，绝不重复执行。
@@ -702,12 +771,32 @@ const flushDeferred = async () => {
       }
       if (!state) state = await call(environment => service.state(environment, { session_id: sessionId })).catch(() => null);
       if (!isIdleState(state)) continue;
+      // R28-A：取消与派发在 await 处可交错——发送前重读，已取消/已归位的句柄绝不再送达。
+      const fresh = waitEngine.get(next.operation_id);
+      if (!fresh || fresh.state !== 'working' || fresh.delivery !== 'deferred' || !fresh.deferred_text) continue;
       waitEngine.noteDeferredAttempt(next.operation_id);
-      const sent = await call(environment => service.submitSend(environment, {
-        session_id: sessionId, text: next.deferred_text, mode: 'send', wait_seconds: 0,
-        target: next.target, target_snapshot: next.target_snapshot,
-        command_id: next.input_id, existing_operation_id: next.operation_id,
-      })).catch(error => ({ ok: false, error: errorCode(error) }));
+      // 桌面队列不持久化且 Goal 未完成时不会自动发出：派发时只把 requestedDelivery 改为 startNow，
+      // 其余 payload（附件/上下文/modelSelection 等）逐字段原样保留，guide 的插话语义不受影响。
+      const rawArgs = fresh.deferred_command ? {
+        ...fresh.deferred_command,
+        envelope: { ...fresh.deferred_command.envelope,
+          payload: { ...fresh.deferred_command.envelope.payload, requestedDelivery: 'startNow' } },
+      } : null;
+      const sent = rawArgs
+        ? await call(environment => service.sendRawV4(environment, { args: rawArgs }))
+            .then(result => ({ ok: result.ok, delivery: 'startNow', inputId: result.inputId }))
+            .catch(error => ({ ok: false, error: errorCode(error) }))
+        : await call(environment => service.submitSend(environment, {
+          session_id: sessionId, text: fresh.deferred_text, mode: 'send', wait_seconds: 0,
+          target: fresh.target, target_snapshot: fresh.target_snapshot,
+          command_id: fresh.input_id, existing_operation_id: fresh.operation_id,
+        })).catch(error => ({ ok: false, error: errorCode(error) }));
+      if (sent?.ok && fresh.deferred_command) {
+        waitEngine.adoptDeferred(fresh.operation_id, { delivery: sent.delivery ?? 'startNow' });
+        try { contextFor(fresh.target)?.broker?.recordCommand?.(fresh.input_id, sessionId,
+          { status: 'accepted', delivery: sent.delivery ?? 'startNow', inputId: sent.inputId ?? null }, null); }
+        catch { /* 目标已移除：队列项仍已送达，不影响对账以外的流程 */ }
+      }
       if (sent?.ok) {
         console.log(`[defer] op=${next.operation_id} session=${sessionId} sent delivery=${sent.delivery ?? 'startNow'}`);
       } else if (['send-not-accepted', 'upstream-reconnecting', 'send-unconfirmed'].includes(sent?.error)) {
@@ -1118,6 +1207,27 @@ const server = http.createServer(async (req, res) => {
         ...(entry.state === 'working' && entry.waiting_on === 'deferred'
           ? { waiting_on: 'deferred', queue_position: entry.queue_position ?? null } : {}) });
     }
+    // R28-A：Hub 队列（手机页/REST 兼容入口）——只读列表与取消未派发项；
+    // 按句柄登记的目标与角色隔离；admin 可跨角色，其他角色只能操作自己登记的条目。
+    if (route === 'GET /v1/hub-queue') {
+      const ctx = await resolveContext(url, body);
+      return send(res, 200, withDeviceReceipt(hubQueueList(ctx.ref, {
+        session_id: url.searchParams.get('session_id') || null, role,
+      }), ctx));
+    }
+    if (route === 'POST /v1/hub-queue/cancel') {
+      const ctx = await resolveContext(url, body);
+      const outcome = hubQueueCancel(ctx.ref, { operation_id: body?.operation_id,
+        session_id: body?.session_id ?? null, reason: body?.reason ?? null, role });
+      observer.event('deferred-cancel', { role, operation: body?.operation_id ?? null, ok: outcome.ok });
+      return send(res, outcome.ok ? 200 : 409, withDeviceReceipt(outcome, ctx));
+    }
+    if (route === 'POST /v1/hub-queue/enqueue') {
+      const sessionId = String(body?.session_id ?? '');
+      if (!SESSION_ID.test(sessionId)) return send(res, 400, { ok: false, error: 'invalid-session-id' });
+      const ctx = await resolveContext(url, body);
+      return send(res, ...(await handleSend(sessionId, { ...body, queue: true }, role, ctx)));
+    }
     if (route === 'POST /v1/operations/wait') {
       // R5：连接断开即取消等待（引擎停止轮询、不结算；底层执行继续，可同句柄续等）
       const waitAbort = new AbortController();
@@ -1153,7 +1263,7 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, ...(await handleOperationWait(body, waitAbort.signal)));
     }
-    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop)$/);
+    const match = route.match(/^POST \/v1\/sessions\/(sess_[A-Za-z0-9-]+)\/(history|send|state|interaction|stop|goal)$/);
     if (match && SESSION_ID.test(match[1])) {
       const [, sessionId, action] = match;
       // 回答待处理交互：参数校验与 MCP 工具同一套；先校验再解析目标——无效请求不触发设备自动登记
@@ -1164,6 +1274,22 @@ const server = http.createServer(async (req, res) => {
       }
       if (action === 'stop') {
         return send(res, 200, withDeviceReceipt(await callFor(role, ctx)(environment => service.stop(environment, { session_id: sessionId })), ctx));
+      }
+      if (action === 'goal') {
+        // R28-B：官方结构化 Goal 操作；参数与 MCP 工具同一套校验，get 只读。
+        const { operation, ...goalArgs } = body ?? {};
+        if (!['get', 'set', 'pause', 'resume', 'clear'].includes(operation))
+          return send(res, 400, { ok: false, error: 'invalid-goal-operation' });
+        // operation 是路由字段而非 MCP 工具参数：校验时去掉，避免“未知参数：operation”
+        if (operation === 'set') validateTool('zcode_goal_set', { ...goalArgs, session_id: sessionId });
+        if (['pause', 'resume', 'clear'].includes(operation))
+          validateTool(`zcode_goal_${operation}`, { ...goalArgs, session_id: sessionId });
+        const result = operation === 'get'
+          ? await callFor(role, ctx)(environment => service.goalGet(environment, { session_id: sessionId }))
+          : await callFor(role, ctx)(environment => service.goalChange(environment, { session_id: sessionId,
+            operation, objective: body.objective, replace: body.replace === true,
+            expected_goal_id: body.expected_goal_id, revision: body.revision, log_epoch: body.log_epoch }));
+        return send(res, 200, withDeviceReceipt(result, ctx));
       }
       if (action === 'interaction') {
         const result = await callFor(role, ctx)(environment => service.respond(environment, {
@@ -1212,6 +1338,8 @@ ws2Service = attachWs2Service({
         broker: ctx.broker,
         // 页面 RPC / 其他白名单通道：PRIORITY.PHONE，并发形态（无状态透传；见 upstream.mjs 文件头）
         schedule: (task, meta) => up.call(PRIORITY.PHONE, task, { concurrent: true, ...meta }),
+        // R28-A：目标绑定的 Hub 队列面（与页面同一 lease/设备隔离，不跨窗口）
+        hubQueue: hubQueueFor(ref, ctx.broker),
         // 平台方法代理（DEV-11）：lease 失效即拒绝，不跨代转发
         appRequest: (payload, responseType) => (lease.valid
           ? up.appRequest(payload, responseType)

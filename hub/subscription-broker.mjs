@@ -677,6 +677,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       // 台账保留：commandId 对账跨换代有效（INV-06：回执不明先对账，不盲目重发）。
     },
 
+    // R28-A：hub 队列受理/派发时登记同一 commandId 的对账结果（页面 queryConversationCommandsV4 可见）
+    recordCommand: (commandId, sessionId, ack, sourceClientId = null) =>
+      recordCommand(commandId, sessionId, ack, sourceClientId),
+
     stats() {
       return {
         subs: [...subs.values()].map(sub => ({
