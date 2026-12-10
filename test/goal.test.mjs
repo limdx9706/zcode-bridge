@@ -131,6 +131,36 @@ test('Goal：clear 走原生通道、CAS 绑定；缺少原生能力返回 unsup
   }
 });
 
+test('R29-3（0.11.2）：流式竞速建模——revision 每秒推进、单命令 250ms 往返，省略 revision 连续 5 次调用全部 ≤3 秒成功', { timeout: 60_000 }, async () => {
+  const stack = await startControlledStack({});
+  try {
+    const created = await goalCall(stack, 'set', { expected_goal_id: '', objective: '0.11.2 流式竞速' });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const targetId = (await goalCall(stack, 'get')).goal.targetId;
+    // 流式建模：桌面 revision 从快照值 +1 起每秒 +1（输出行间约 1 秒安静），单命令往返 250ms。
+    // 快照 revision 是夹具静态值——首次发送注定落后一步，重发必须靠 revisionAtDecision 快追。
+    const snapshot = await goalCall(stack, 'get');
+    const snapRev = snapshot.goal.revision;
+    const t0 = Date.now();
+    stack.state.goalRevisionFor = () => snapRev + 1 + Math.floor((Date.now() - t0) / 1000);
+    stack.state.goalLatencyMs = 250;
+    stack.state.setPhase(SESSION, 'running');
+    for (let i = 0; i < 5; i++) {
+      const op = i % 2 === 0 ? 'pause' : 'resume';
+      stack.state.setPhase(SESSION, op === 'pause' ? 'running' : 'completedSuccess');
+      const started = Date.now();
+      const out = await goalCall(stack, op, { expected_goal_id: targetId });
+      const elapsed = Date.now() - started;
+      assert.equal(out.ok, true, `第 ${i + 1} 次 ${op}：${JSON.stringify(out)}`);
+      assert.ok(elapsed < 3000, `第 ${i + 1} 次 ${op} 耗时 ${elapsed}ms，应 ≤3 秒`);
+      assert.ok((out.revision_retries ?? 0) <= 10, `第 ${i + 1} 次 ${op} 重发 ${out.revision_retries ?? 0} 次，应 ≤10`);
+    }
+    assert.equal((await goalCall(stack, 'get')).goal.status, 'paused', '5 次后状态与最后一次 pause 一致');
+  } finally {
+    await stack.stop();
+  }
+});
+
 test('R29-3：流式 stale 自动重试——省略 revision 与调用方过期 revision 都一次调用达成；耗尽回 goal-stale-revision；clear 不看桌面队列；goal_get 只读带 workspace', async () => {
   const stack = await startControlledStack({});
   try {
@@ -163,7 +193,8 @@ test('R29-3：流式 stale 自动重试——省略 revision 与调用方过期 
     assert.equal((await goalCall(stack, 'get')).goal.status, 'active');
 
     // ③ 判定永远追不上（每判定一次推进一步，流式输出快于任何重发）：重试耗尽 → goal-stale-revision
-    //    （恰好 4 次命令：首次 + 3 次重发），回执 current 带当前 revision/logEpoch/targetId，状态不变
+    //    （恰好 11 次命令：首次 + 10 次重发，3 秒预算内无退避），回执 current 带当前 revision/logEpoch/
+    //    targetId，状态不变
     let drift = 0;
     stack.state.goalRevisionFor = () => aligned.goal.revision + 1 + (drift += 1);
     const exhausted = await goalCall(stack, 'pause', { expected_goal_id: targetId });
@@ -175,7 +206,7 @@ test('R29-3：流式 stale 自动重试——省略 revision 与调用方过期 
     assert.equal(exhausted.ack?.status, 'stale', '末次 ACK 为真机 stale 形状');
     assert.equal(exhausted.ack?.reasonCode, 'proto.staleRevision');
     assert.ok(Number.isSafeInteger(exhausted.ack?.revisionAtDecision), 'stale ACK 带判定时 revision');
-    assert.equal(staleRows(), staleRowsBefore + 4, '首次 + 3 次重发共 4 次命令');
+    assert.equal(staleRows(), staleRowsBefore + 11, '首次 + 10 次重发共 11 次命令');
     assert.equal((await goalCall(stack, 'get')).goal.status, 'active', '失败不改变目标状态');
 
     // ④ clear 的忙检查不看桌面队列：队列非空仍可清（清后队列输入自动发出）；原生 CAS 不注入冲突（R28 基线）

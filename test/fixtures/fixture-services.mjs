@@ -968,6 +968,9 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
           }
           if (['sendGoalCommand', 'pauseGoal', 'resumeGoal'].includes(envelope?.type)) {
             // R28-B：V4 结构化 Goal 命令；不发送 slash 文本。baseRevision/baseLogEpoch 是官方 CAS 字段。
+            // 0.11.2：可注入的命令往返延迟（state.goalLatencyMs）——建模真机单命令几百毫秒的往返，
+            // 让流式 revision 推进与 stale 重发的竞速在受控环境可复现。
+            if (state.goalLatencyMs > 0) await new Promise(resolve => { const timer = setTimeout(resolve, state.goalLatencyMs); timer.unref?.(); });
             const target = tasks.find(t => t.taskId === envelope.sessionId && !t.deleted);
             const reasonCode = state.goalCommandFailure?.(envelope) ?? null;
             const currentRevision = state.goalRevisionFor?.(envelope.sessionId) ?? null;
