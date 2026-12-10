@@ -637,7 +637,7 @@ const deferredSend = async (sessionId, text, ctx, targetSnapshot) => {
   }
   return registerDeferred(sessionId, text, ctx, targetSnapshot);
 };
-// 登记 deferred 句柄（含待发正文，随 operations.json 落盘）；派发器在同会话更早的句柄结算且会话空闲后发出。
+// 登记 deferred 句柄（含待发正文，随 operations.json 落盘）；派发器在会话空闲后按登记先后发出。
 // routing：auto 跟随会话路由落到排队时附会话路由。
 const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null) => {
   const commandId = randomUUID();
@@ -650,7 +650,7 @@ const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null) 
     message: '会话忙，已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id' }, ctx)];
 };
 
-// 派发器：同会话严格按登记先后，前一个句柄结算且会话空闲后才发下一条。
+// 派发器：同会话按登记先后发出，每条都等会话空闲（前台回合结束、无待回答、桌面队列为空）才开始发。
 // 上次发送结果不明（连接处置）时，重试前先核对历史与桌面队列，已送达就归位，绝不重复执行。
 let flushingDeferred = false;
 const flushDeferred = async () => {
@@ -671,7 +671,7 @@ const flushDeferred = async () => {
         waitEngine.markUntracked(next.operation_id, 'stale');
         continue;
       }
-      // 同会话更早的句柄还在等它的回合：严格串行，等它结算
+      // 同会话更早的句柄还在等自己的回合、且没有 waiter 在驱动它（workingOperationIds 不含在驱动条目）：先等它结算
       const blocked = waitEngine.workingOperationIds().some(id => {
         const other = waitEngine.get(id);
         return other?.session_id === sessionId && (other.created_seq ?? 0) < (next.created_seq ?? 0);
