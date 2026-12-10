@@ -54,14 +54,14 @@ export const TOOLS = [
   },
   {
     name: 'zcode_send_message',
-    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。mode=send 需会话空闲；queue 排队（hub 传输下由 hub 排队：回执 delivery=deferred，会话空闲后自动发出，等同一 operation_id 即可）；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送。每次受理都返回稳定 operation_id 句柄：推荐 wait_seconds: 0 + zcode_wait(operation_id) 等待本次执行结束——长任务单次等待挂满全程（上限默认 3 小时），不要用重复发送、反复读会话或 sleep+轮询代替等待。发送失败回执：upstream-reconnecting（未送达，稍后重试）、send-unconfirmed（发送期间连接切换，带 command_id：先用 zcode_read_session 核对是否已有该输入的用户行，确认未送达再重发）、awaiting-input（先代答再发送）。桌面把输入排进自己的队列时回执附 queue 摘要，队列已暂停时附 warning。',
+    description: '把一条消息发进 ZCode 的已有对话（由桌面 ZCode 自己的运行时执行）。省略 mode（或 auto，推荐）跟随会话自己的设置：空闲→立即发送；忙→会话设为「引导」则插话、设为「队列」则排队；回执的 mode 是实际投递方式，routing 是会话自己的路由。显式指定：send 需会话空闲；queue 排队（hub 传输下由 hub 排队：回执 delivery=deferred，会话空闲后自动发出，等同一 operation_id 即可）；guide 在回合进行中插话。会话正等待交互回答时返回 awaiting-input 并附上 pending 列表，先代答再发送；桌面队列里还有未发出的排队输入时返回 desktop-queue-pending，按 hint 处理后重发。每次受理都返回稳定 operation_id 句柄：推荐 wait_seconds: 0 + zcode_wait(operation_id) 等待本次执行结束——长任务单次等待挂满全程（上限默认 3 小时），不要用重复发送、反复读会话或 sleep+轮询代替等待。发送失败回执：upstream-reconnecting（未送达，稍后重试）、send-unconfirmed（发送期间连接切换，带 command_id：先用 zcode_read_session 核对是否已有该输入的用户行，确认未送达再重发）、awaiting-input（先代答再发送）。桌面把输入排进自己的队列时回执附 queue 摘要，队列已暂停时附 warning。',
     inputSchema: {
       type: 'object',
       required: ['session_id', 'text'],
       properties: {
         session_id: { type: 'string', description: '目标 ZCode 会话 ID' },
         text: { type: 'string', description: '要发送的消息内容' },
-        mode: { type: 'string', enum: ['send', 'queue', 'guide'], description: '投递方式，默认 send；queue 排队（hub 传输下由 hub 排队，会话空闲后自动发出）；guide 是回合中插话（其 operation_id 只等「插话后到下一条输入前」的回合尾部）' },
+        mode: { type: 'string', enum: ['auto', 'send', 'queue', 'guide'], default: 'auto', description: '投递方式。省略或 auto（推荐）：跟随会话自己的设置——空闲时立即发送；忙时按会话的「交互行为」设置插话（引导）或排队（队列；hub 传输下由 hub 排队，会话空闲后自动发出）。显式 send 需会话空闲；queue 排队；guide 是回合中插话（其 operation_id 只等「插话后到下一条输入前」的回合尾部）' },
         wait_seconds: { type: 'integer', description: '发送后最多等多少秒让 ZCode 回复，0 表示不等（仍可用 zcode_wait 续等），最大 300' },
         device: { type: 'string', description: '可选：目标设备 device_ref / 完整 device_mid / 完整 device_sid（用 zcode_list_devices 查看）；省略则用本实例 select 的设备或 transport 默认' },
       },
@@ -191,7 +191,7 @@ export const TOOLS = [
 export const SERVER_INSTRUCTIONS = [
   'zcode-bridge drives ZCode desktop conversations.',
   'To run a task: zcode_send_message(wait_seconds: 0) returns operation_id; then zcode_wait(operation_id, timeout_ms: 10800000) blocks until the task finishes (completed / input_required / failed / cancelled). One call waits the whole task.',
-  'Never poll with sleep + zcode_read_session and never resend because a reply is slow. On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On busy, resend with mode "queue".',
+  'Never poll with sleep + zcode_read_session and never resend because a reply is slow. Omit mode: delivery follows the session (idle: sent now; busy: steer when the session is set to guide, otherwise queued by the hub and sent when idle). On input_required, answer with zcode_resolve_interaction then zcode_wait the same operation_id. On desktop-queue-pending, have the user send or clear the queued inputs in ZCode, then resend.',
   'completed means the triggered turn ended AND no in-flight work this task left behind (background shells / subagents / active goal); status=working with checkpoint=background-running, or status=stalled, means keep waiting or nudge the session with a short message — resume with the same operation_id, never resend. status=stalled with stall_reason=queue-held / queue-stuck means the queued input has not started (follow hint, then resume the same operation_id); failed with last_error.code=queued-input-dropped means it never ran and must be resent. Interjections into a running turn (UI messages or guide) never end the turn.',
   'Multiple devices: zcode_list_devices first, identify a machine by display_name, then pass its device_ref (or full device_mid / device_sid) as the per-call device argument — or switch the instance default once with zcode_select_device. Names/aliases are never routing keys. zcode_wait binds to the handle\'s device: omit device, or pass the same device as the send.',
   'zcode_rename_device sets a display alias only (never a routing key); zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',

@@ -26,6 +26,8 @@ export function buildConversationSnapshot(sessionId, {
   backgroundWorks = [],
   subagents = { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
   goal = null,
+  // 会话自己的输入路由（官方 computeInputRouting 的结果）；缺省 startNow
+  inputRouting = null,
 } = {}) {
   const running = phase === 'running';
   const allowed = { allowed: true };
@@ -54,7 +56,7 @@ export function buildConversationSnapshot(sessionId, {
       pauseGoal: running ? allowed : { allowed: false, reasonCode: 'noGoal' },
       resumeGoal: running ? allowed : { allowed: false, reasonCode: 'noGoal' },
     },
-    inputRouting: { mode: 'startNow' },
+    inputRouting: inputRouting ?? { mode: 'startNow' },
     meta: { title, titleSource: 'generated' },
     config: {
       modelSelection: { providerId: provider, modelId: model, options: { reasoningLevel: thought } },

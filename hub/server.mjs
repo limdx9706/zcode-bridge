@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { createSessionService } from '../lib/session-service.mjs';
+import { createSessionService, resolveAutoRoute } from '../lib/session-service.mjs';
 import { desktopCompatibility } from '../lib/compat.mjs';
 import { summarizeMessage } from '../lib/terminal.mjs';
 import { Upstream, PRIORITY } from './upstream.mjs';
@@ -24,7 +24,7 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.9.6';
+const VERSION = '0.9.7';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -584,9 +584,16 @@ const handleSend = (sessionId, body, role, ctx) => {
     };
     // R25-D：MCP/CLI（codex 角色）的 queue 由 hub 排队——桌面队列不持久化，且 4.2.0 实测不自动消费
     // 远程排队输入（任务不执行，旧实现还会凭别的回合的回复结算 completed）。手机页保持桌面队列。
-    if (role === 'codex' && body?.mode === 'queue') return deferredSend(sessionId, text, ctx, targetSnapshot);
+    // 省略 mode = auto：跟随会话自己的输入路由（空闲立即发；忙时按会话「交互行为」设置插话或排队）
+    const requestedMode = ['auto', 'send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'auto';
+    if (role === 'codex' && requestedMode === 'queue') return deferredSend(sessionId, text, ctx, targetSnapshot);
+    if (role === 'codex' && requestedMode === 'auto') {
+      const route = await routeAuto(sessionId, ctx);
+      if (route.error) return [200, withDeviceReceipt(route.error, ctx)];
+      if (route.defer) return deferredSend(sessionId, text, ctx, targetSnapshot, route.state);
+    }
     const submitted = await call(environment => service.submitSend(environment, {
-      session_id: sessionId, text, mode: ['send', 'queue', 'guide'].includes(body?.mode) ? body.mode : 'send',
+      session_id: sessionId, text, mode: requestedMode,
       wait_seconds: 0, target: ctx.ref, // 句柄登记所属目标：续等时按原目标路由（设备/窗口隔离，W05）
       target_snapshot: targetSnapshot,
     }));
@@ -600,9 +607,22 @@ const handleSend = (sessionId, body, role, ctx) => {
     }
     return [200, withDeviceReceipt({ ok: true, session: submitted.session, mode: submitted.mode, ack: submitted.ack,
       reply, inputId: submitted.inputId, operation_id: submitted.operation_id,
+      ...(submitted.routing !== undefined ? { routing: submitted.routing } : {}),
       delivery: submitted.delivery ?? null, ...(submitted.queue ? { queue: submitted.queue } : {}),
       ...(submitted.warning ? { warning: submitted.warning } : {}) }, ctx)];
   })();
+};
+
+// auto：先读一次权威状态，路由判定见 resolveAutoRoute（队列模式的会话在忙时由 hub 排队）。
+const routeAuto = async (sessionId, ctx) => {
+  const call = callFor('codex', ctx);
+  let state = null;
+  try {
+    if (ctx.up.connected || (await ensureUpstream(ctx))) {
+      state = await call(environment => service.state(environment, { session_id: sessionId }));
+    }
+  } catch { state = null; }
+  return { ...resolveAutoRoute(state), state: state?.ok === true ? state : null };
 };
 
 // ---------- R25-D：hub 侧排队（codex 角色的 mode=queue）----------
@@ -610,11 +630,13 @@ const handleSend = (sessionId, body, role, ctx) => {
 // 句柄（含待发正文）随 operations.json 落盘，hub 重启后继续派发；同一 commandId 重试，桌面按 sourceCommandId 幂等。
 const isIdleState = state => state?.ok === true && (state.activeWorks ?? []).length === 0
   && (state.pending ?? []).length === 0 && !(state.queue?.count > 0);
-const deferredSend = async (sessionId, text, ctx, targetSnapshot) => {
+// knownState：调用方已读过状态（auto 路由）时不再重复读取，回执附会话路由
+const deferredSend = async (sessionId, text, ctx, targetSnapshot, knownState = null) => {
   const call = callFor('codex', ctx);
   let idle = null;
   try {
-    if (ctx.up.connected || (await ensureUpstream(ctx))) {
+    if (knownState) idle = isIdleState(knownState);
+    else if (ctx.up.connected || (await ensureUpstream(ctx))) {
       idle = isIdleState(await call(environment => service.state(environment, { session_id: sessionId })));
     }
   } catch { idle = null; }
@@ -635,6 +657,7 @@ const deferredSend = async (sessionId, text, ctx, targetSnapshot) => {
   console.log(`[defer] op=${operation.operation_id} session=${sessionId} registered`);
   return [200, withDeviceReceipt({ ok: true, session: { sessionId }, mode: 'queue', delivery: 'deferred', reply: null,
     inputId: commandId, operation_id: operation.operation_id,
+    ...(knownState ? { routing: knownState.inputRouting ?? null } : {}),
     message: '会话忙，已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id' }, ctx)];
 };
 

@@ -374,6 +374,11 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
   };
   /** 整体替换快照某顶层字段（官方语义：state.updated = 字段级整体替换，绝不深合并）。 */
   state.updateState = (sessionId, patch) => {
+    // 用例显式给出的路由同时记在任务上：订阅建立前推出的增量没有订阅方，首帧快照要与之保持一致
+    if (patch.inputRouting) {
+      const task = tasks.find(item => item.taskId === sessionId && !item.deleted);
+      if (task) task.inputRouting = patch.inputRouting;
+    }
     state.emitConversation?.(sessionId, { kind: 'deltas', deltas: [{ op: 'state.updated', patch }] });
   };
   const controlOf = (phase, extra = {}) => ({
@@ -406,6 +411,7 @@ export function createFixtureChannels({ state, overrides = {}, workspacePathOf =
         backgroundWorks: task?.backgroundWorks ?? [],
         subagents: task?.subagents ?? { revision: 0, childSessionIds: [], running: [], endedTotal: 0 },
         goal: task?.goal ?? null,
+        inputRouting: task?.inputRouting ?? null,
       }),
     }), { deliveryKind, only });
   };

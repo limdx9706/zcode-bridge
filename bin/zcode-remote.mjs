@@ -10,7 +10,7 @@ import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.9.6';
+const VERSION = '0.9.7';
 const HELP = {
   models: 'models [--device 设备ID] [--transport auto|direct|hub]\n列出所选桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--device 设备ID] [--transport auto|direct|hub]\n在所选设备创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -20,7 +20,7 @@ const HELP = {
   'rename-device': 'rename-device --device <ID> --name <名称> [--if-revision N] [--transport auto|direct|hub]\n给设备起别名（hub 作用域或本机 direct 作用域，见回执 scope）。--name \'\' 清除别名；if_revision 乐观锁（冲突报 metadata-conflict 并带当前值）。别名不参与路由——选择设备仍用 ID。',
   list: 'list [--workspace 路径] [--q 标题关键字] [--limit 1..200] [--device 设备ID] [--transport auto|direct|hub]',
   history: 'history --session <sess_ID> [--limit 1..200] [--full] [--state] [--device 设备ID] [--transport auto|direct|hub]\n按完整会话 ID 在所选设备上找工作区并读取，不依赖本地会话数据库。--full 返回原始消息字段；--state 附带待回答交互与是否可停止。',
-  send: 'send --session <sess_ID> --text <内容|-> [--mode send|queue|guide] [--wait 0..300] [--device 设备ID] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。',
+  send: 'send --session <sess_ID> --text <内容|-> [--mode auto|send|queue|guide] [--wait 0..300] [--device 设备ID] [--transport auto|direct|hub]\n--text - 从标准输入读正文。一次只投递一次，失败不会自动重发。\n--mode 省略或 auto：跟随会话设置（空闲立即发；忙时按会话「交互行为」设置插话或排队）。',
   archive: 'archive --session <sess_ID> [--session …] [--unarchive] [--device 设备ID] [--transport auto|direct|hub]\n批量归档会话（可重复 --session）；--unarchive 取消归档。需要 hub 传输。',
   pin: 'pin --session <sess_ID> [--unpin] [--device 设备ID] [--transport auto|direct|hub]\n置顶/取消置顶会话。需要 hub 传输。',
   stop: 'stop --session <sess_ID> [--device 设备ID] [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
