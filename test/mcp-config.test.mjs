@@ -152,3 +152,126 @@ test('P4 通用：未知客户端拒绝；坏 JSON 不改写；preview 不落盘
   assert.equal(fs.existsSync(path.join(homeDir, '.cursor', 'mcp.json')), false, 'preview 不写文件');
   assert.equal(preview.entry.command, base.command);
 });
+
+// env 与行尾：mcp-config --apply 曾把 env 写成 JSON 冒号形式（非法 TOML，Codex 报 invalid
+// configuration）；CRLF 文件里键行正则不匹配导致键重复；用户已有的 inline env 键被整行覆盖。
+const withEnv = { ...base, client: 'codex', env: { ZCODE_REMOTE_HOME: 'C:\\Users\\me\\.ydt\\zcode-remote' } };
+const ENV_LINE = /^env = (.*)$/m;
+
+test('codex（TOML）：env 写 inline 表——键值用 =，重跑幂等', async t => {
+  const { homeDir, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const first = applyMcpConfig({ ...withEnv, homeDir });
+  assert.equal(first.changed, true);
+  const line = read(homeDir, path.join('.codex', 'config.toml')).match(ENV_LINE)[1];
+  assert.equal(line, '{ "ZCODE_REMOTE_HOME" = "C:\\\\Users\\\\me\\\\.ydt\\\\zcode-remote" }', 'inline 表：键 = 值');
+  assert.equal(/"\s*:/.test(line), false, '不能是 JSON 冒号形式');
+  const second = applyMcpConfig({ ...withEnv, homeDir });
+  assert.equal(second.changed, false, '幂等：无变化不写');
+  assert.deepEqual(second.updatedKeys, []);
+  assert.equal(second.backup, null);
+  assert.deepEqual(second.entry.env, withEnv.env);
+});
+
+test('codex（TOML）：用户已有的 inline env 键保留并合并；曾误写的 JSON 冒号形式被修好', async t => {
+  const { homeDir, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const file = path.join(homeDir, '.codex', 'config.toml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    '[mcp_servers.zcode_bridge]',
+    'command = "/old/node"',
+    'args = ["/old.mjs", "mcp"]',
+    'env = {"MY_KEY":"keep","ZCODE_REMOTE_HOME":"old"}',
+    '',
+  ].join('\n'));
+  const first = applyMcpConfig({ ...withEnv, homeDir });
+  assert.equal(read(homeDir, path.join('.codex', 'config.toml')).match(ENV_LINE)[1],
+    '{ "ZCODE_REMOTE_HOME" = "C:\\\\Users\\\\me\\\\.ydt\\\\zcode-remote", "MY_KEY" = "keep" }', '我们的键更新，用户键原值带回');
+  assert.deepEqual(first.entry.env, { ...withEnv.env, MY_KEY: 'keep' });
+  const second = applyMcpConfig({ ...withEnv, homeDir });
+  assert.equal(second.changed, false, '修好后重跑幂等');
+});
+
+test('codex（TOML）：CRLF 文件——键行被替换而不是重复，行尾保持，幂等', async t => {
+  const { homeDir, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const file = path.join(homeDir, '.codex', 'config.toml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    'model = "gpt-5.3"',
+    '',
+    '[mcp_servers.zcode_bridge]',
+    'command = "/old/node"',
+    'args = ["/old.mjs", "mcp"]',
+    'env = { "MY_KEY" = "keep" }',
+    '',
+    '[profiles.fast]',
+    'model = "gpt-5-mini"',
+    '',
+  ].join('\r\n'));
+  const first = applyMcpConfig({ ...withEnv, homeDir });
+  assert.equal(first.changed, true);
+  const next = read(homeDir, path.join('.codex', 'config.toml'));
+  assert.equal((next.match(/^command = /gm) ?? []).length, 1, 'command 不重复');
+  assert.equal((next.match(/^args = /gm) ?? []).length, 1, 'args 不重复');
+  // 缺的键插在段首，已有键原位替换；逐行检查，不依赖键顺序
+  for (const expected of [
+    '[mcp_servers.zcode_bridge]',
+    'command = "/usr/bin/node"',
+    'args = ["/opt/bridge/bin/zcode-remote.mjs","mcp","--transport","hub"]',
+    'tool_timeout_sec = 10800',
+    'env = { "ZCODE_REMOTE_HOME" = "C:\\\\Users\\\\me\\\\.ydt\\\\zcode-remote", "MY_KEY" = "keep" }',
+    '[profiles.fast]',
+    'model = "gpt-5-mini"',
+  ]) assert.equal(next.split('\r\n').includes(expected), true, expected);
+  assert.equal(next.replace(/\r\n/g, '').includes('\n'), false, '不混入裸 LF');
+  assert.equal(next.replace(/\r\n/g, '').includes('\r'), false, '不混入裸 CR');
+  assert.equal(applyMcpConfig({ ...withEnv, homeDir }).changed, false, '幂等：无变化不写');
+  // 追加段：新写入的行跟随文件行尾
+  const crlfHome = path.join(homeDir, 'crlf');
+  fs.mkdirSync(path.join(crlfHome, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(crlfHome, '.codex', 'config.toml'), 'model = "gpt-5.3"\r\n');
+  assert.equal(applyMcpConfig({ ...withEnv, homeDir: crlfHome }).changed, true);
+  const appended = read(crlfHome, path.join('.codex', 'config.toml'));
+  assert.match(appended, /\[mcp_servers\.zcode_bridge\]\r\n/);
+  assert.equal(appended.replace(/\r\n/g, '').includes('\n'), false, '不混入裸 LF');
+});
+
+test('codex（TOML）：已有 [mcp_servers.zcode_bridge.env] 子表时合并我们的键，用户键保留，幂等', async t => {
+  const { homeDir, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const file = path.join(homeDir, '.codex', 'config.toml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    '[mcp_servers.zcode_bridge]',
+    'command = "/old/node"',
+    'args = ["/old.mjs", "mcp"]',
+    '',
+    '[mcp_servers.zcode_bridge.env]',
+    'MY_VAR = "keep"',
+    '',
+  ].join('\r\n'));
+  const first = applyMcpConfig({ ...withEnv, homeDir });
+  const next = read(homeDir, path.join('.codex', 'config.toml'));
+  assert.equal(next.includes(`[mcp_servers.zcode_bridge.env]\r\n"ZCODE_REMOTE_HOME" = "C:\\\\Users\\\\me\\\\.ydt\\\\zcode-remote"\r\nMY_VAR = "keep"\r\n`), true,
+    '我们的键写进子表，值加引号，用户键保留');
+  assert.equal(ENV_LINE.test(next), false, '子表存在时不写 inline 表（同时存在是非法 TOML）');
+  assert.equal(applyMcpConfig({ ...withEnv, homeDir }).changed, false, '幂等：无变化不写');
+});
+
+test('codex（TOML）：现有 env 行看不懂时拒绝改写；值里的逗号与数组不误拆', async t => {
+  const { homeDir, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const file = path.join(homeDir, '.codex', 'config.toml');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '[mcp_servers.zcode_bridge]\ncommand = "/old/node"\nargs = []\nenv = { A B }\n');
+  assert.throws(() => applyMcpConfig({ ...withEnv, homeDir }), /不自动改写/, '看不懂的 env 行不动');
+  assert.equal(read(homeDir, path.join('.codex', 'config.toml')).endsWith('env = { A B }\n'), true, '原文件未被破坏');
+  fs.writeFileSync(file, '[mcp_servers.zcode_bridge]\ncommand = "/old/node"\nargs = []\nenv = { LIST = [1, 2], "S,P" = \'a,b\', ON = true }\n');
+  const result = applyMcpConfig({ ...withEnv, homeDir });
+  assert.equal(read(homeDir, path.join('.codex', 'config.toml')).match(ENV_LINE)[1],
+    '{ "ZCODE_REMOTE_HOME" = "C:\\\\Users\\\\me\\\\.ydt\\\\zcode-remote", LIST = [1, 2], "S,P" = \'a,b\', ON = true }');
+  assert.deepEqual(result.entry.env, { ...withEnv.env, LIST: '[1, 2]', 'S,P': 'a,b', ON: true }, '汇报里带上用户保留的键');
+  assert.equal(applyMcpConfig({ ...withEnv, homeDir }).changed, false, '幂等：无变化不写');
+});
