@@ -171,3 +171,93 @@ Windows（工作区 `C:\Users\admin\Desktop\ydt\crash-repro-20261210`，会话�
 - `ZCODE_WAIT_TRACE=1` 在 stderr 输出 `[wait-trace] op=<id>` 的读取起止、分类结论、冷却、blocked 原因（含 R26）、分类 cap 超时；受控 E1 形态（跨片、后台 ≥250 秒、续接回合先工具行再文本行）连续三次 58/74/62ms。真机跨片时延由验收方按该追踪开关定位。
 - 受控目标测试串行 21/21：R29-1 六项、R30 九组、R31-5 六条；独立全量 `npm test` 432/432。
 - 分片预算到点由 `wait` 侧显式冲刷进展再渲染，扫描面指纹始终跟得上最后一次读取。
+
+## 八、验收记录（2026-12-12 03:31–04:25）
+
+代码 `main=4d779c5`（0.11.5）。验收方独立全量 `npm test` 432/432，`NPM_TEST_EXIT=0`。hub 03:54 部署 0.11.5（preflight、rsync、deploy.sh、healthz、release-cleanup 全过），容器环境带 `ZCODE_WAIT_TRACE=1`。下表全部在部署之后用 Codex 原生工具（`zcode_send_message(wait_seconds: 0)` → 单次 `zcode_wait`）测得，时间为北京时间。
+
+| 编号 | 设备 | 场景 | 终结事件 | 等待结果 | 终结后耗时 | 结论 |
+|---|---|---|---|---|---|---|
+| V1 | Mac | 后台 `sleep 120`，单片 | 末条助手行 03:56:56.130 完成 | 03:56:58.449 `completed` | 2.3s | 通过 |
+| V2 | Mac | 等后台的读取节奏（V1 期间） | — | 引擎每 16.4 秒读一次；Mac 设备 106 秒内独占 RPC 共 7 次 | — | 通过 |
+| V3 | Mac | 后台 `sleep 260`，跨 240 秒分片，三次 | 末条助手行完成后 | `completed`，三次分别 2.20s / 2.42s / 1.96s，每次两片共约 269 秒 | ≤2.42s | 通过 |
+| V4 | Mac | 回合已结束、后台工作在跑，结束本会话 `zcode-cli` | 04:13:46.140 退出事件 | `cancelled` + `runtime-interrupted` + `last_error.works`，`settle_path: projection`，`result_partial: true` | 3.15s | 通过 |
+| V5 | Mac | V4 之后同会话发新任务 | 末条助手行 04:14:13.9 完成 | `completed` | 约 1s | 通过 |
+| V6 | Mac | 前台 `ping -c 95` 进行中结束本会话 `zcode-cli` | 04:16:07.906 退出事件 | `cancelled` + `runtime-interrupted` | 10.6s | 不通过（见 R31-2a） |
+| V7 | Windows | 前台回合进行中结束本会话的 `zcode-runtime-host.exe` | 04:20:23.740 退出事件 | `cancelled` + `runtime-interrupted`，`settle_path: projection`，`result_partial: true` | 3.34s | 通过 |
+| V8 | Windows | V7 之后同会话发新任务 | 末条助手行 04:20:44.8 完成 | 04:20:46.169 `completed` | 1.4s | 通过 |
+| V9 | Windows | 回合已结束、后台工作在跑，结束本会话的宿主 | 04:23:01.312 退出事件 | `cancelled` + `runtime-interrupted` + `last_error.works` | 3.35s | 通过 |
+| V10 | Windows | V9 之后同会话发新任务 | — | `completed` | — | 通过 |
+
+V3 的追踪（节选，`[wait-trace]`）：第一片在等后台里每 16.5 秒读一次，240 秒到点回 `working`；第二片开始 1.5 秒读到仍在等后台，冷却 15 秒；续接回合的帧到达后冷却只等了 1.9 秒就放行，读取 1.7 秒、分类落定。
+
+```
+[wait-trace] op=op_7e18969a… t=240000ms cooldown ms=2653 planned=2653 frames=18
+[wait] op=op_7e18969a… budget=240000ms status=working timed_out=true elapsed=240023ms result_at=-
+[wait-trace] op=op_7e18969a… t=2ms read-start kind=normal timeoutMs=239999
+[wait-trace] op=op_7e18969a… t=20065ms cooldown ms=1931 planned=14999 frames=18
+[wait-trace] op=op_7e18969a… t=26569ms read-start kind=normal timeoutMs=213431
+[wait-trace] op=op_7e18969a… t=28249ms classify path=loop ms=1 cap=2000 verdict=settled source=subscription
+[wait] op=op_7e18969a… budget=240000ms status=completed timed_out=false elapsed=28301ms result_at=1797019327905
+```
+
+V4 的追踪：退出事件 152 毫秒后被认领，退出后的读取按 3 秒短上限超时，随即按退出前的投影结算。
+
+```
+[wait-trace] op=op_dd4b68fe… t=95056ms cooldown ms=14960 planned=14999 frames=51
+[wait-trace] op=op_dd4b68fe… t=95058ms read-start kind=exit timeoutMs=3000
+[wait-trace] op=op_dd4b68fe… t=98058ms read-end kind=exit ms=3000 result=timeout
+[wait] op=op_dd4b68fe… status=cancelled timed_out=false elapsed=98102ms result_at=1797020029293 settle_path=projection partial=true
+```
+
+V6 的追踪：退出事件 128 毫秒后被认领，但证据不具决定性，退出后的读取连做三次（超时、超时、第三次成功）才分类落定。
+
+```
+[wait-trace] op=op_adc90eea… t=97128ms read-start kind=exit timeoutMs=3000
+[wait-trace] op=op_adc90eea… t=100128ms read-end kind=exit ms=3000 result=timeout
+[wait-trace] op=op_adc90eea… t=100930ms read-start kind=exit timeoutMs=3000
+[wait-trace] op=op_adc90eea… t=103930ms read-end kind=exit ms=3000 result=timeout
+[wait-trace] op=op_adc90eea… t=105291ms read-start kind=exit timeoutMs=3000
+[wait-trace] op=op_adc90eea… t=107591ms read-end kind=exit ms=2300 result=ok rows=60
+[wait-trace] op=op_adc90eea… t=107617ms classify path=after-exit verdict=settled source=subscription r26=false
+[wait] op=op_adc90eea… status=cancelled timed_out=false elapsed=107663ms result_at=1797020178523
+```
+
+V6 这一轮驱动从头到尾没有读过历史：等待开始时回合已经在跑，门控按投影等帧，零读取。回执里也没有 `settle_path`。
+
+纯 direct 传输（不带 hub 配置的独立 `ZCODE_REMOTE_HOME`）在 Mac 真机上的情况单列：修复前的代码（`fafe169`）等后台时挂满 240 秒不结算；0.11.5 在 15 秒冷却后的第一次读取瞬间失败，连失三次回 `unknown` / `upstream-unreachable`（23.8 秒）。另外两次纯 direct 的 `zcode_send_message` 回了 `device-offline` / `upstream-reconnecting`，但消息实际已送达并执行。这三项没有定位，不在本轮结论内，见第十节。
+
+## 九、返工要求 R31-2a（必须）
+
+### 现象
+
+Mac 上前台回合进行中运行时退出，结论正确但要 10.6 秒才返回（V6）。同一形态在 Windows 上 3.34 秒（V7）。
+
+### 原因
+
+- `captureExitEvidence()` 用 `started = inputFound || entry.input_created != null` 判断本输入是否已经起跑。这两个量都只在读过历史之后才成立。调用方的等待片开始时回合已经在跑，门控按投影等帧、整片零读取，两者都是假。
+- `started` 为假时投影分支直接返回 `unknown`（“本输入尚未进入历史时不做结论”）。可这里输入早已被受理、回合也已被门控看到在跑。
+- `settleAfterExit()` 对 `unknown` 只能去读历史：读取超时算 `readFailed`，退避后重试，直到第三次读成功才走 `classifyAfterExit()`。运行时刚退出时桌面恰好不响应，于是 3 秒 + 3 秒 + 2.3 秒。
+- 同一段逻辑里 `ended` 的判据是 `_sawLivePhase || 静默戳`。运行时退出时桌面的快照里 `activeWorks` 已清空、相位还没标成中断，见过运行中会被判成 `ended`；这次因为 `started` 为假先落到了 `unknown`，否则读取超时后会按 `completed` 结算。
+
+### 要求
+
+1. “本输入是否起跑”改用不依赖本轮读取的事实：句柄已确认受理（发送回执 accepted），且门控见过本次回合在运行（`_sawLivePhase`），即视为已起跑。排队中、尚未送达的句柄仍然不做结论。
+2. 退出前的观察不足以证明回合已完成时，按中断结算。`ended` 只在正面证据下成立：本次回合结束后读到过成功相位，或输出行静默确认。见过运行中、随后工作列表清空而末条助手行未完成，属于被中断。
+3. 证据具决定性时，退出后的读取超时就直接结算，不重试。只有证据确实不足（排队中、尚未起跑）才沿用读取与重试。
+4. 所有 `runtime-interrupted` 回执都带 `settle_path`，包括经分类落定的那一类。
+5. 受控测试补一条：等待开始时回合已在运行（本轮不读历史）→ 运行时退出、退出后的读取挂住 → 5 秒内 `cancelled` + `runtime-interrupted`，`settle_path` 为 `projection` 或 `exit-event`，`result_partial: true`。R31-5 六条、R29-1、R30-3 与全量 `npm test` 保持通过。
+
+### 验收
+
+Mac 原生路径重做 V6：退出事件到返回不超过 5 秒，回执 `cancelled` + `runtime-interrupted` + `settle_path`。V4、V7、V9 各复测一次保持通过。
+
+## 十、遗留
+
+纯 direct 传输在 Mac 真机上的三项现象，均未定位：
+
+- 修复前的代码（`fafe169`）等后台时挂满 240 秒不结算。
+- 0.11.5 等后台 15 秒冷却后的第一次 history 读取瞬间失败，连失三次回 `unknown` / `upstream-unreachable`。
+- `zcode_send_message` 回 `device-offline` / `upstream-reconnecting`，但消息实际已送达并执行，且没有返回 `operation_id`。
+
+复现环境：`ZCODE_REMOTE_HOME` 指向只含 `auth.json`、`codex-token`、`config.json`、`phone-token` 的独立目录，`--transport direct`，`ZCODE_WAIT_TRACE=1`。日常配置走 hub 传输，不受这三项影响。
