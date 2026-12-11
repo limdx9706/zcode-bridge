@@ -6,6 +6,7 @@
 //   ④ 退出后的 readHistory 超过短上限 → 仍按事件结算，result_partial: true
 //   ⑤ 订阅存活、等后台、60 秒零帧 → history 读取不超过 4 次；期间来帧 → 立即读取并结算
 //   ⑥ 冷却期间来帧 → 不等冷却
+//   ⑦ 等待开始时回合已在运行（订阅门控零读取）→ 运行时退出、退出后读取挂住 → 5 秒内按中断结算
 // 慢读取用夹具 ZCodeAgent 通道的 readSession 闸门注入（history 与 detail 的读取来源都是它）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -260,6 +261,41 @@ test('R31-5 ⑤：订阅存活、等后台、60 秒零帧 → history 读取不�
     assert.equal(receipt.status, 'completed', `来帧后立即读取并结算：${JSON.stringify(receipt).slice(0, 300)}`);
     assert.ok(Date.now() - endedAt < 3000, `来帧后 3 秒内结算（实际 ${Date.now() - endedAt}ms）`);
   } finally { await stack.stop(); }
+});
+
+// R31-2a：等待片开始时回合已经在跑——订阅门控按投影等帧，本片不读历史；
+// 起跑事实由「句柄已受理 + 门控见过运行中」给出，退出后的读取挂住也不重试。
+test('R31-2a：等待开始时回合已在运行（本轮不读历史）→ 运行时退出、退出后读取挂住 → 5 秒内 cancelled + runtime-interrupted', async () => {
+  const readGate = withReadGate();
+  const stack = await startControlledStack({ channelsFactory: readGate.channelsFactory, hubEnv: EXIT_READ_ENV });
+  try {
+    stack.state.holdReply = true;
+    const send = await sendThenRun(stack, 'QA_R31_零读取时退出');
+    // 先起一片短等待把订阅建立起来（本片允许读取）；随后主片从门控直接进入等帧。
+    const primed = await post(stack.baseUrl, '/v1/operations/wait', stack.tokens.codex,
+      { operation_id: send.operation_id, timeout_ms: 3000 }, { timeoutMs: 30_000 });
+    assert.equal(primed.status, 'working', JSON.stringify(primed).slice(0, 240));
+    const readsAfterPrime = stack.state.actionCounts.readSession ?? 0;
+
+    const waitPromise = post(stack.baseUrl, '/v1/operations/wait', stack.tokens.codex,
+      { operation_id: send.operation_id, timeout_ms: 60_000 });
+    await sleep(1500);
+    assert.equal(stack.state.actionCounts.readSession ?? 0, readsAfterPrime,
+      '订阅存活、回合运行中：门控等帧期间不读历史');
+
+    readGate.open();
+    const killedAt = Date.now();
+    stack.state.exitRuntime(WORKSPACE, { exitCode: 137, signal: 'SIGKILL', cause: 'r31-zero-read' });
+    const receipt = await waitPromise;
+    const elapsed = Date.now() - killedAt;
+    assert.equal(receipt.status, 'cancelled', `零读取时退出应按中断结算：${JSON.stringify(receipt).slice(0, 400)}`);
+    assert.ok(elapsed < 5000, `退出事件到返回应 ≤5s（实际 ${elapsed}ms）`);
+    assert.equal(receipt.last_error?.code, 'runtime-interrupted');
+    assert.equal(receipt.last_error?.cause, 'r31-zero-read');
+    assert.ok(['projection', 'exit-event'].includes(receipt.settle_path), `settle_path 缺失或异常：${JSON.stringify(receipt).slice(0, 300)}`);
+    assert.equal(receipt.result_partial, true, '退出后的读取挂住：输出可能不完整');
+    assert.ok(readGate.gate.held >= 1, '退出后的读取确实发出并被挂住');
+  } finally { readGate.release(); await stack.stop(); }
 });
 
 test('R31-5 ⑥：冷却期间来帧 → 不等冷却', async () => {

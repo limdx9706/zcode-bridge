@@ -261,3 +261,11 @@ Mac 原生路径重做 V6：退出事件到返回不超过 5 秒，回执 `cance
 - `zcode_send_message` 回 `device-offline` / `upstream-reconnecting`，但消息实际已送达并执行，且没有返回 `operation_id`。
 
 复现环境：`ZCODE_REMOTE_HOME` 指向只含 `auth.json`、`codex-token`、`config.json`、`phone-token` 的独立目录，`--transport direct`，`ZCODE_WAIT_TRACE=1`。日常配置走 hub 传输，不受这三项影响。
+
+## 十一、R31-2a 落地（0.11.5）
+
+- 起跑事实取 `confirmed` 受理 + 门控见过本次回合在运行，或本操作留下过在途工作/回合结束锚点；排队中、尚未送达的句柄仍不做结论。零读取的等待片不再依赖 `inputFound/input_created`。
+- `ended` 只认正面证据：本次回合结束后的成功相位，或输出行静默确认。受控追踪对这一形态给出 `started=true`、`projection={"phase":"completedInterrupted","running":false,"works":0,"held":false,"interrupted":true}`、`ended_positive=false`，按 interrupted 结算。
+- 证据具决定性（held / interrupted / ended）时，退出后的读取超时即按证据结算，不重试；证据不足的排队/未起跑仍走读取与退避。`ZCODE_WAIT_TRACE=1` 新增 `exit-evidence` 行输出相位、工作列表、起跑事实与 ended 判据，并有 `settle-exit decisive=true`。
+- 所有 `runtime-interrupted` 回执都带 `settle_path`：权威投影留底为 `projection`，只有引擎观察或退出事件为 `exit-event`，退出后读取成功为 `history`；经分类落定的一类同样带。
+- 受控新增「等待开始时回合已在运行、本轮零读取 → 运行时退出、退出后读取挂住」一条：5 秒内 `cancelled + runtime-interrupted`，`settle_path=projection`，`result_partial=true`。目标串行 22/22（R31 七条、R29-1 六项、R30 九组），独立全量 `npm test` 433/433。
