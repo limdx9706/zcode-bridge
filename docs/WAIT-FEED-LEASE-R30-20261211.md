@@ -110,3 +110,17 @@ hub 0.11.4 于 21:35 部署（preflight、rsync、deploy.sh、healthz、release-
 - R29-2：ZCode 自己开的 build 会话 `sess_834e49f7-8e42-453c-bde3-ccbb0104fbc4` 里写文件触发审批，`zcode_wait` 自动批准（`allowOnce`）后 31 秒 `completed`，回执 `auto_approved` 列出该审批。
 - R29-3：流式输出的目标上暂停、恢复各 3 次全部 accepted（单次 2.4–4.8 秒，重发 1–3 次）；设目标 → Stop → 目标转为 `paused` → `mode=queue` 的输入以 `startNow` 送达并在 5 秒内 `completed`；`zcode_goal_clear` 受理，读回 `goal: null`；`zcode_goal_get` 回执带 `session.workspace`。
 
+
+### 原生路径复测（2026-12-11 23:47 – 12-12 00:13）
+
+Codex 重启后由 MCP 服务进程（23:42 加载 `main=fafe169`）直接调用工具：`zcode_send_message(wait_seconds: 0)` → 单次 `zcode_wait(timeout_ms: 10800000)`。
+
+| 设备 | 场景 | 结果 |
+|---|---|---|
+| Mac | 后台 `sleep 250`，跨 240 秒分片 | 两片共 301.2 秒，调用方只见一次返回 `completed`；挂等期间订阅未被回收，等待结束闲置满 60 秒后回收 |
+| Mac | 前台回合进行中结束本会话 `zcode-cli` | `cancelled` + `runtime-interrupted`，`verdict_source: subscription`，退出后 30.8 秒返回 |
+| Mac | 中断后的新任务 | `completed`，末条助手行完成后 1.9 秒返回 |
+| Windows | 前台回合进行中结束本会话的 `zcode-runtime-host.exe` | `cancelled` + `runtime-interrupted`，退出后 5.2 秒返回 |
+| Windows | 中断后的新任务 | `completed`，末条助手行完成后 1.0 秒返回 |
+
+订阅在挂等中不再被闲置回收、分片续等对调用方透明，这两项在原生路径上成立。同一轮实测里 Mac 上退出后的结算时延超过 15 秒、等后台期间退出回 `completed`、等后台的读取节奏，三项的证据与修复要求见 docs/WAIT-BG-SETTLE-R31-20261212.md。
