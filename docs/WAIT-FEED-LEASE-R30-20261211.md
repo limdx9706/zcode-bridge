@@ -81,3 +81,32 @@ R29 的夹具与真机用例里，终结事件都发生在等待开始 60 秒内
 
 受控栈把闲置阈值调到 1–2 秒：发任务 → 发起等待 → 等待开始后经过 3 个以上回收周期 → 让任务终结 → 断言同一片内的终态与耗时。真机步骤：会话先 `sleep 90` 再结束自己的运行时进程（Mac 为 `zcode-cli`，Windows 为它的父进程 `zcode-runtime-host.exe`），`zcode_wait` 用 240 秒的单片预算，从结束进程到返回应小于 15 秒。
 
+
+## 七、验收记录（2026-12-11 21:35–21:58）
+
+hub 0.11.4 于 21:35 部署（preflight、rsync、deploy.sh、healthz、release-cleanup 全过）。提交：`89655dc`（R30-1）、`42b059f`（R30-2）、`db27323`（R30-3）、`0206e9f`（R30-4）、`74f1279`（R30-5）、`c928b64`（版本号）。
+
+### 真机
+
+终结事件都发生在挂等开始 90 秒之后；客户端是仓库当前代码起的 stdio MCP，单片预算 240–300 秒。
+
+| 设备 | 场景 | 挂等开始 | 任务终结 | 返回 | 终结后耗时 |
+|---|---|---|---|---|---|
+| Mac 4.2.0 | 后台 `sleep 100` 正常完成 | 21:36:37 | 回合 21:38:36 完成 | `completed`，同一片 | 2.3s |
+| Mac 4.2.0 | 结束本会话的 `zcode-cli` | 21:39:49 | 21:41:58 退出事件 | `cancelled` + `runtime-interrupted` | 11.3s（本机同时在跑全量测试） |
+| Windows 4.2.0 | 后台 `sleep 100` 正常完成 | 21:44:23 | 回合 21:46:27 完成 | `completed`，同一片 | 0.9s |
+| Windows 4.2.0 | 结束本会话的运行时宿主 `zcode-runtime-host.exe` | 21:46:48 | 21:48:47.9 退出事件 | `cancelled` + `runtime-interrupted` | 2.8s |
+
+- hub 侧：`/v1/admin/observe` 的 `waitFeeds` 在挂等 61 秒、71 秒时仍是 `in_use: 1`、`sub_state: live`；hub 日志在挂等期间只有 `[feed] create`，没有 `[feed] evict`；等待结束、闲置满 60 秒后出现 `[feed] evict … reason=idle-expired`。
+- 同一时间其他调用方的两条真实任务（支付运营 05I-10、05I-11）在挂等 135 秒时完成任务并当场结算。修复前的同样时序见第二节 E1–E3。
+
+### 测试
+
+- 验收方独立全量：426/426（1000.0s），`NPM_TEST_EXIT=0`。
+- `test/r30-feed-lease.test.mjs` 与 `test/r29-wait-interrupt.test.mjs` 两个文件并行合跑 4 轮，每轮 15/15。开发侧首轮合跑出现过 1 次失败，用例名没有留下；之后开发侧 6 轮、验收侧 4 轮均未复现，原因未确定。官方入口 `npm test` 是串行跑文件（`--test-concurrency=1`）。
+
+### 同批补齐的 Windows 真机项（R29 遗留）
+
+- R29-2：ZCode 自己开的 build 会话 `sess_834e49f7-8e42-453c-bde3-ccbb0104fbc4` 里写文件触发审批，`zcode_wait` 自动批准（`allowOnce`）后 31 秒 `completed`，回执 `auto_approved` 列出该审批。
+- R29-3：流式输出的目标上暂停、恢复各 3 次全部 accepted（单次 2.4–4.8 秒，重发 1–3 次）；设目标 → Stop → 目标转为 `paused` → `mode=queue` 的输入以 `startNow` 送达并在 5 秒内 `completed`；`zcode_goal_clear` 受理，读回 `goal: null`；`zcode_goal_get` 回执带 `session.workspace`。
+
