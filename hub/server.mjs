@@ -954,11 +954,12 @@ const handleOperationWait = async (body, abortSignal = null) => {
     requestedBudgetMs: Number(body?.timeout_ms) || null, signal: abortSignal });
   // R21：等待路由的可追踪回执——终态、失联、超时片（R30：wait_timed_out 也记，E1 类
   // 「整片挂满预算返回 working」的事后对账依据）、或超出预算 2s 的等待才记日志，
-  // 与 Nginx / MCP 侧按句柄对账
+  // 与 Nginx / MCP 侧按句柄对账。R31-2：运行时退出后的结算带 settle_path / partial 一起记。
   const elapsed = Date.now() - startedAt;
   if (outcome?.status !== 'working' || outcome?.checkpoint || outcome?.wait_timed_out === true
     || elapsed - timeoutMs > 2_000) {
-    process.stderr.write(`[wait] op=${operationId} budget=${timeoutMs}ms status=${outcome?.status ?? 'none'} timed_out=${outcome?.wait_timed_out === true} elapsed=${elapsed}ms result_at=${hubEngine.get(operationId)?.result_at ?? '-'}\n`);
+    const settle = outcome?.settle_path ? ` settle_path=${outcome.settle_path}${outcome.result_partial === true ? ' partial=true' : ''}` : '';
+    process.stderr.write(`[wait] op=${operationId} budget=${timeoutMs}ms status=${outcome?.status ?? 'none'} timed_out=${outcome?.wait_timed_out === true} elapsed=${elapsed}ms result_at=${hubEngine.get(operationId)?.result_at ?? '-'}${settle}\n`);
   }
   return [200, outcome];
 };

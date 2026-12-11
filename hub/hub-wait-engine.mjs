@@ -96,9 +96,12 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
     const targetCtx = getContextByRef(entry.target);
     const feed = feedFor(entry, targetCtx);
     return {
-      readHistory: op => targetCtx.up.callRead(`hist-summ:${op.session_id}`, 20,
+      // R31-2：kind='exit'（运行时退出后的读取）按引擎给的短上限设单任务上限，并换读取键——
+      // callRead 同键合并的在途读可能正是被引擎放弃的那次常规读取（20 秒上限），不能并上去。
+      readHistory: (op, { timeoutMs = null, kind = 'normal' } = {}) => targetCtx.up.callRead(
+        kind === 'exit' ? `hist-exit:${op.session_id}` : `hist-summ:${op.session_id}`, 20,
         environment => service.history(environment, { session_id: op.session_id, limit: 60 }),
-        { timeoutMs: WAIT_READ_HISTORY_TIMEOUT_MS }),
+        { timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : WAIT_READ_HISTORY_TIMEOUT_MS }),
       readState: (op, { budgetMs } = {}) => {
         // R29-1：订阅健康且投影就绪 → 权威视图直接来自订阅投影（零 RPC，不占独占执行位）；
         // 建立/恢复期或投影待复核时回落 attach→detail 权威读取（既有路径）。
