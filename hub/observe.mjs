@@ -28,7 +28,7 @@ export function createObserver({ ringMax = RING_MAX_DEFAULT, now = Date.now } = 
 }
 
 /** 组装 /v1/admin/observe 响应（只读装配；不触发任何业务动作）。 */
-export function assembleObserveReport({ registry, upstreams, broker, bridges, queueStats, observer }) {
+export function assembleObserveReport({ registry, upstreams, broker, bridges, queueStats, observer, waitFeeds }) {
   return {
     at: new Date().toISOString(),
     targets: registry.snapshot(),
@@ -36,6 +36,9 @@ export function assembleObserveReport({ registry, upstreams, broker, bridges, qu
     bridges: bridges(),
     upstreams: upstreams ?? null,
     subscriptions: broker?.observeSubscriptions?.() ?? [],
+    // R30-4：等待引擎的会话订阅观察者（在用计数/闲置时长/帧龄）——与 subscriptions 的上游
+    // 引用对照，诊断「挂等中的订阅是否被回收」这类等待面问题。
+    waitFeeds: waitFeeds ?? [],
     flows: broker?.observeFlows?.() ?? [],
     ledger: broker?.observeLedgerStats?.() ?? { size: 0, settled: 0, pending: 0 },
     process: { rssBytes: process.memoryUsage().rss, pid: process.pid },

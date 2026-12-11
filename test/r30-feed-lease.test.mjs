@@ -206,6 +206,43 @@ test('R30 验收④：等待结束（超时/abort/正常返回）后在用计数
   } finally { await stack.stop(); }
 });
 
+test('R30-4 观测面：observe.waitFeeds 带在用计数/订阅状态/帧龄；[feed] 回收与新建日志、[wait] 超时片日志', async () => {
+  const stack = await startControlledStack({ hubEnv: LEASE_ENV });
+  try {
+    stack.state.holdReply = true;
+    const send = await sendThenRun(stack, 'QA_R30_观测');
+
+    const waitPromise = post(stack.baseUrl, '/v1/operations/wait', stack.tokens.codex,
+      { operation_id: send.operation_id, timeout_ms: 1500 }); // 故意超时：验证 [wait] 超时片日志
+    await sleep(2500); // 订阅建立、挂等中（在用）
+
+    const report = await observe(stack);
+    const feed = (report.waitFeeds ?? []).find(row => row.session_id === SESSION.slice(-8));
+    assert.ok(feed, `observe.waitFeeds 应含本会话：${JSON.stringify(report.waitFeeds ?? []).slice(0, 300)}`);
+    assert.equal(feed.in_use, 1, '挂等中的观察者在用计数为 1');
+    assert.equal(feed.sub_state, 'live', '订阅健康');
+    assert.ok((feed.frames ?? 0) >= 1, `已收到快照帧：${JSON.stringify(feed)}`);
+    assert.equal(feed.idle_ms, 0, '在用期间不闲置');
+    assert.equal(feed.disposed, false);
+
+    const timedOut = await waitPromise;
+    assert.equal(timedOut.wait_timed_out, true);
+    assert.ok(stack.logs().includes('timed_out=true'),
+      `[wait] 应记超时片：${stack.logs().split('\n').filter(l => l.startsWith('[wait]')).join(' | ').slice(0, 300)}`);
+
+    // 条目终态后 sweeper 不再推进（在用真正归零）：闲置满阈值后被回收 → waitFeeds 消失 + [feed] evict 日志
+    stack.state.exitRuntime(WORKSPACE, { exitCode: 1, cause: 'r4-observe-finish' });
+    await sleep(4000);
+    const after = await observe(stack);
+    assert.equal((after.waitFeeds ?? []).some(row => row.session_id === SESSION.slice(-8)), false,
+      `回收后 waitFeeds 不再列出：${JSON.stringify(after.waitFeeds ?? []).slice(0, 200)}`);
+    const feedLogs = stack.logs().split('\n').filter(line => line.startsWith('[feed]'));
+    assert.ok(feedLogs.some(line => /\[feed\] create /.test(line)), `应记订阅新建：${feedLogs.join(' | ').slice(0, 300)}`);
+    assert.ok(feedLogs.some(line => /\[feed\] evict .*reason=idle-expired/.test(line)),
+      `应记订阅回收（含原因）：${feedLogs.join(' | ').slice(0, 300)}`);
+  } finally { await stack.stop(); }
+});
+
 // ---- 单元（真实 broker + 假上游通道）：失效句柄语义 / 运行时换代重建 / 读取抛错归还 ----
 
 /** 假上游通道：call 记录方法名并回 ack；listen 返回注册器（帧源与运行时退出事件可手工投递）。 */

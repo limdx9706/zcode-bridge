@@ -18,6 +18,11 @@ const feedIdleMs = () => {
   return Number.isInteger(raw) && raw > 0 ? raw : 60_000;
 };
 
+// R30-4：订阅回收/新建各记一行（含原因与会话末 8 位）——E1 类「等待片挂到预算耗尽」
+// 的事后对账依据（当时无日志，只能靠桌面日志的订阅时刻反推）。
+const logFeed = (action, entry, detail = '') =>
+  process.stderr.write(`[feed] ${action} session=${String(entry?.session_id ?? '').slice(-8)}${detail ? ` ${detail}` : ''}\n`);
+
 export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {}) {
   // R29-1：会话订阅观察者缓存（目标\0会话 → feed 句柄）。同会话多 waiter / sweeper 与页面消费者
   // 共享同一条上游托管订阅（broker refs 计数）；观察者闲置到期由 sweeper 释放（引用归零向上游退订）。
@@ -45,6 +50,7 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       handle.observeRuntimeExit();
       // 引擎的门控与 readState 都吃「权威投影视图」——挂到句柄上（投影未就绪/待复核返回 null）。
       cached.handle = Object.assign(handle, { view: () => feedViewOf(handle) });
+      logFeed('create', entry, `target=${entry.target ?? '-'} idleMs=${feedIdleMs()}`);
     }
     return cached.handle;
   };
@@ -72,6 +78,8 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       if (cached.lastUsedAt >= cutoff) continue;
       try { cached.handle?.dispose?.(); } catch { /* 已失效 */ }
       feedCache.delete(key);
+      logFeed('evict', { session_id: key.split('\0')[1] },
+        `target=${key.split('\0')[0] || '-'} idleMs=${Date.now() - cached.lastUsedAt} reason=idle-expired`);
     }
   };
   // 按句柄登记目标构造读者（wait 与 sweeper 共用一份路由逻辑）
@@ -217,6 +225,24 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
           logEpoch: typeof raw.logEpoch === 'string' ? raw.logEpoch : null };
       }
       return null;
+    },
+    /** R30-4：等待引擎的订阅观察者列表（admin observe 用；只读、不含正文/令牌）。
+     *  在用计数与闲置时长来自本引擎缓存；订阅状态/帧数/帧龄来自句柄 status。 */
+    feedObservations() {
+      return [...feedCache.entries()].map(([key, cached]) => {
+        const [, sessionId = ''] = key.split('\0');
+        const status = typeof cached.handle?.status === 'function' ? cached.handle.status() : null;
+        return {
+          session_id: sessionId.slice(-8),
+          in_use: cached.inUse,
+          refs: status?.refs ?? 0,
+          sub_state: status?.subState ?? 'none',
+          frames: status?.frames ?? 0,
+          last_frame_age_s: status?.lastFrameAt > 0 ? Math.round((Date.now() - status.lastFrameAt) / 1000) : null,
+          idle_ms: cached.inUse > 0 ? 0 : Math.max(0, Date.now() - cached.lastUsedAt),
+          disposed: status?.disposed ?? false,
+        };
+      });
     },
   };
 }
