@@ -59,6 +59,8 @@ feed(op) -> null | {
 - 恢复窗超时仍不可恢复（上游失联、notOwned 循环）→ 句柄转 `unknown` + `unknown_reason='state-unconfirmed'`（附 `state_unconfirmed_detail`：失联时刻与重试次数），**绝不伪造成 completed**。句柄保留可续等：再次 wait 时 feed 重建成功即恢复事件驱动。
 - hub 重启：句柄已落盘（P3），重启后 sweeper/waiter 以轮询分支驱动，feed 惰性重建（重新解析 workspacePath + 重新订阅），成功后回到事件驱动——延续语义不变。
 
+订阅观察者的在用租约、闲置回收条件、失效句柄语义与运行时换代后的订阅重建，最终口径见 **docs/WAIT-SUBSCRIPTION-LEASE-R30-20261211.md**（0.11.4：在用计数、`ZCODE_WAIT_FEED_IDLE_MS` 可注入阈值、`pendingRebuild` 重订）。
+
 ## 5. 与既有结算语义的关系
 
 - **R18 结算不变式不动**：completed = 回合结束且无在途工作；归属按 sourceCommandId；后台工作（子代理/Goal/后台 shell）继续 hold；插话（R24）、排队输入（R25-B）、hub 延迟输入（R25-D）判定全部沿用，只是数据源从 attach→detail RPC 换成订阅视图（同 schema 同映射，`inspectViewOf` 单一实现，`session-service.inspect` 同步改为复用）。

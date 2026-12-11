@@ -9,7 +9,7 @@ export const TOOLS = [
     name: 'zcode_create_session',
     description: '在指定桌面工作区新建持久会话并发送首条消息。先用 zcode_list_models 获取准确模型 ID；只调用一次，结果未知时先按返回的会话 ID 查询。',
     inputSchema: { type: 'object', required: ['workspace', 'model', 'text'], additionalProperties: false, properties: {
-      workspace: { type: 'string', description: '桌面项目工作区绝对路径' },
+      workspace: { type: 'string', description: '桌面项目工作区绝对路径；必须是该设备上已存在的目录，否则会话里的命令行与 MCP 都起不来（Windows 报 spawn …bash.exe ENOENT，易误判成 Git 路径问题）' },
       model: { type: 'string', description: '模型目录返回的 provider/model 完整标识' },
       effort: { type: 'string', description: '模型目录提供的思考等级，省略时用该模型默认值' },
       text: { type: 'string', description: '首条消息，会立即启动一次模型回复' },

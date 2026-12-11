@@ -65,6 +65,15 @@ is slow — the task was delivered once; resuming is `zcode_wait` on the same ha
 `zcode_list_sessions` with `q` (title keyword) or `workspace` (project path).
 Take `sessionId`. If the user named a session ID (`sess_…`) use it directly.
 
+## Creating a session
+
+`zcode_create_session(workspace, model, text)` opens a fresh conversation and
+fires the first turn. `workspace` must be an **existing directory on the target
+device** (absolute path; Windows paths pass through unchanged). A missing
+directory means the session's command line and MCP servers never start — on
+Windows it reports `spawn …bash.exe ENOENT`, which is easy to misread as a
+Git-for-Windows path problem. Fix the path; Git setup is not involved.
+
 ## When the session is busy
 
 Omit `mode`: delivery follows the session's own interaction setting. Idle means sent

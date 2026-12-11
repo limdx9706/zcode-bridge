@@ -110,7 +110,7 @@ zcode-bridge mcp --transport hub
 | `zcode_read_session` | `history --session sess_ID` | 按完整 ID 解析工作区、唤醒并读取 |
 | `zcode_send_message` | `send --session sess_ID --text 内容` | 追加消息；省略 mode 跟随会话设置（auto），可显式 send / queue / guide |
 | `zcode_list_models` | `models` | 当前可用模型的准确 provider/model ID 和思考等级 |
-| `zcode_create_session` | `create --workspace 路径 --model provider/model --text 首条消息` | 创建持久对话并立即启动首条回复 |
+| `zcode_create_session` | `create --workspace 路径 --model provider/model --text 首条消息` | 创建持久对话并立即启动首条回复；workspace 必须是设备上已存在的目录，否则会话里的命令行与 MCP 都起不来（Windows 报 spawn …bash.exe ENOENT，易误判成 Git 路径问题） |
 | `zcode_resolve_interaction` | `resolve --session sess_ID --interaction 交互ID (--option ID [--option …] \| --text 回答 \| --action accept\|decline\|cancel)` | 回答待处理的提问/审批（pendingInteractions）；答案须在可选项内 |
 | `zcode_list_devices` | `devices` | 全部可访问设备（device_ref / display_name / alias / online_state / is_default / is_selected / connections） |
 | `zcode_rename_device` | `rename-device --device ID --name 名称 [--if-revision N]` | 设备别名（展示用；`--name ''` 清除；hub/direct 各自作用域；不参与路由） |
