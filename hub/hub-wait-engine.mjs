@@ -11,19 +11,25 @@ import { feedViewOf } from '../lib/session-service.mjs';
 export const WAIT_READ_HISTORY_TIMEOUT_MS = 20_000;
 export const WAIT_READ_STATE_SLACK_MS = 5_000;
 
-// R29-1：等待观察者缓存闲置上限——最后一个 waiter 结束后保留 60s（短间隔续等复用同一订阅），过期释放。
-const FEED_IDLE_MS = 60_000;
+// R29-1：等待观察者缓存闲置上限——最后一个使用者结束后保留 60s（短间隔续等复用同一订阅），过期释放。
+// R30-1：闲置阈值可注入（ZCODE_WAIT_FEED_IDLE_MS，默认 60s 不变），受控测试用 1–2s 复现回收周期。
+const feedIdleMs = () => {
+  const raw = Number(process.env.ZCODE_WAIT_FEED_IDLE_MS);
+  return Number.isInteger(raw) && raw > 0 ? raw : 60_000;
+};
 
 export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {}) {
   // R29-1：会话订阅观察者缓存（目标\0会话 → feed 句柄）。同会话多 waiter / sweeper 与页面消费者
   // 共享同一条上游托管订阅（broker refs 计数）；观察者闲置到期由 sweeper 释放（引用归零向上游退订）。
+  // R30-1：inUse = 正在进行的 waitEngine.wait 调用数（调用方等待片与 sweeper 推进片都算）。
+  const feedKeyOf = entry => `${entry.target ?? ''}\0${entry.session_id}`;
   const feedCache = new Map();
   const feedFor = (entry, targetCtx) => {
     const broker = targetCtx?.broker ?? null;
     if (!broker || typeof broker.conversationFeed !== 'function') return null;
-    const key = `${entry.target ?? ''}\0${entry.session_id}`;
+    const key = feedKeyOf(entry);
     let cached = feedCache.get(key);
-    if (!cached) { cached = { handle: null, lastUsedAt: 0 }; feedCache.set(key, cached); }
+    if (!cached) { cached = { handle: null, lastUsedAt: 0, inUse: 0 }; feedCache.set(key, cached); }
     cached.lastUsedAt = Date.now();
     if (!cached.handle) {
       const handle = broker.conversationFeed(entry.session_id, {
@@ -42,9 +48,27 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
     }
     return cached.handle;
   };
+  // R30-1：在用计数。等待调用开始 +1、结束（返回/抛错/abort/预算耗尽）-1，调用方用 try/finally；
+  // R30 缺陷根因即「回收只看 lastUsedAt、不看是否有等待片在用」——挂等中的订阅被闲置回收后，
+  // 已失效句柄冒充健康，投影冻结到预算耗尽。闲置自最后一个使用者结束起算（release 归零时重置）。
+  const acquireFeed = (entry, targetCtx) => {
+    feedFor(entry, targetCtx); // 确保缓存条目存在（无 broker 环境不建条目，返回 null 即纯轮询路径）
+    const cached = feedCache.get(feedKeyOf(entry));
+    if (!cached) return null;
+    cached.inUse += 1;
+    cached.lastUsedAt = Date.now();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      cached.inUse = Math.max(0, cached.inUse - 1);
+      if (cached.inUse === 0) cached.lastUsedAt = Date.now();
+    };
+  };
   const evictIdleFeeds = () => {
-    const cutoff = Date.now() - FEED_IDLE_MS;
+    const cutoff = Date.now() - feedIdleMs();
     for (const [key, cached] of feedCache) {
+      if (cached.inUse > 0) continue; // R30-1：有等待片在用，绝不回收
       if (cached.lastUsedAt >= cutoff) continue;
       try { cached.handle?.dispose?.(); } catch { /* 已失效 */ }
       feedCache.delete(key);
@@ -67,7 +91,7 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
           environment => service.inspect(environment, { session_id: op.session_id, budgetMs: budgetMs ?? null }),
           { timeoutMs: Math.ceil(Number(budgetMs) > 0 ? Number(budgetMs) : WAIT_READ_HISTORY_TIMEOUT_MS) + WAIT_READ_STATE_SLACK_MS });
       },
-      feed: () => feed,
+      feed: () => feedFor(entry, targetCtx), // R30-1：每次取都重解析——drive 逐轮重取时拿到的是当前有效句柄
       // R29-2：句柄回合内的 permission 审批自动批准走 respond（与 zcode_resolve_interaction 同一条命令链）
       resolve: (op, answer) => targetCtx.up.call(10,
         environment => service.respond(environment, { session_id: op.session_id,
@@ -118,8 +142,11 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
           continue;
         }
         const fingerprint = progressFingerprint(entry);
+        // R30-1：推进片同样是在用者——整片持有在用计数，任何结束路径（含读取抛错）经 finally 归还
+        const release = acquireFeed(entry, getContextByRef(entry.target));
         try { await waitEngine.wait(readersFor(entry), operationId, { budgetMs: chunkMs }); }
         catch { /* 读取失败下轮再试 */ }
+        finally { release?.(); }
         const after = waitEngine.get(operationId);
         if (!after || after.state !== 'working') { noProgressCounts.delete(operationId); continue; }
         const lastProgressAt = after._lastProgressAt ?? after.created_at ?? Date.now();
@@ -155,7 +182,11 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       if (!entry) throw Object.assign(new Error(`等待句柄不存在：${operationId}`), { code: 'operation-unknown' });
       // 走到这里的是真实调用方的等待（后台推进器直接调 waitEngine.wait，不经本包装）：
       // 刷新追踪锚点 last_waited_at——「最后一次有人等待起 3 小时无人续等才过期」。
-      return waitEngine.wait(readersFor(entry), operationId, { ...options, callerWait: true });
+      // R30-1：整个等待片期间持有在用计数；`return await` 是刻意的——finally 必须等
+      // 等待真正结束（返回/抛错/abort/预算耗尽）才归还计数。
+      const release = acquireFeed(entry, getContextByRef(entry.target));
+      try { return await waitEngine.wait(readersFor(entry), operationId, { ...options, callerWait: true }); }
+      finally { release?.(); }
     },
     /** P3 后台推进器：周期扫描 working 条目，逐条做一小片合并等待（复用同一 drive/inflight 合并），
      *  终态写回并落盘。返回 stop()；默认间隔 ZCODE_WAIT_SWEEP_MS（默认 5s），计时器 unref 不阻塞退出。

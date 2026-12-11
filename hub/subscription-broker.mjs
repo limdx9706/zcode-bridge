@@ -698,41 +698,56 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
         }
         await feed.subscribing;
       };
+      // R30-1：句柄级失效标记。dispose 只减 feed 引用（feed 可能仍被其他句柄共用），但本句柄
+      // 此后不得再冒充健康——R30 缺陷里 dispose 后 subState 仍是 live、healthy() 仍真，
+      // 等待引擎拿着冻结投影挂等到底。失效语义：healthy()=false、rawState()=null、
+      // viewFresh()=false（feedViewOf 因此返回 null）、waitForChange() 立即返回。
+      let handleDisposed = false;
       const handle = {
-        rawState: () => feed.raw,
-        viewFresh: () => feed.rawFresh,
+        rawState: () => (handleDisposed ? null : feed.raw),
+        viewFresh: () => !handleDisposed && feed.rawFresh,
         healthy: () => {
-          const live = !disposed && feed.subState === 'live' && feed.gen === generation;
-          if (!live && feed.refs > 0 && !disposed && !feed.retryTimer) void refresh();
+          if (handleDisposed || disposed) return false;
+          const live = feed.subState === 'live' && feed.gen === generation;
+          if (!live && feed.refs > 0 && !feed.retryTimer) void refresh();
           return live;
         },
         status: () => ({ subState: feed.subState, generation: feed.gen, brokerGeneration: generation,
           frames: feed.frames, lastFrameAt: feed.lastFrameAt, revision: feed.revision,
-          workspacePath: feed.workspacePath, refs: feed.refs }),
-        lastRuntimeExit: () => feed.lastRuntimeExit,
-        waitForChange: ({ signal = null, timeoutMs = 30_000 } = {}) => new Promise(resolve => {
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            signal?.removeEventListener('abort', finish);
-            feed.waiters.delete(resolve);
-            resolve();
-          };
-          const timer = setTimeout(finish, Math.max(0, Math.min(Number(timeoutMs) > 0 ? timeoutMs : 30_000, 120_000)));
-          feed.waiters.add(resolve);
-          signal?.addEventListener('abort', finish, { once: true });
-        }),
+          workspacePath: feed.workspacePath, refs: feed.refs, disposed: handleDisposed }),
+        lastRuntimeExit: () => (handleDisposed ? null : feed.lastRuntimeExit),
+        waitForChange: ({ signal = null, timeoutMs = 30_000 } = {}) => {
+          if (handleDisposed) return Promise.resolve(); // 已失效：立即返回，不悬挂到超时
+          return new Promise(resolve => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', finish);
+              feed.waiters.delete(resolve);
+              resolve();
+            };
+            const timer = setTimeout(finish, Math.max(0, Math.min(Number(timeoutMs) > 0 ? timeoutMs : 30_000, 120_000)));
+            feed.waiters.add(resolve);
+            signal?.addEventListener('abort', finish, { once: true });
+          });
+        },
         /** 注册运行时退出唤醒（workspaceKey 过滤在本观察者内做）。 */
         observeRuntimeExit() {
+          if (handleDisposed) return;
           feed.wantsRuntimeExit = true;
           runtimeExitHandlers.add(onRuntimeExitPayload);
           ensureRuntimeExitSource();
         },
         /** 建立/重建共享订阅（幂等）；healthy() 在失配时也会自动触发。 */
-        refresh,
+        refresh: async (...args) => {
+          if (handleDisposed) return;
+          return refresh(...args);
+        },
         dispose() {
+          if (handleDisposed) return; // 幂等：重复 dispose 不再减引用
+          handleDisposed = true;
           feed.wantsRuntimeExit = false;
           runtimeExitHandlers.delete(onRuntimeExitPayload);
           wakeAll();
