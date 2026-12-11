@@ -172,7 +172,7 @@ Windows（工作区 `C:\Users\admin\Desktop\ydt\crash-repro-20261210`，会话�
 - 受控目标测试串行 21/21：R29-1 六项、R30 九组、R31-5 六条；独立全量 `npm test` 432/432。
 - 分片预算到点由 `wait` 侧显式冲刷进展再渲染，扫描面指纹始终跟得上最后一次读取。
 
-## 八、验收记录（2026-12-12 03:31–04:25）
+## 八、验收记录（第一轮，2026-12-12 03:31–04:25，`main=4d779c5`）
 
 代码 `main=4d779c5`（0.11.5）。验收方独立全量 `npm test` 432/432，`NPM_TEST_EXIT=0`。hub 03:54 部署 0.11.5（preflight、rsync、deploy.sh、healthz、release-cleanup 全过），容器环境带 `ZCODE_WAIT_TRACE=1`。下表全部在部署之后用 Codex 原生工具（`zcode_send_message(wait_seconds: 0)` → 单次 `zcode_wait`）测得，时间为北京时间。
 
@@ -227,7 +227,7 @@ V6 这一轮驱动从头到尾没有读过历史：等待开始时回合已经�
 
 纯 direct 传输（不带 hub 配置的独立 `ZCODE_REMOTE_HOME`）在 Mac 真机上的情况单列：修复前的代码（`fafe169`）等后台时挂满 240 秒不结算；0.11.5 在 15 秒冷却后的第一次读取瞬间失败，连失三次回 `unknown` / `upstream-unreachable`（23.8 秒）。另外两次纯 direct 的 `zcode_send_message` 回了 `device-offline` / `upstream-reconnecting`，但消息实际已送达并执行。这三项没有定位，不在本轮结论内，见第十节。
 
-## 九、返工要求 R31-2a（必须）
+## 九、返工要求 R31-2a（已落地：`62ed2b3`、`0909be4`）
 
 ### 现象
 
@@ -238,7 +238,7 @@ Mac 上前台回合进行中运行时退出，结论正确但要 10.6 秒才返�
 - `captureExitEvidence()` 用 `started = inputFound || entry.input_created != null` 判断本输入是否已经起跑。这两个量都只在读过历史之后才成立。调用方的等待片开始时回合已经在跑，门控按投影等帧、整片零读取，两者都是假。
 - `started` 为假时投影分支直接返回 `unknown`（“本输入尚未进入历史时不做结论”）。可这里输入早已被受理、回合也已被门控看到在跑。
 - `settleAfterExit()` 对 `unknown` 只能去读历史：读取超时算 `readFailed`，退避后重试，直到第三次读成功才走 `classifyAfterExit()`。运行时刚退出时桌面恰好不响应，于是 3 秒 + 3 秒 + 2.3 秒。
-- 同一段逻辑里 `ended` 的判据是 `_sawLivePhase || 静默戳`。如果退出前的快照里 `activeWorks` 已清空而相位还没标成中断（快照内容请用追踪确认），见过运行中会被判成 `ended`，读取超时后按 `completed` 结算。这次因为 `started` 为假先落到了 `unknown`。
+- 追踪确认这一形态下退出前的快照是 `{"phase":"completedInterrupted","running":false}` 或 `{"phase":"running","running":true}`：`started` 为真时证据就是 `interrupted`。同一轮里 `ended` 的判据原是 `_sawLivePhase || 静默戳`，“见过运行中”不足以证明完成，返工改成只认正面证据。
 
 ### 要求
 
@@ -269,3 +269,38 @@ Mac 原生路径重做 V6：退出事件到返回不超过 5 秒，回执 `cance
 - 证据具决定性（held / interrupted / ended）时，退出后的读取超时即按证据结算，不重试；证据不足的排队/未起跑仍走读取与退避。`ZCODE_WAIT_TRACE=1` 新增 `exit-evidence` 行输出相位、工作列表、起跑事实与 ended 判据，并有 `settle-exit decisive=true`。
 - 所有 `runtime-interrupted` 回执都带 `settle_path`：权威投影留底为 `projection`，只有引擎观察或退出事件为 `exit-event`，退出后读取成功为 `history`；经分类落定的一类同样带。
 - 受控新增「等待开始时回合已在运行、本轮零读取 → 运行时退出、退出后读取挂住」一条：5 秒内 `cancelled + runtime-interrupted`，`settle_path=projection`，`result_partial=true`。目标串行 22/22（R31 七条、R29-1 六项、R30 九组），独立全量 `npm test` 433/433。
+
+## 十二、验收记录（R31-2a 返工后，2026-12-12 05:12–05:36）
+
+代码 `main=0909be4`。验收方独立全量 `npm test` 433/433，`NPM_TEST_EXIT=0`。hub 05:12 同版本号强制重部署（`upgrade --yes --force`），下表全部在部署之后用 Codex 原生工具测得。
+
+| 编号 | 设备 | 场景 | 终结事件 | 等待结果 | 终结后耗时 | 结论 |
+|---|---|---|---|---|---|---|
+| F1 | Mac | 前台 `ping -c 95` 进行中结束本会话 `zcode-cli`（重做 V6） | 05:32:00.645 退出事件 | `cancelled` + `runtime-interrupted`，`settle_path: projection`，`result_partial: true` | 3.15s | 通过 |
+| F2 | Mac | 回合已结束、后台工作在跑，结束本会话 `zcode-cli`（复测 V4） | 05:34:06.489 退出事件 | `cancelled` + `runtime-interrupted` + `last_error.works` | 3.15s | 通过 |
+| F3 | Mac | 第一回合成功结束后进等后台，续接回合里前台执行时结束本会话 `zcode-cli` | 05:35:36.297 退出事件 | `cancelled` + `runtime-interrupted` + `last_error.works` | 3.14s | 通过 |
+| F4 | Mac | 中断后同会话发新任务 | — | `completed` | — | 通过 |
+| F5 | Windows | 前台回合进行中结束本会话的宿主（复测 V7） | 05:14:36.454 退出事件 | `cancelled` + `runtime-interrupted`，`settle_path: history` | 3.05s | 通过 |
+| F6 | Windows | 回合已结束、后台工作在跑，结束本会话的宿主（复测 V9） | 05:16:43.614 退出事件 | `cancelled` + `runtime-interrupted` + `last_error.works` | 3.11s | 通过 |
+| F7 | Windows | 中断后同会话发新任务 | — | `completed` | — | 通过 |
+
+F1 的追踪：证据在退出事件后立刻判定为运行中被中断、具决定性；退出后的读取只做一次，按 3 秒短上限超时后直接按投影结算。
+
+```
+[wait-trace] op=op_dee3397f… t=97958ms exit-evidence state=interrupted source=projection started=true works=0 projection={"phase":"running","running":true,"works":0,"held":false,"interrupted":false} …
+[wait-trace] op=op_dee3397f… t=97958ms settle-exit evidence=interrupted source=projection decisive=true
+[wait-trace] op=op_dee3397f… t=97958ms read-start kind=exit timeoutMs=3000
+[wait-trace] op=op_dee3397f… t=100959ms read-end kind=exit ms=3001 result=timeout
+[wait] op=op_dee3397f… status=cancelled timed_out=false elapsed=100999ms result_at=1797024723798 settle_path=projection partial=true
+```
+
+第五节的验收标准逐项对应：1 由 F2、F6 满足；2 由 F1、F5 满足；3 由 V1、V2 满足；4 由 V3 满足；5 由 F4、F7 满足；6 由独立全量与开发侧目标测试 22/22 满足；7 由本轮全部在部署后测得满足。
+
+### 观察（不影响结论）
+
+- F3 的追踪里 `ended_positive=true`：第一回合的成功相位标记在续接回合重新跑起来后没有清掉。这次靠在途工作与运行中的判定排在前面兜住了，真机上退出前的快照也带 `running: true`。加固方向：门控再次看到运行中时清掉该标记，让 `ended` 的正面证据只属于退出前的最后一个回合。
+- F3 的 `last_error.works` 列的是已经结束的后台工作（`Sleep 20 seconds then print go marker`）。续接回合进行中引擎不读历史，消费判定用的还是上一轮的窗口。清单是尽力而为，结论不受影响。
+
+### hub 追踪开关
+
+`/opt/zcode-bridge/hub/.env` 加一行 `ZCODE_WAIT_TRACE=1`，执行 `docker compose -f hub/compose.yml up -d` 重建容器；日志按 `[wait-trace] op=<句柄>` 过滤，事件有 `read-start` / `read-end` / `classify` / `cooldown` / `exit-evidence` / `settle-exit`。用完删掉这一行再重建。本轮验收结束时（05:36）已关闭。
