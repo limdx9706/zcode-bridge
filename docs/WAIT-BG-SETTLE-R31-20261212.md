@@ -179,10 +179,10 @@ Windows（工作区 `C:\Users\admin\Desktop\ydt\crash-repro-20261210`，会话�
 | 编号 | 设备 | 场景 | 终结事件 | 等待结果 | 终结后耗时 | 结论 |
 |---|---|---|---|---|---|---|
 | V1 | Mac | 后台 `sleep 120`，单片 | 末条助手行 03:56:56.130 完成 | 03:56:58.449 `completed` | 2.3s | 通过 |
-| V2 | Mac | 等后台的读取节奏（V1 期间） | — | 引擎每 16.4 秒读一次；Mac 设备 106 秒内独占 RPC 共 7 次 | — | 通过 |
+| V2 | Mac | 等后台的读取节奏（V1 期间） | — | 引擎每 16.4 秒读一次；Mac 设备 101 秒内独占 RPC 共 7 次 | — | 通过 |
 | V3 | Mac | 后台 `sleep 260`，跨 240 秒分片，三次 | 末条助手行完成后 | `completed`，三次分别 2.20s / 2.42s / 1.96s，每次两片共约 269 秒 | ≤2.42s | 通过 |
 | V4 | Mac | 回合已结束、后台工作在跑，结束本会话 `zcode-cli` | 04:13:46.140 退出事件 | `cancelled` + `runtime-interrupted` + `last_error.works`，`settle_path: projection`，`result_partial: true` | 3.15s | 通过 |
-| V5 | Mac | V4 之后同会话发新任务 | 末条助手行 04:14:13.9 完成 | `completed` | 约 1s | 通过 |
+| V5 | Mac | V4 之后同会话发新任务 | 末条助手行 04:14:13.9 完成 | `completed` | 等待开始时已完成 | 通过 |
 | V6 | Mac | 前台 `ping -c 95` 进行中结束本会话 `zcode-cli` | 04:16:07.906 退出事件 | `cancelled` + `runtime-interrupted` | 10.6s | 不通过（见 R31-2a） |
 | V7 | Windows | 前台回合进行中结束本会话的 `zcode-runtime-host.exe` | 04:20:23.740 退出事件 | `cancelled` + `runtime-interrupted`，`settle_path: projection`，`result_partial: true` | 3.34s | 通过 |
 | V8 | Windows | V7 之后同会话发新任务 | 末条助手行 04:20:44.8 完成 | 04:20:46.169 `completed` | 1.4s | 通过 |
@@ -238,7 +238,7 @@ Mac 上前台回合进行中运行时退出，结论正确但要 10.6 秒才返�
 - `captureExitEvidence()` 用 `started = inputFound || entry.input_created != null` 判断本输入是否已经起跑。这两个量都只在读过历史之后才成立。调用方的等待片开始时回合已经在跑，门控按投影等帧、整片零读取，两者都是假。
 - `started` 为假时投影分支直接返回 `unknown`（“本输入尚未进入历史时不做结论”）。可这里输入早已被受理、回合也已被门控看到在跑。
 - `settleAfterExit()` 对 `unknown` 只能去读历史：读取超时算 `readFailed`，退避后重试，直到第三次读成功才走 `classifyAfterExit()`。运行时刚退出时桌面恰好不响应，于是 3 秒 + 3 秒 + 2.3 秒。
-- 同一段逻辑里 `ended` 的判据是 `_sawLivePhase || 静默戳`。运行时退出时桌面的快照里 `activeWorks` 已清空、相位还没标成中断，见过运行中会被判成 `ended`；这次因为 `started` 为假先落到了 `unknown`，否则读取超时后会按 `completed` 结算。
+- 同一段逻辑里 `ended` 的判据是 `_sawLivePhase || 静默戳`。如果退出前的快照里 `activeWorks` 已清空而相位还没标成中断（快照内容请用追踪确认），见过运行中会被判成 `ended`，读取超时后按 `completed` 结算。这次因为 `started` 为假先落到了 `unknown`。
 
 ### 要求
 
