@@ -586,6 +586,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           frames: 0,
           lastFrameAt: 0,
           lastRuntimeExit: null,   // {workspaceKey, exitCode, signal, cause, exitedAt}
+          pendingRebuild: false,   // R30-2：运行时换代——旧运行时上的订阅不再推帧，待重建（重发 subscribe）
           gen: generation,
           subState: 'connecting',  // connecting | live | recovering
           workspacePath,
@@ -634,9 +635,20 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           exitCode: payload?.exitCode ?? null, signal: payload?.signal ?? null,
           cause: payload?.cause ?? null, exitedAt: payload?.exitedAt ?? now(),
         };
+        // R30-2：运行时换代。桌面口径：订阅方收到重启事件必须重发 subscribe——旧运行时上的
+        // 订阅不再推帧。标记待重建：投影立即失权（rawFresh=false，旧快照不再冒充权威），
+        // subState 转 recovering（healthy() 为假，调用方回落权威读取）；重建在 refresh/
+        // buildLease 里先释放旧租约再按有界退避重订（绑定新运行时）。
+        if (feed.subState === 'live') feed.subState = 'recovering';
+        feed.rawFresh = false;
+        feed.pendingRebuild = true;
         wakeAll();
       };
       const buildLease = async () => {
+        // R30-2：待重建时先释放旧租约。旧上游订阅绑定的是已退出的运行时；带着旧订阅走
+        // joinShared 只会复用死条目、永远等不到新帧。先释放（引用归零同步删条目、退订在途）
+        // 再重订——退订与重订在同一上游连接上按序到达，重订出的订阅绑定新运行时。
+        if (feed.pendingRebuild) { feed.pendingRebuild = false; releaseLease(); }
         let wsPath = feed.workspacePath;
         if (!wsPath && typeof resolveWorkspacePath === 'function') {
           wsPath = await resolveWorkspacePath();
@@ -677,7 +689,10 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       const refresh = async () => {
         if (disposed || feed.refs <= 0) return;
         feed.gen = generation;
-        if (feed.subState === 'live' && feed.gen === generation) return;
+        // R30-2：待重建的 feed 不走「健康」捷径——必须走一遍 buildLease（先释放旧租约再重订）。
+        // 重建失败经 catch 的 scheduleRetry 有界退避（1s→10s）；恢复窗由调用方（等待引擎的
+        // feedRecoveryMaxMs）把守，超窗如实返回 unknown/state-unconfirmed。
+        if (feed.subState === 'live' && feed.gen === generation && !feed.pendingRebuild) return;
         if (!feed.subscribing) {
           feed.subscribing = buildLease()
             .then(lease => {
@@ -708,7 +723,9 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
         viewFresh: () => !handleDisposed && feed.rawFresh,
         healthy: () => {
           if (handleDisposed || disposed) return false;
-          const live = feed.subState === 'live' && feed.gen === generation;
+          // R30-2：待重建（运行时换代）不算健康——投影是旧运行时的残影，调用方回落权威读取，
+          // 同时借 healthy() 的自动恢复触发 refresh（有界退避重订）。
+          const live = !feed.pendingRebuild && feed.subState === 'live' && feed.gen === generation;
           if (!live && feed.refs > 0 && !feed.retryTimer) void refresh();
           return live;
         },
