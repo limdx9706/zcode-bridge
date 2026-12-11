@@ -36,7 +36,7 @@
 
 桌面口径：订阅方收到 `onAgentRuntimeExited` 必须重发 subscribe（运行时换了，旧订阅绑定旧运行时）。broker 收到退出事件（按 `workspaceKey` 过滤到本工作区）：
 
-1. **按事件结算当轮等待**：`feed.lastRuntimeExit` 落账（`exitedAt` 供引擎的近期退出门控），引擎按既有两级归属把挂等中的句柄结算为 `cancelled` + `runtime-interrupted`（带 `exitCode/cause`）。结算只依赖事件落账，不依赖重建完成。
+1. **按事件结算当轮等待（0.11.5）**：`feed.lastRuntimeExit` 落账（`exitedAt` 供引擎的近期退出门控），看门一见到事件即唤醒等待、放弃在途读取，退出后的 `readHistory` 用 `ZCODE_WAIT_EXIT_READ_MS`（默认 3 秒）短上限。在途与否只认退出前观察，`last_error.works` 列出被中断工作，回执带 `settle_path=history|projection|exit-event`，读取超时或失败附 `result_partial=true`；句柄结算为 `cancelled` + `runtime-interrupted`（带 `exitCode/cause/exitedAt`）。结算只依赖事件落账，不依赖重建完成；受控栈退出事件到返回 43–70ms。
 2. **标记待重建**：`subState → recovering`、`rawFresh = false`、`pendingRebuild = true`、唤醒全部等待者。此后 `healthy()` = false → 引擎回落轮询分支持续推进，投影不冻结（`rawFresh=false` 与代际检查使视图不被采信）。
 3. **重建**：下一次 `buildLease` 见到 `pendingRebuild` 先**释放旧租约**再重订——broker 的 `subscribeImpl` 对已有订阅是 joinShared（并入既有上游订阅），不先释放会 join 回已死的订阅条目；`unsubscribe` 与新 `subscribe` 同连接按序发出。重建失败走有界退避（1s→10s）。
 4. **超时如实**：超过 `feedRecoveryMaxMs`（30s）仍不可恢复 → 句柄转 `unknown` + `unknown_reason='state-unconfirmed'`（沿用 R29-1 恢复窗语义），绝不伪造成 completed；句柄保留可续等，重建成功即恢复事件驱动。

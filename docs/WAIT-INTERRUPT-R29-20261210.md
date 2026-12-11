@@ -52,6 +52,7 @@ feed(op) -> null | {
 3. **中断归属（两级）**：退出事件（`lastRuntimeExit().exitedAt ≥ 句柄回合起点`）先落账（每轮看到即记），事件与相位增量分帧到达时相位几乎恒先到——结算前让一个 ≤300ms 的**归属拍**等事件补全 `exitCode/cause`；拍按 episode 重置（见到 `running=true` 即清零），上一轮中断的陈旧相位不消耗本轮的等待拍。事件缺席时按**相位归属**兜底：`phase=completedInterrupted` 且本回合见过活相位（`activeWorks` 非空过，排除上episode残留把未起跑的新输入误判）→ 同样记 `last_error.code='runtime-interrupted'`（`cause='session-interrupted'`、`exitCode` 缺省）→ 按 `cancelled` 结算；事件到达的归属带事件里的 `exitCode/cause`。两者 result 都带中断时点前的最后输出（该轮 readHistory 取得）。用户主动 Stop 在相位上与运行时退出同形（completedInterrupted），相位归属统一按 runtime-interrupted/cause=session-interrupted 记账——`cause` 字段区分事件归属与相位归属。
 4. **空证据不结算**：桌面先 ack、回合行后落库（夹具实测 ~120ms）——紧随发送的等待首轮对账可能拿不到本输入的任何行。输入行从未见过（`input_created` 为空）且切片为空 → 不按「空闲相位+无新行」结算 completed，等行出现后按回合证据结算；绝不把发送竞态伪造成完成。
 5. **静默防误判**：feed 健康期间，sweeper 的 no-progress 指纹纳入 feed 活跃计数（每帧递增），且门控挂等推进刷新 `_lastProgressAt`——订阅存活本身就是进展信号，10 分钟静默活任务不会被 `no-progress` 判收。
+6. **最终读取节奏与退出结算（0.11.5）**：对账结算后按 `waiting_on` 设冷却——`background/queue` 用 `backgroundPollMs`（15 秒），`deferred` 取 `min(pollDelay, 5s)`，回到回合内恢复原节奏；冷却期内 `status().frames` 增长即放行读取。订阅等待与轮询都接退出看门：退出事件一到即放弃在途读取，退出后 `readHistory` 用 `ZCODE_WAIT_EXIT_READ_MS`（默认 3 秒）短上限；在途与否只认退出前观察，回执 `last_error.works` 列出被中断工作，`settle_path=history|projection|exit-event`，读取超时或失败附 `result_partial=true`。受控栈退出事件到返回 43–70ms。
 
 ## 4. 断连恢复（有界）
 

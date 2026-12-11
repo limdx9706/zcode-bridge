@@ -76,6 +76,8 @@ background: [ {workId: exec_8a181b69…, status: "running", startedAt: 179700455
 - `backgroundPollMs`（15 秒）只在无订阅的轮询分支里赋给 `pollDelay`（:830–831）。
 - 该分支里 `readState` 取投影、零 RPC（`hub/hub-wait-engine.mjs:93–97`），所以每轮恰好一次 history 读取，约 1.3 秒。0.8 + 1.3 = 2.1 秒，与 E7 的观测一致。
 
+0.11.5 的最终口径：订阅存活分支与轮询分支按等待态统一冷却——`waiting_on=background/queue` 用 `backgroundPollMs`（15 秒），`deferred` 取 `min(pollDelay, 5s)`，回到回合内恢复原节奏。每轮读取后记录 `status().frames`，冷却期内帧数增长立即放行、不等冷却到点；`waitForChange()` 接退出看门，退出事件一到即唤醒。direct feed 同样暴露 `frames/status()`，与 hub feed 契约一致。受控栈 60 秒零帧窗口 history 读取 4 次；来帧后 3 秒内结算，R18-3 的三个回执不变。
+
 ### 未定位项：跨分片的完成结算
 
 E1 的终结发生在第 2 片，片首就处于等后台；续接回合里先有一条 `Read` 工具行、再有一条文本行。E7 是单片、续接回合只有一条文本行，1.8 秒结算。差异来自哪里没有证据，现有日志看不到每轮读取与分类的耗时。
@@ -160,3 +162,12 @@ Mac（会话工作区 `/tmp/r29-accept-ws-20261211`，会话结束的是自己�
 - 等后台的读取节奏：后台 `sleep 120`，用 `GET /v1/admin/observe` 的 `queue.byTarget[<目标>].timing.recent` 与 `waitFeeds` 每 5 秒采样。
 
 Windows（工作区 `C:\Users\admin\Desktop\ydt\crash-repro-20261210`，会话结束的是自己进程链上的 `zcode-runtime-host.exe`）：让会话先只读核对进程链与归属，再在前台执行 `ping -n 96 127.0.0.1 | Out-Null`，然后 `Stop-Process -Id <宿主PID> -Force`。核对条件写成「宿主在当前 shell 的进程链上，且它下面名字是 `ZCode.exe`、命令行含 `app-server` 的进程恰好一个」；`conhost`、`__zcode-plugin-host`、插件自带的 MCP 服务进程都属于该 app-server，不算别的进程。
+
+## 七、落地与实测（0.11.5）
+
+- 等后台期间退出按 `cancelled + runtime-interrupted` 结算，回执带 `last_error.works`；受控栈退出事件到返回：等后台 43ms、前台运行中 70ms。
+- 退出看门放弃在途读取，退出后 `readHistory` 短上限默认 3 秒（`ZCODE_WAIT_EXIT_READ_MS`）；超时或失败按投影/事件结算并标 `result_partial=true`，回执带 `settle_path`。
+- 等后台/排队且零帧的读取冷却 15 秒（订阅存活与轮询分支一致），来帧即放行；受控 60 秒零帧窗口 history 读取 4 次，来帧后 3 秒内结算。
+- `ZCODE_WAIT_TRACE=1` 在 stderr 输出 `[wait-trace] op=<id>` 的读取起止、分类结论、冷却、blocked 原因（含 R26）、分类 cap 超时；受控 E1 形态（跨片、后台 ≥250 秒、续接回合先工具行再文本行）连续三次 58/74/62ms。真机跨片时延由验收方按该追踪开关定位。
+- 受控目标测试串行 21/21：R29-1 六项、R30 九组、R31-5 六条；独立全量 `npm test` 432/432。
+- 分片预算到点由 `wait` 侧显式冲刷进展再渲染，扫描面指纹始终跟得上最后一次读取。
