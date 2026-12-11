@@ -55,13 +55,16 @@ async function startInterruptStack() {
   return stack;
 }
 
-/** 发送后等用户行落历史，再切运行中（会话空闲时 send 才被受理——与生产一致）。 */
+/** 发送后把会话切到运行中，再等用户行落历史（会话空闲时 send 才被受理——与生产一致）。
+ *  相位在受理后立即切换（桌面受理输入即起跑）：验收3 的第二次发送紧跟在一次运行时退出之后，
+ *  此时夹具相位还停在上一次的 completedInterrupted——输入行 120ms 落库、相位 900ms 后才切的
+ *  窗口里，后台推进器若驱动这个新句柄，分类会按会话级的陈旧相位把它结算成 cancelled。 */
 async function sendThenRun(stack, text) {
   const send = await post(stack.baseUrl, `/v1/sessions/${SESSION}/send`, stack.tokens.codex,
     { text, mode: 'send', wait_seconds: 0 });
   assert.equal(send.ok, true, JSON.stringify(send).slice(0, 200));
-  await sleep(900); // 用户行落历史（replyDelayMs 120 + 余量）
   stack.state.setPhase(SESSION, 'running'); // 会话进入运行中（activeWorks 非空）
+  await sleep(900); // 用户行落历史（replyDelayMs 120 + 余量）
   return send;
 }
 
