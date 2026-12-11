@@ -225,7 +225,7 @@ V6 的追踪：退出事件 128 毫秒后被认领，但证据不具决定性，
 
 V6 这一轮驱动从头到尾没有读过历史：等待开始时回合已经在跑，门控按投影等帧，零读取。回执里也没有 `settle_path`。
 
-纯 direct 传输（不带 hub 配置的独立 `ZCODE_REMOTE_HOME`）在 Mac 真机上的情况单列：修复前的代码（`fafe169`）等后台时挂满 240 秒不结算；0.11.5 在 15 秒冷却后的第一次读取瞬间失败，连失三次回 `unknown` / `upstream-unreachable`（23.8 秒）。另外两次纯 direct 的 `zcode_send_message` 回了 `device-offline` / `upstream-reconnecting`，但消息实际已送达并执行。这三项没有定位，不在本轮结论内，见第十节。
+纯 direct 传输的验收不在本节范围内。单终端条件下的结论见 `docs/DIRECT-TERMINAL-R32-20261212.md` 与本文档第十节。
 
 ## 九、返工要求 R31-2a（已落地：`62ed2b3`、`0909be4`）
 
@@ -252,15 +252,15 @@ Mac 上前台回合进行中运行时退出，结论正确但要 10.6 秒才返�
 
 Mac 原生路径重做 V6：退出事件到返回不超过 5 秒，回执 `cancelled` + `runtime-interrupted` + `settle_path`。V4、V7、V9 各复测一次保持通过。
 
-## 十、遗留
+## 十、纯 direct 传输（已定位，修复要求见 R32）
 
-纯 direct 传输在 Mac 真机上的三项现象，均未定位：
+Mac 真机上的三项现象均已定位，证据、根因与修复要求见 `docs/DIRECT-TERMINAL-R32-20261212.md`：
 
-- 修复前的代码（`fafe169`）等后台时挂满 240 秒不结算。
-- 0.11.5 等后台 15 秒冷却后的第一次 history 读取瞬间失败，连失三次回 `unknown` / `upstream-unreachable`。
-- `zcode_send_message` 回 `device-offline` / `upstream-reconnecting`，但消息实际已送达并执行，且没有返回 `operation_id`。
+- 等待期间连接被顶掉后引擎察觉不到：direct 订阅的健康判据与连接状态无关，引擎把「订阅存活」当作进展，挂满预算才返回。
+- 等后台阶段连接被顶掉：三次读取瞬间失败，回 `unknown` / `upstream-unreachable`，同句柄续等可以恢复。
+- 发送遇到顶号或设备短暂离线：回执口径不一，`socket-closed` 是没有提示的裸码；送达的发送都带 `operation_id`，未送达的回执与历史一致。
 
-复现环境：`ZCODE_REMOTE_HOME` 指向只含 `auth.json`、`codex-token`、`config.json`、`phone-token` 的独立目录，`--transport direct`，`ZCODE_WAIT_TRACE=1`。日常配置走 hub 传输，不受这三项影响。
+复现环境：`ZCODE_REMOTE_HOME` 指向只含 `auth.json`、`config.json` 的独立目录，`--transport direct`。hub 运行时它与 direct 互相顶号，单终端实验要先停 hub。脚本在 `tools/direct-repro/`。日常配置走 hub 传输。
 
 ## 十一、R31-2a 落地（0.11.5）
 
