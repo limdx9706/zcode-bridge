@@ -3,7 +3,7 @@
 // P3（0.8.0）：startSweeper 后台推进器——无调用方挂等也把 working 操作推进到终态并落盘
 //（调用方断开重连秒回、tasks/get 与 GET /v1/operations/:id 直读缓存快照）。间隔 ZCODE_WAIT_SWEEP_MS。
 import { waitSweepIntervalMs, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
-import { feedViewOf } from '../lib/session-service.mjs';
+import { feedViewOf, inspectViewOf } from '../lib/session-service.mjs';
 
 // R21：等待引擎读取的单任务上限。引擎 2–15s 就放弃一次读取，但被放弃的 RPC 仍占该目标的独占执行位
 //（attach→detail→detach 是临界区，不能并发），原先要占到默认上限 90s——下一轮读取排在它后面，
@@ -49,7 +49,16 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       });
       handle.observeRuntimeExit();
       // 引擎的门控与 readState 都吃「权威投影视图」——挂到句柄上（投影未就绪/待复核返回 null）。
-      cached.handle = Object.assign(handle, { view: () => feedViewOf(handle) });
+      cached.handle = Object.assign(handle, {
+        view: () => feedViewOf(handle),
+        // R31-1：运行时退出时刻「在途与否」的判据——退出前最后一份权威投影的留底。退出事件到达
+        // 后投影即失权（view() 为 null），在途工作只能从这里或引擎自己的观察判断；broker 无留底
+        //（投影在退出时不权威）或句柄已失效返回 null。
+        preExitView: () => {
+          const raw = typeof handle.preExitState === 'function' ? handle.preExitState() : null;
+          return raw && typeof raw === 'object' ? inspectViewOf(raw) : null;
+        },
+      });
       logFeed('create', entry, `target=${entry.target ?? '-'} idleMs=${feedIdleMs()}`);
     }
     return cached.handle;

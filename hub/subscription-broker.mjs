@@ -586,6 +586,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           frames: 0,
           lastFrameAt: 0,
           lastRuntimeExit: null,   // {workspaceKey, exitCode, signal, cause, exitedAt}
+          preExitRaw: null,        // R31-1：退出前最后一份权威投影（退出事件到达时 rawFresh 才留底；下一次退出覆盖）
           pendingRebuild: false,   // R30-2：运行时换代——旧运行时上的订阅不再推帧，待重建（重发 subscribe）
           gen: generation,
           subState: 'connecting',  // connecting | live | recovering
@@ -635,6 +636,11 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           exitCode: payload?.exitCode ?? null, signal: payload?.signal ?? null,
           cause: payload?.cause ?? null, exitedAt: payload?.exitedAt ?? now(),
         };
+        // R31-1：退出前最后一份权威投影留底——在途与否只认退出前的观察；重启后的运行时已经
+        // 丢掉工作列表，不能据此认为「没有在途工作」。只在投影此刻权威（rawFresh）时留底：
+        // 混入了未建模增量的投影不作为判定依据。重订后的新快照不清除它（新运行时的投影经
+        // raw/rawFresh 提供，留底只对这一次退出负责，下一次退出覆盖）。
+        feed.preExitRaw = feed.rawFresh && feed.raw && typeof feed.raw === 'object' ? feed.raw : null;
         // R30-2：运行时换代。桌面口径：订阅方收到重启事件必须重发 subscribe——旧运行时上的
         // 订阅不再推帧。标记待重建：投影立即失权（rawFresh=false，旧快照不再冒充权威），
         // subState 转 recovering（healthy() 为假，调用方回落权威读取）；重建在 refresh/
@@ -733,6 +739,8 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           frames: feed.frames, lastFrameAt: feed.lastFrameAt, revision: feed.revision,
           workspacePath: feed.workspacePath, refs: feed.refs, disposed: handleDisposed }),
         lastRuntimeExit: () => (handleDisposed ? null : feed.lastRuntimeExit),
+        /** R31-1：最近一次运行时退出之前的权威投影留底（快照同形状；无留底为 null）。 */
+        preExitState: () => (handleDisposed || disposed ? null : feed.preExitRaw),
         waitForChange: ({ signal = null, timeoutMs = 30_000 } = {}) => {
           if (handleDisposed) return Promise.resolve(); // 已失效：立即返回，不悬挂到超时
           return new Promise(resolve => {
