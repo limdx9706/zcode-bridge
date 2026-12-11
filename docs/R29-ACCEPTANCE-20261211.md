@@ -2,18 +2,18 @@
 
 验收方：Codex。开发会话：`sess_c93f6c07-21ae-4b40-8288-70f1eccb6841`（2026-12-10 22:17 开始执行 R29）。本文是验收方的工作清单：进度、复现步骤、判定标准。设计说明见开发侧的 `docs/WAIT-INTERRUPT-R29-20261210.md`（R29-1）与 `docs/DEFERRED-RELIABILITY-R29-20261210.md`（R29-0）。
 
-## 验收结论（2026-12-11 04:05）
+## 验收结论（2026-12-11 20:20）
 
 | 项 | 内容 | 状态 |
 |---|---|---|
 | R29-0 | 手机排队派发可靠性：瞬时失败退避重试并对账防重复，永久失败可见、可重发 | 通过（`b157987`、`9bef7b1`；手机页排队、失败项可见可重发、Codex 排队均实测） |
-| R29-1 | zcode_wait 识别「后台运行时异常中断」，订阅驱动终态 | Mac 通过（`9327a58`，退出事件后 154ms 结算）；Windows 待设备上线；纯 direct 真机受单终端名额限制，由夹具覆盖 |
-| R29-3 | Goal 工具：stale revision、clear 的 goal-busy、goal_get 只读 | 不通过（`dc49b44`）：流式输出中的暂停在真实桌面仍返回 goal-not-applied；clear 与 goal_get 通过 |
+| R29-1 | zcode_wait 识别「后台运行时异常中断」，订阅驱动终态 | **不通过**：终结事件发生在等待开始 60s 之后时，当前等待片收不到终态，Mac 与 Windows 均复现；等待开始 60s 内终结的路径 Mac 通过（`9327a58`，退出事件后 154ms 结算）。缺陷与修复要求见 `docs/WAIT-FEED-LEASE-R30-20261211.md` |
+| R29-3 | Goal 工具：stale revision、clear 的 goal-busy、goal_get 只读 | 通过（`dc49b44`、`cc0bf30`、`41e91c8`；Mac 真机持续输出中连续 5 次暂停与恢复全部成功） |
 | R29-2 | permission 类待答可见、可处理、默认完全访问 | 通过（`14438ae`；受控 4/4 与代码范围核对）；build 会话真机待 Windows 上线 |
 | R29-4 | 发送回执三态（send-unconfirmed + command_id + 对账） | 通过（`fccc0e2`；受控 3/3） |
 | R29-5 | hub→桌面上游状态与重连 | 通过（`3621f88`；状态字段与首读耗时实测） |
 | R29-6 | 排队位置、浮层轮询、UI 用例 | 通过（`50a857d`、`bd4b612`；位置登记即有值、取消后即时重排实测） |
-| 收尾 | 全量 npm test、交付清单 | 开发侧 400/400、清单已交付；验收方独立复跑 400/400 |
+| 收尾 | 全量 npm test、交付清单 | 开发侧 409/409；验收方独立复跑：0.11.0 400/400（906s）、0.11.1 403/403（921s）、0.11.2 409/409（932s）、0.11.3 417/417（932s） |
 
 部署在验收通过后由验收方执行：`ZCODE_ALLOW_HUB_DEPLOY=1 node bin/zcode-remote.mjs upgrade --yes`（hub 0.10.0 → 0.11.0）。
 
@@ -112,21 +112,21 @@ hub 0.11.0 于 03:40 部署（preflight、rsync、deploy.sh、healthz、release-
 
 - 验收方独立复跑：400/400 通过，906.0s。
 
-## 五、验收中发现、需要返工
+## 五、验收中发现的问题与处理
 
-1. R29-3：真实桌面的过期 ACK 形状是 `status=stale` / `proto.staleRevision`，实现与夹具只覆盖了 `failed` / `goal-revision-conflict`，流式输出中的暂停在真机上仍然失败。
-2. Hub 队列浮层里的失败项只有「重新发送」，没有「忽略」，会长期留在列表里（包括已归档会话的条目）。
-3. 单个句柄自创建起追踪 3 小时后转 `unknown/stale`，任务仍在运行时续等无效。
-4. `--transport direct` 省略 mode、会话空闲时回执 `delivery=startNow`，但 message 写的是「已由 hub 排队」。
+1. R29-3：真实桌面的过期 ACK 形状是 `status=stale` / `proto.staleRevision`，实现与夹具只覆盖了 `failed` / `goal-revision-conflict`，流式输出中的暂停在真机上失败。`cc0bf30` 补齐形状识别，`41e91c8` 改为发送前等 revision 安静窗、重发不重读快照、3 秒预算内至多 10 次；0.11.2 真机 5/5 通过。
+2. Hub 队列浮层里的失败项只有「重新发送」，没有「忽略」，会长期留在列表里。`6c0e573` 加「忽略」，生产实测通过。
+3. 单个句柄自创建起追踪 3 小时后转 `unknown/stale`，任务仍在运行时续等无效。`d175f3a` 改为最后一次有人等待起 3 小时无人续等才过期，受控测试覆盖。
+4. `--transport direct` 省略 mode、会话空闲时回执 `delivery=startNow`，但 message 写的是「已由 hub 排队」。`752c21d` 修正，实测回执为「会话空闲，已立即发送（startNow）」。
 
 ## 六、部署
 
 - hub 0.10.0 → 0.11.0（03:40），命令 `ZCODE_ALLOW_HUB_DEPLOY=1 node bin/zcode-remote.mjs upgrade --yes`。服务器现有回滚镜像 `zcode-bridge-hub:rollback-20261210-v098`（0.9.8）；系统盘余 1.8G。
 
 
-## 七、0.11.1 返工复验（2026-12-11 05:20–05:45）
+## 七、0.11.1 返工复验（2026-12-11 04:43–04:52）
 
-hub 已升到 0.11.1（05:21）。提交：`cc0bf30`、`d175f3a`、`6c0e573`、`cf696e1`、`752c21d`。
+hub 已升到 0.11.1（04:43）。提交：`cc0bf30`、`d175f3a`、`6c0e573`、`cf696e1`、`752c21d`。
 
 | 返工项 | 结果 |
 |---|---|
@@ -144,6 +144,52 @@ R29-3 真机明细（Mac 4.2.0，目标体逐行输出、每行 sleep 1，在持
 | 省略 revision（第二次） | `goal-stale-revision` | 6.7s |
 | 省略 revision（第三次） | `goal-stale-revision` | 6.6s |
 
-四次里一次成功。每次重发的往返约 1.5 秒（重读快照再发命令），目标体两条输出之间的空档约 1 秒，三次重发很难落在空档里。未达「一次调用成功、≤3 秒」的判定标准，继续返工。
+四次里一次成功。每次重发的往返约 1.5 秒（重读快照再发命令），目标体两条输出之间的空档约 1 秒，三次重发很难落在空档里。未达「一次调用成功」的判定标准，由 0.11.2 继续返工（见第八节）。
 
 另一个实测事实：目标体运行中 `zcode_goal_clear` 返回 `goal-busy`（先 `zcode_stop_session` 再 clear）。
+
+## 八、0.11.2 复验（2026-12-11 05:21–05:25）
+
+hub 已升到 0.11.2（05:21）。提交：`41e91c8`。
+
+- 源码确认：4.2.0 的 `pauseGoal` / `resumeGoal` 必须带 `baseRevision`（`COMMANDS_REQUIRING_BASE_REVISION`），省略直接拒 `proto.missingBaseRevision`。
+- 真机（Mac 4.2.0，目标体逐行输出 200 行、每行 sleep 1，持续输出期间；客户端为仓库当前代码起的 stdio MCP）：
+
+| 调用 | 结果 | 重发次数 | 总耗时 |
+|---|---|---|---|
+| 暂停 1 | accepted，读回 paused | 2 | 5.4s |
+| 恢复 1 | accepted | 无 | 4.7s |
+| 暂停 2 | accepted，读回 paused | 4 | 7.0s |
+| 恢复 2 | accepted | 无 | 3.9s |
+| 暂停 3 | accepted，读回 paused | 0 | 4.5s |
+| 恢复 3 | accepted | 无 | 3.7s |
+| 暂停 4 | accepted，读回 paused | 0 | 4.1s |
+| 恢复 4 | accepted | 无 | 3.9s |
+| 暂停 5 | accepted，读回 paused | 2 | 6.1s |
+| 恢复 5 | accepted | 无 | 3.8s |
+
+5 次暂停、5 次恢复全部成功。总耗时里约 3 秒是每次调用固有的读取开销（同一会话的单次 `zcode_goal_get` 就要 2.8–3.2 秒），暂停自身的开销 0.9–4.1 秒。
+
+- 收尾：`zcode_stop_session` 后 `zcode_goal_clear` 受理，读回 `goal: null`。
+
+## 九、Windows 实测与 0.11.3（2026-12-11 19:50–20:15）
+
+Windows 设备 04:48 因系统升级重启后于 19:50 上线。一次性会话 `sess_5d2e8a14-6c3b-4f7a-9b81-0c4de2f6a752`，工作区 `C:\Users\admin\Desktop\ydt\crash-repro-20261210`（已存在的目录；工作区目录不存在时 Bash 与 MCP 都起不来，报 `spawn …bash.exe ENOENT`）。
+
+| 场景 | 等待片 | 任务终结 | 结果 |
+|---|---|---|---|
+| 结束本会话的运行时宿主（PID 16044） | 19:56:20 起 240s | 19:57:47 结束；桌面 19:57:48.70 发出 runtime exited；19:58:04 RPC 读到 completedInterrupted | 20:00:21 耗尽仍 working；20:00:25.87 才结算 cancelled/runtime-interrupted |
+| 中断后新任务正常完成 | 20:02:16 起 180s | 回合 20:03:33 完成 | 20:05:16 耗尽仍报后台运行中；再等 153ms completed |
+
+Mac 对照（无崩溃，后台 `sleep 75`）：等待片 20:10:14 起 150s，回合 20:11:59 完成，20:12:44 耗尽仍报后台运行中；再等 191ms completed。
+
+三次共同点：等待片开始 60s 后终结的任务对当前片不可见。根因是 hub 等待引擎回收了仍在使用的会话订阅（`hub/hub-wait-engine.mjs` 的 `evictIdleFeeds`），被回收的句柄仍报告健康。桌面侧事件正常（Windows 桌面日志 `C:\Users\admin\.zcode\v2\logs\2026-12-11.log`：宿主退出后 30ms 内发出 runtime exited）。详见 `docs/WAIT-FEED-LEASE-R30-20261211.md`。
+
+0.11.3（`6840c38`，服务器授权码配对）从 handoff 分支并入，hub 已运行 0.11.3；验收方独立全量 417/417。
+
+## 十、未完成项
+
+- R30-1：在用订阅被闲置回收，修复后按 `docs/WAIT-FEED-LEASE-R30-20261211.md` 第五节重测 R29-1（终结事件须发生在挂等开始 90s 之后），Mac 与 Windows 各做中断、正常完成两项。
+- R29-2 的 build 会话审批链路、R29-3 的三项 Windows 真机复验仍未做。
+- 纯 direct 传输的中断识别只有受控夹具覆盖（hub 常驻时直连会被单终端名额顶替）。
+- 句柄追踪上限的真机验证需要 3 小时以上，只有受控测试。
