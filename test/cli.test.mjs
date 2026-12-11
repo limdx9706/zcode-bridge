@@ -219,7 +219,8 @@ test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路�
   const { mkdtempSync, existsSync, readFileSync, rmSync } = fsSync;
   const home = mkdtempSync(path.join(os.tmpdir(), 'zcode-mcp-cli-'));
   try {
-    const env = { ...baseEnv, HOME: home, ZCODE_REMOTE_HOME: path.join(home, 'creds') };
+    // Windows 上 os.homedir() 取 USERPROFILE 而非 HOME：不一起覆盖就会读写开发者的真实 ~/.codex
+    const env = { ...baseEnv, HOME: home, USERPROFILE: home, ZCODE_REMOTE_HOME: path.join(home, 'creds') };
     const preview = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
     assert.equal(preview.status, 0, preview.stderr);
     const previewOut = JSON.parse(preview.stdout);
