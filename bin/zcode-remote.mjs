@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // 通用 CLI 与旧 zcode-remote 别名。业务和 MCP 共用传输；登录/配对保留原凭据目录。
 import fs from 'node:fs';
+import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { loadAuth, loadLink, localLink, loadHub, saveHub, saveCodexToken, home } from '../lib/auth.mjs';
+import { loadAuth, loadLink, localLink, loadHub, saveHub, saveHubAddress, saveCodexToken, home } from '../lib/auth.mjs';
 import { login } from '../lib/login.mjs';
 import { createBridge, errorResult } from '../lib/bridge.mjs';
 import { runUpgrade, collectUpgradeStatus } from '../lib/upgrade.mjs';
@@ -10,7 +12,7 @@ import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.11.2';
+const VERSION = '0.11.3';
 const HELP = {
   models: 'models [--device 设备ID] [--transport auto|direct|hub]\n列出所选桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--device 设备ID] [--transport auto|direct|hub]\n在所选设备创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -29,7 +31,7 @@ const HELP = {
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
   mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 写入桥启动默认（本进程内全部会话工具的默认设备；不写入任何持久配置）。',
   'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--device 作为启动 args 的真实一部分（--device <ID>）写入条目；ZCODE_REMOTE_HOME 真实写入 env。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/env/工具超时），保留其他配置、env 键与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
-  pair: 'pair --hub <https://hub地址>\n管理 token 从标准输入读取；验证后保存 hub 地址和工具 token。',
+  pair: 'pair --hub <https://hub地址> [--code]\n--code 使用服务器生成的一次性授权码配对；交互终端会提示输入，也支持从标准输入读取。不加 --code 保留原有管理令牌配对方式。',
   upgrade: 'upgrade [--check] [--dry-run] [--yes] [--force] [--allow-downgrade] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → SSH 身份绑定（preflight，远端令牌指纹比对，防部署到错误服务器）→ rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查 → release-cleanup（异常只标注，不改部署结论）。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级，显式 --allow-downgrade 才放行）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--dry-run 预览将变更的文件（rsync -azn --itemize-changes，同版本/降级差异也能预览，不部署）；--yes 跳过交互确认（agent 用，不放行降级）；--force 版本一致但代码不同时强制重部署；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
   'phone-link': 'phone-link\n输出手机端私密登录链接。',
@@ -37,7 +39,7 @@ const HELP = {
 const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n兼容入口：zcode-remote；原凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
 
 function parseArgs(argv) {
-  const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes', '--check', '--force', '--allow-downgrade', '--dry-run']);
+  const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes', '--check', '--force', '--allow-downgrade', '--dry-run', '--code']);
   const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout', '--auto-approve', '--command-id']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
@@ -69,6 +71,7 @@ async function hubRequest(url, token, pathname, { method = 'GET', body } = {}) {
   const response = await fetch(String(url).replace(/\/+$/, '') + pathname, { method, redirect: 'error',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30_000) });
+  if (pathname === '/v1/pair/redeem' && response.status === 404) reject('hub-upgrade-required', '该 Hub 尚不支持授权码配对，请先升级 Hub');
   const data = await response.json();
   if (!response.ok || data.ok === false) reject(data.error || 'hub-request-failed', data.hint || data.message || `hub HTTP ${response.status}`);
   return data;
@@ -99,7 +102,7 @@ async function main() {
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'auto-approve', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'], reconcile: ['session', 'command-id'],
     wait: ['operation', 'timeout-ms'],
-    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
+    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub', 'code'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
   };
   const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'reconcile', 'devices', 'stop', 'archive', 'pin', 'wait', 'rename-device'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
@@ -114,9 +117,33 @@ async function main() {
   }
   if (command === 'pair') {
     if (!args.hub) reject('hub-required', '请用 --hub 指定地址');
+    const url = args.hub.replace(/\/+$/, '');
+    if (args.code) {
+      let parsed;
+      try { parsed = new URL(url); } catch { reject('invalid-hub-url', 'Hub 地址无效'); }
+      if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)))) {
+        reject('invalid-hub-url', '授权码配对需要 HTTPS（仅本机测试可使用 HTTP）');
+      }
+      const previous = loadHub();
+      if (!previous && fs.existsSync(path.join(home(), 'hub.json'))) reject('invalid-hub-config', '现有 Hub 配置无法解析，不会覆盖');
+      if (previous?.url && previous.url.replace(/\/+$/, '') !== url) reject('different-hub-configured', '已有不同 Hub 配置；请先使用单独的 ZCODE_REMOTE_HOME');
+      if (process.env.ZCODE_HUB_URL && process.env.ZCODE_HUB_URL.replace(/\/+$/, '') !== url) reject('different-hub-configured', 'ZCODE_HUB_URL 指向不同 Hub；请先检查环境变量');
+      let code;
+      if (process.stdin.isTTY) {
+        const input = createInterface({ input: process.stdin, output: process.stderr });
+        try { code = (await input.question('粘贴服务器生成的一次性授权码：')).trim(); } finally { input.close(); }
+      } else code = fs.readFileSync(0, 'utf8').trim();
+      if (!/^[A-Za-z0-9_-]{43}$/.test(code)) reject('invalid-pairing-code', '授权码格式不正确');
+      const result = await hubRequest(url, '', '/v1/pair/redeem', { method: 'POST', body: { code } });
+      if (typeof result.token !== 'string' || result.token.length < 32 || /\s/.test(result.token)) reject('no-codex-token', 'Hub 没有返回有效工具令牌');
+      saveHubAddress(url);
+      saveCodexToken(result.token);
+      emit({ ok: true, command, url, codexTokenSaved: true,
+        ...(process.env.ZCODE_HUB_TOKEN && process.env.ZCODE_HUB_TOKEN !== result.token ? { warning: 'ZCODE_HUB_TOKEN 会覆盖刚保存的令牌，请检查该环境变量' } : {}),
+        hint: '接入 MCP：zcode-bridge mcp-config --client codex --transport hub --apply' }); return;
+    }
     const token = fs.readFileSync(0, 'utf8').trim();
     if (token.length < 32 || /\s/.test(token)) reject('invalid-admin-token', '标准输入中的管理 token 无效');
-    const url = args.hub.replace(/\/+$/, '');
     await hubRequest(url, token, '/v1/admin/status');
     const { token: toolToken } = await hubRequest(url, token, '/v1/admin/codex-token');
     if (!toolToken) reject('no-codex-token', 'hub 没有返回工具 token');

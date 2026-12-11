@@ -20,11 +20,12 @@ import { probeRelayDevices } from '../vendor/codex-mobile-bridge/zcode-official/
 import { createTargetStore, validateCredentials } from './target-store.mjs';
 import { createExecutionWait, isOperationId, waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { createHubWaitEngine } from './hub-wait-engine.mjs';
+import { createPairingCodes } from './pairing-codes.mjs';
 import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayName,
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.11.2';
+const VERSION = '0.11.3';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -39,6 +40,7 @@ const PORT = Number(process.env.ZCODE_HUB_PORT) || 18790;
 const ADMIN_TOKEN = process.env.ZCODE_HUB_ADMIN_TOKEN || '';
 const CODEX_TOKEN = process.env.ZCODE_HUB_CODEX_TOKEN || '';
 const PHONE_TOKEN = process.env.ZCODE_HUB_PHONE_TOKEN || '';
+const pairingCodes = createPairingCodes();
 const WEB_DIR = process.env.ZCODE_HUB_WEB || path.join(path.dirname(fileURLToPath(import.meta.url)), 'web-dist');
 const MAX_BODY = 256 * 1024;
 const SESSION_ID = /^sess_[A-Za-z0-9-]{8,}$/;
@@ -1060,9 +1062,19 @@ const server = http.createServer(async (req, res) => {
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /healthz') return send(res, 200, { ok: true });
     if (req.method === 'GET' && !url.pathname.startsWith('/v1/')) return serveStatic(res, url.pathname);
+    if (route === 'POST /v1/pair/redeem') {
+      const body = await readBody(req);
+      if (!pairingCodes.redeem(body.code)) return send(res, 401, { ok: false, error: 'pairing-code-invalid-or-expired' });
+      return send(res, 200, { ok: true, token: CODEX_TOKEN });
+    }
     const role = roleFor(req);
     if (!role) return send(res, 401, { ok: false, error: 'unauthorized' });
     const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : {};
+
+    if (route === 'POST /v1/admin/pair-code' && role === 'admin') {
+      try { return send(res, 200, { ok: true, ...pairingCodes.issue() }); }
+      catch { return send(res, 429, { ok: false, error: 'pairing-capacity' }); }
+    }
 
     if (route === 'GET /v1/admin/status' && role === 'admin') return send(res, ...(await handleAdminStatus()));
     if (route === 'GET /v1/admin/observe' && role === 'admin') {

@@ -71,7 +71,27 @@ zcode-bridge mcp-config --transport direct --format toml
 
 `--transport` 优先于 `ZCODE_TRANSPORT`。调用失败不会自动切换传输或重发消息。direct 按目标（账号+设备+窗口）串行：A 设备的长等待不阻塞 B 设备的读写，元数据/选择/列表操作不占连接队列；同一目标的操作仍串行。不同进程、官方远控网页、常驻 hub 仍共用同一桌面的单终端名额，可能互相替换（`terminal-replaced` 明确返回、不反抢）；不同设备之间并发不受此限制。已有 hub 时建议所有客户端共用 hub。
 
-hub 首次配对，管理 token 从 stdin 输入：
+### 服务器授权码配对（推荐）
+
+先把支持此功能的新版本部署到 Hub；旧 Hub 不支持授权码接口。服务器管理员通过 SSH 在 Hub 服务器运行：
+
+```sh
+docker exec zcode-bridge-hub node hub/pair-code.mjs
+```
+
+命令从容器环境读取管理凭据，显示一次性授权码：**10 分钟内有效，只能使用一次**。把它交给需要接入的电脑；不需要把管理令牌复制到该电脑。Windows PowerShell 或 Mac 终端运行：
+
+```sh
+zcode-bridge pair --hub 'https://your-hub.example' --code
+```
+
+按提示粘贴授权码并回车。它是临时凭据，请只通过可信渠道交付；授权码配对只接受 HTTPS（本机测试允许回环 HTTP）。完成后运行 `zcode-bridge status --transport hub`，再运行 `zcode-bridge mcp-config --client codex --transport hub --apply`。源码使用者可将 `zcode-bridge` 替换为 `node bin/zcode-remote.mjs`。Hub 重启后未使用的授权码失效，可重新生成。
+
+配对得到现有的共享工具令牌；撤销该令牌会影响使用同一令牌的所有客户端，当前不支持单独撤销某台设备。已有不同 Hub 配置时命令会拒绝覆盖，可通过单独的 `ZCODE_REMOTE_HOME` 使用另一套配置。
+
+### 兼容旧版：管理 token 配对
+
+仍可从 stdin 输入管理 token：
 
 ```sh
 zcode-bridge pair --hub 'https://your-hub.example' < /path/to/admin-token
