@@ -68,5 +68,8 @@
 | 等待中断后的续等 | Codex 侧的等待调用被中断，Hub 继续跟到回合结束，任务进入 `ready_for_review`。对话用 `view=wait` 一次调用 4.1 秒取回增量、执行记录、测试结果和 review_id。 |
 | 独立验收 | 对话对照本地提交 `fceb321`、`063dfb8`、全量日志与代码改动时间，`zcode_task_review` 2.7 秒 accepted。Hub 存档的缺项为空，自动压缩状态 accepted。 |
 | 返工测试命令 | 返工单的 `fix.tests` 填任务书已有的 `mvn -o test > /tmp/ydt-record-09c1-full.log 2>&1`，受理并派发为第 3 次执行。 |
-| 回归 | 代码 `abb80c9` 运行 `node --test --test-concurrency=3 test/*.test.mjs`：487 项通过，失败、跳过、取消为 0。`463f76c` 运行 `node --test test/collaboration.test.mjs test/review-workflow.test.mjs test/task-actions.test.mjs test/mcp-tasks.test.mjs`：31 项通过。 |
+| 任务书校验回执 | 真实开发中两次派发被 `invalid-contract` 退回：一次计划步骤缺标题，一次 `interfaces: []`，回执只给出 `missing: ["plan"]`。计划步骤的 files、interfaces 现在接受空列表，`missing` 指到位置。对 Hub 实测：第 1 步文件和接口为空、第 2 步缺标题的任务书返回 `missing: ["plan[1].title"]`，任务未创建。 |
+| 长回合 | `accept-0172-long-turn`（验收会话 `sess_7c38639e-0707-495b-a239-b4888bbc4eea`，仓库 `parking-fee`）：90 条命令逐条调用，共 95 次工具调用，一次调用挂 8.0 分钟。引擎只看得到最近 60 行、输入行已滚出窗口，仍由订阅判定完成：边界漏读 0 次，无 `unknown`，未进入 `tracking_lost`，执行方完成后 1.6 秒结算，证据由分页取回的 95 条执行记录生成。 |
+| 验收回执 | 验收项的 evidence 引用执行记录里的事件时，回执的 `check_gaps` 指到具体引用（Hub 实测 `rows: unknown-evidence ev_…`），`missing` 只列仍需核实的测试。改用 `reviewer:0`、`reviewer:1`（主 Agent 自己复跑测试和核对提交）后 accepted。 |
+| 回归 | 代码 `abb80c9` 运行 `node --test --test-concurrency=3 test/*.test.mjs`：487 项通过，失败、跳过、取消为 0。`463f76c` 运行 `node --test test/collaboration.test.mjs test/review-workflow.test.mjs test/task-actions.test.mjs test/mcp-tasks.test.mjs`：31 项通过。`6f97b28` 运行 `node --test test/collaboration.test.mjs test/review-workflow.test.mjs test/task-actions.test.mjs test/mcp-tasks.test.mjs test/workflow.test.mjs test/device-direct.test.mjs test/mcp-e2e.test.mjs`：51 项通过。 |
 
