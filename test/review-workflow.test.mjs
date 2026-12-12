@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRpcHandler } from '../mcp/server.mjs';
 import { taskStore } from '../lib/collaboration/store.mjs';
@@ -87,7 +87,11 @@ test('MCP reviews a real Git increment, waits for a correction and accepts its t
   };
   const rpc = createRpcHandler({
     call: (name, args) =>
-      name === 'zcode_wait' ? { ok: true, status: 'completed' } : handleTask(store, name, args, services),
+      name === 'zcode_wait'
+        ? { ok: true, status: 'completed' }
+        : name === 'zcode_list_devices'
+          ? { ok: true, devices: [{ device_ref: 'dev-local', display_name: hostname(), is_default: true }] }
+          : handleTask(store, name, args, services),
     receipts: createReceipts({ dir: join(root, 'recall') }),
   });
   const call = async (name, data) => {

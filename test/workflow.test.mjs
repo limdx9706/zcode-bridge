@@ -2,10 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {workflow, completeEvidence, translateReview} from '../mcp/workflow.mjs';
 import {logPath as logPathOf} from '../mcp/test-reports.mjs';
+import {runsHere} from '../mcp/increment.mjs';
+import os from 'node:os';
+// The device this process runs on, as the hub lists it.
+const localDevices=()=>({ok:true,devices:[{device_ref:'dev-local',display_name:os.hostname(),is_default:true}]});
+const remoteDevices=()=>({ok:true,devices:[{device_ref:'dev-remote',display_name:'DESKTOP-REMOTE',is_default:true}]});
 
 test('one submit waits and delivers evidence, optional background, recovery never sends',async()=>{
   const names=[];
   const bridge={async call(name,args){
+    if(name==='zcode_list_devices')return remoteDevices();
     names.push(name);
     if(name==='zcode_task_submit')return {ok:true,task_id:'a',operation_id:'op_x'};
     if(name==='zcode_wait')return {ok:true,status:'completed'};
@@ -44,7 +50,6 @@ test('direct background delivery collects evidence after returning the receipt',
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 test('local increments separate existing edits and include source after large documentation',async t=>{
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'changes-'));
   t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
@@ -59,10 +64,11 @@ test('local increments separate existing edits and include source after large do
   write('existing','mine');
   const bridge={async call(name){
     if(name==='zcode_wait')return {ok:true,status:'completed'};
+    if(name==='zcode_list_devices')return localDevices();
     if(name==='zcode_task_inspect')return {ok:true,evidence:{}};
     write('a.md','a'.repeat(9000));write('query.sql',name);
     git('add','a.md','query.sql');git('commit','-qm',name);
-    return {task_id:'t',ok:true,operation_id:name};
+    return {task_id:'t',session_id:'sess_local',device:'dev-local',ok:true,operation_id:name};
   }};
   const run=async(name,args)=>(await workflow(bridge,'zcode_task_'+name,{task_id:'t',...args},{ready:true})).evidence.increment;
   const first=await run('submit',{contract:{baseline}});
@@ -76,6 +82,7 @@ test('local increments separate existing edits and include source after large do
 test('review waits on the correction and identifies repository unavailable to MCP',async()=>{
   const calls=[];
   const bridge={async call(name,args){
+    if(name==='zcode_list_devices')return remoteDevices();
     calls.push(name);
     if(name==='zcode_task_review')return {task_id:'t',ok:true,operation_id:'retry'};
     if(name==='zcode_wait')return {status:'completed',ok:true};
@@ -99,10 +106,11 @@ test('a redirected test is read from its log, a later source edit makes it stale
   git('add','.');git('commit','-qm','start');
   const baseline={workspace:cwd,head:git('rev-parse','HEAD')};
   const started=Date.now()-3600000;
-  const pack=()=>({ok:true,task_id:'t',operation_id:'op',status:'evidence_incomplete',attempted_at:started,
+  const pack=()=>({ok:true,task_id:'t',session_id:'sess_local',operation_id:'op',status:'evidence_incomplete',attempted_at:started,
     evidence:{missing:['test:'+command],refs:{},failed:{}}});
   const bridge={async call(name,args){
-    if(name==='zcode_task_submit')return {ok:true,task_id:'t',operation_id:'op',status:'running'};
+    if(name==='zcode_list_devices')return localDevices();
+    if(name==='zcode_task_submit')return {ok:true,task_id:'t',session_id:'sess_local',device:'dev-local',operation_id:'op',status:'running'};
     if(name==='zcode_wait')return {ok:true,status:'completed'};
     // The test wrote its log, then the implementer changed the source.
     fs.writeFileSync(log,'[INFO] Tests run: 94, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n');
@@ -138,4 +146,75 @@ test('a redirected test is read from its log, a later source edit makes it stale
   assert.equal(broken.evidence.failed[command].startsWith('log_'),true);
   assert.deepEqual(broken.evidence.missing,[]);
   assert.equal(logPathOf(command),log);
+});
+
+test('runsHere knows a device by the names its own host gave it',async()=>{
+  const host=os.hostname();
+  const hub=devices=>({selectedTransport:()=>'hub',async call(){return {ok:true,devices}}});
+  const renamed={device_ref:'dev-mac',alias:'MacBook',display_name:'MacBook',name_source:'alias',saved_link_name:host,is_default:true};
+  const remote={device_ref:'dev-win',display_name:'DESKTOP-WIN',connections:[{device_sid:'sid-win-2'}]};
+  const relay={device_ref:'dev-relay',original_name:host.replace(/\.local$/,''),display_name:'DESKTOP-RELAY'};
+  // An alias is chosen by the account owner, even when it spells this host.
+  const forged={device_ref:'dev-copy',alias:host,display_name:host,name_source:'alias'};
+  const three=hub([renamed,remote,relay,forged]);
+  assert.equal(await runsHere(three,'dev-mac'),true);
+  assert.equal(await runsHere(three,'dev-relay'),true);
+  assert.equal(await runsHere(three,undefined),true);
+  assert.equal(await runsHere(three,'dev-win'),false);
+  assert.equal(await runsHere(three,'sid-win-2'),false);
+  assert.equal(await runsHere(three,'dev-copy'),false);
+  // A device that is not listed never falls back to the default one.
+  assert.equal(await runsHere(three,'dev-other'),false);
+  // Two default devices leave a call without a device without one target.
+  assert.equal(await runsHere(hub([renamed,{...remote,is_default:true}]),undefined),false);
+  assert.equal(await runsHere({selectedTransport:()=>'direct'},undefined),true);
+  assert.equal(await runsHere({selectedTransport:()=>'direct',async call(){return {devices:[remote]}}},'dev-win'),false);
+});
+
+test('two sessions that reuse a task id keep their own increments, a remote device reads no local repository',async t=>{
+  const repo=async name=>{
+    const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'iso-'));
+    const git=(...args)=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.org',...args],{cwd,encoding:'utf8'}).trim();
+    git('init','-q');fs.writeFileSync(path.join(cwd,'start'),'1');git('add','.');git('commit','-qm','start');
+    return {cwd,git,baseline:{workspace:cwd,head:git('rev-parse','HEAD')}};
+  };
+  const one=await repo(),two=await repo();
+  t.after(()=>{for(const r of [one,two])fs.rmSync(r.cwd,{recursive:true,force:true})});
+  // The hub keeps one task per session. Its evidence names the session.
+  const make=devices=>{
+    const reviews=new Map(),packs=new Map();let active;
+    return {reviews,bridge:{async call(name,args){
+      if(name==='zcode_list_devices')return devices();
+      if(name==='zcode_task_submit'||name==='zcode_task_review'){
+        const session=args.session_id??[...reviews].find(([,review])=>review===args.review_id)?.[0];
+        const r=session==='sess_one'?one:session==='sess_two'?two:one;
+        const attempt=[...packs.keys()].filter(op=>op.startsWith('op_'+session)).length+1;
+        const file=session+'-'+attempt;
+        fs.writeFileSync(path.join(r.cwd,file),'x');r.git('add','.');r.git('commit','-qm',file);
+        const operation_id='op_'+file;active={session,operation_id};packs.set(operation_id,'rev_'+file);reviews.set(session,'rev_'+file);
+        return {ok:true,task_id:'t',session_id:session,device:args.device,operation_id,status:'running'};
+      }
+      if(name==='zcode_wait')return {ok:true,status:'completed'};
+      return {ok:true,task_id:'t',...active,command_id:'cmd',status:'ready_for_review',review_id:packs.get(active.operation_id),
+        attempted_at:Date.now(),evidence:{missing:[],refs:{},failed:{}}};
+    }}};
+  };
+  const {reviews,bridge}=make(localDevices);
+  const submit=(args,device)=>workflow(bridge,'zcode_task_submit',{task_id:'t',device,...args},{ready:true});
+  const first=await submit({session_id:'sess_one',contract:{baseline:one.baseline}},'dev-local');
+  assert.deepEqual(first.evidence.increment.files,['sess_one-1']);
+  assert.equal(first.evidence.increment.to,one.git('rev-parse','HEAD'));
+  const second=await submit({session_id:'sess_two',contract:{baseline:two.baseline}},'dev-local');
+  assert.deepEqual(second.evidence.increment.files,['sess_two-1']);
+  assert.equal(second.evidence.increment.to,two.git('rev-parse','HEAD'));
+  // A correction starts from the increment its own review looked at.
+  const fix=await workflow(bridge,'zcode_task_review',{task_id:'t',device:'dev-local',review_id:reviews.get('sess_two'),
+    decision:'changes_requested',rework:true,fix:{requirements:['again']}},{ready:true});
+  assert.equal(fix.evidence.increment.from,second.evidence.increment.to);
+  assert.deepEqual(fix.evidence.increment.files,['sess_two-2']);
+  // The path exists here and the head matches, and the task still ran elsewhere.
+  const remote=make(()=>({ok:true,devices:[{device_ref:'dev-remote',display_name:'DESKTOP-REMOTE',is_default:true}]}));
+  const elsewhere=await workflow(remote.bridge,'zcode_task_submit',{task_id:'t',session_id:'sess_three',device:'dev-remote',
+    contract:{baseline:one.baseline}},{ready:true});
+  assert.deepEqual(elsewhere.evidence.increment,{source:'local-git',status:'inspect_repository'});
 });

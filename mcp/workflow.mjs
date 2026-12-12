@@ -1,19 +1,51 @@
-import { startIncrement, finishIncrement } from './increment.mjs';
+import { startIncrement, finishIncrement, runsHere } from './increment.mjs';
 import { readTestReports } from './test-reports.mjs';
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 
-// One record per task for the life of this MCP process: the repository state at
-// dispatch, the operation it tracks, and the test logs verified locally.
+// One record per task and session for the life of this MCP process: the
+// repository state at dispatch, the operation it tracks, and the test logs
+// verified locally. The session names the device the task runs on, so one
+// lead can drive several devices that reuse a task id.
 const runs = new WeakMap();
 const tasksOf = (bridge) => {
   if (!runs.has(bridge)) runs.set(bridge, new Map());
   return runs.get(bridge);
 };
+// The record of one attempt. The session is exact; an attempt is also named by
+// its operation, its command before it starts, or the review it waits for.
+function entryFor(bridge, { task_id, session_id, device, operation_id, command_id, review_id }) {
+  const sessions = tasksOf(bridge).get(task_id);
+  if (!sessions) return undefined;
+  if (session_id) return sessions.get(session_id);
+  const all = [...sessions.values()];
+  const one = (matches) => all.find(matches);
+  return (
+    one((entry) => operation_id && entry.operation === operation_id) ??
+    one((entry) => !operation_id && command_id && entry.command === command_id) ??
+    one((entry) => review_id && entry.review_id === review_id) ??
+    one((entry) => device && entry.device === device) ??
+    (all.length === 1 ? all[0] : undefined)
+  );
+}
+function remember(bridge, task, record) {
+  if (!task.session_id) return;
+  const tasks = tasksOf(bridge);
+  if (!tasks.has(task.task_id)) tasks.set(task.task_id, new Map());
+  tasks.get(task.task_id).set(task.session_id, { ...record, device: task.device });
+  if (tasks.size > 128) tasks.delete(tasks.keys().next().value);
+}
 
 // Adds what only this process can see: the Git increment of the local
 // repository, and the test logs the task's commands wrote.
 export async function completeEvidence(bridge, pack, args = {}) {
-  const entry = tasksOf(bridge).get(args.task_id ?? pack.task_id);
+  const entry = entryFor(bridge, {
+    task_id: args.task_id ?? pack.task_id,
+    session_id: pack.session_id,
+    device: args.device ?? pack.device,
+    operation_id: args.operation_id ?? pack.operation_id,
+    command_id: pack.command_id,
+    review_id: pack.review_id,
+  });
   const tracked =
     entry &&
     (entry.operation
@@ -51,6 +83,7 @@ export async function completeEvidence(bridge, pack, args = {}) {
   if (tracked) {
     entry.reports = reports.filter((r) => r.result === 'passed' && !r.stale);
     entry.revision = increment.to ?? 'working-tree';
+    entry.review_id = pack.review_id;
   }
   const ready =
     evidence.missing.length === 0 && ['evidence_incomplete', 'ready_for_review'].includes(pack.status);
@@ -67,7 +100,11 @@ export async function completeEvidence(bridge, pack, args = {}) {
 // own record. Logs this process verified travel as those records.
 export function translateReview(bridge, args) {
   if (args.decision === 'abandoned') return args;
-  const entry = tasksOf(bridge).get(args.task_id);
+  const entry = entryFor(bridge, {
+    task_id: args.task_id,
+    device: args.device,
+    review_id: args.review_id,
+  });
   const own = args.reviewer_tests ?? [];
   const extra = (entry?.reports ?? []).filter((r) => !own.some((t) => t?.command === r.command));
   if (!extra.length) return args;
@@ -100,7 +137,6 @@ export function translateReview(bridge, args) {
 export async function workflow(bridge, name, args, report) {
   const retry = name === 'zcode_task_review' && args.rework === true;
   const submit = name === 'zcode_task_submit' || retry;
-  const snapshots = tasksOf(bridge);
   const resume = name === 'zcode_task_inspect' && args.view === 'wait';
   const { device } = args;
   const call = (tool, data) => bridge.call(tool, { ...data, ...(device ? { device } : {}) });
@@ -119,8 +155,18 @@ export async function workflow(bridge, name, args, report) {
   const deadline = Date.now() + budget;
   let task = args;
   if (submit) {
-    const previous = snapshots.get(args.task_id);
-    const start = await startIncrement(retry ? previous?.baseline : args.contract?.baseline);
+    const local = await runsHere(bridge, args.device);
+    const previous =
+      local &&
+      entryFor(bridge, {
+        task_id: args.task_id,
+        session_id: args.session_id,
+        device: args.device,
+        review_id: args.review_id,
+      });
+    const start = local
+      ? await startIncrement(retry ? previous?.baseline : args.contract?.baseline)
+      : undefined;
     task = await call(
       name,
       retry
@@ -131,15 +177,13 @@ export async function workflow(bridge, name, args, report) {
           },
     );
     if (!task.ok) return task;
-    if (start && !task.replayed && task.task_id) {
-      if (snapshots.size >= 128) snapshots.delete(snapshots.keys().next().value);
-      snapshots.set(task.task_id, {
+    if (start && !task.replayed && task.task_id)
+      remember(bridge, task, {
         start,
         command: task.command_id,
         operation: task.operation_id,
         baseline: { repository: start.root, head: start.head },
       });
-    }
     if (!wait) {
       // Direct has no remote sweeper. Track only for the life of this bridge.
       if (

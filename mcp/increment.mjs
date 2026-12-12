@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import os from 'node:os';
 import { redact } from '../lib/presentation/receipts.mjs';
 
 const run = promisify(execFile);
@@ -45,6 +46,60 @@ export async function startIncrement(baseline) {
     return;
   }
 }
+const machines = new WeakMap();
+const machineName = (value) =>
+  String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.local$/, '');
+// Names the device's own host gave it: what the relay reported, the name in its
+// saved official link, and the display name when it is one of those. An alias
+// is chosen by the account owner, so it says nothing about where it runs.
+const ownNames = (device) =>
+  [device.original_name, device.saved_link_name, device.name_source === 'alias' ? null : device.display_name]
+    .map(machineName)
+    .filter(Boolean);
+const keysOf = (device) => [
+  device.device_ref,
+  device.device_mid,
+  device.device_sid,
+  ...(Array.isArray(device.connections) ? device.connections.map((row) => row.device_sid) : []),
+];
+function hostDevices(list) {
+  const hosts = new Map();
+  const defaults = [];
+  for (const device of Array.isArray(list) ? list : []) {
+    const names = ownNames(device);
+    for (const key of keysOf(device)) if (key) hosts.set(key, names);
+    if (device.is_default) defaults.push(names);
+  }
+  // A call without a device goes to the hub's one default target.
+  if (defaults.length === 1) hosts.set('default', defaults[0]);
+  return hosts;
+}
+
+// Whether the selected device is the machine this process runs on. Only then
+// do its repository and test logs exist here.
+export async function runsHere(bridge, device) {
+  // Direct without a choice reaches the desktop paired on this machine.
+  if (!device && bridge.selectedTransport?.() === 'direct') return true;
+  let cached = machines.get(bridge);
+  if (!cached || Date.now() - cached.at > 60000) {
+    cached = {
+      at: Date.now(),
+      hosts: Promise.resolve()
+        .then(() => bridge.call('zcode_list_devices', {}))
+        .then(
+          (data) => hostDevices(data?.devices),
+          () => new Map(),
+        ),
+    };
+    machines.set(bridge, cached);
+  }
+  const hosts = await cached.hosts;
+  return (hosts.get(device || 'default') ?? []).includes(machineName(os.hostname()));
+}
+
 export async function finishIncrement(start) {
   const unavailable = { source: 'local-git', status: 'inspect_repository' };
   if (!start) return unavailable;
