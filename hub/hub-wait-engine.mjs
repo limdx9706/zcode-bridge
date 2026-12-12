@@ -100,7 +100,7 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       // callRead 同键合并的在途读可能正是被引擎放弃的那次常规读取（20 秒上限），不能并上去。
       readHistory: (op, { timeoutMs = null, kind = 'normal' } = {}) => targetCtx.up.callRead(
         kind === 'exit' ? `hist-exit:${op.session_id}` : `hist-summ:${op.session_id}`, 20,
-        environment => service.history(environment, { session_id: op.session_id, limit: op.input_created ? 60 : 200 }),
+        environment => service.history(environment, { session_id: op.session_id, limit: 60 }),
         { timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : WAIT_READ_HISTORY_TIMEOUT_MS }),
       readState: (op, { budgetMs } = {}) => {
         // R29-1：订阅健康且投影就绪 → 权威视图直接来自订阅投影（零 RPC，不占独占执行位）；
