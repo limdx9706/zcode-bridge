@@ -1,60 +1,207 @@
-import {waitMaxBudgetMs} from '../lib/execution-wait.mjs';
+import { startIncrement, finishIncrement } from './increment.mjs';
+import { readTestReports } from './test-reports.mjs';
+import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 
-export async function workflow(bridge,name,args,report) {
-  const submit=name==='zcode_task_submit';
-  const resume=name==='zcode_task_inspect'&&args.view==='wait';
-  const {device}=args;
-  const call=(tool,data)=>bridge.call(tool,{...data,...(device?{device}:{})});
-  const wait=args.wait??process.env.ZCODE_WAIT_DEFAULT!=='false';
-  if(submit&&wait&&!report.ready)
-    return {ok:false,error:'setup-required',readiness:report,next_action:'configure_host'};
-  const budget=args.timeout_ms??waitMaxBudgetMs();
-  if(!Number.isSafeInteger(budget)||budget<250||budget>waitMaxBudgetMs()||
-     typeof wait!=='boolean'||(args.auto_compact!=null&&typeof args.auto_compact!=='boolean'))
-    return {ok:false,error:'invalid-arguments'};
-  const deadline=Date.now()+budget;
-  let task=args;
-  if(submit){
-    task=await call(name,{...args,auto_compact:args.auto_compact??(wait&&process.env.ZCODE_AUTO_COMPACT!=='false')});
-    if(!task.ok)return task;
-    if(!wait){
+// One record per task for the life of this MCP process: the repository state at
+// dispatch, the operation it tracks, and the test logs verified locally.
+const runs = new WeakMap();
+const tasksOf = (bridge) => {
+  if (!runs.has(bridge)) runs.set(bridge, new Map());
+  return runs.get(bridge);
+};
+
+// Adds what only this process can see: the Git increment of the local
+// repository, and the test logs the task's commands wrote.
+export async function completeEvidence(bridge, pack, args = {}) {
+  const entry = tasksOf(bridge).get(args.task_id ?? pack.task_id);
+  const tracked =
+    entry &&
+    (entry.operation
+      ? entry.operation === (args.operation_id ?? pack.operation_id)
+      : entry.command === pack.command_id);
+  const increment = await finishIncrement(tracked ? entry.start : null);
+  if (tracked && increment.to) entry.baseline.head = increment.to;
+
+  const pending = (pack.evidence?.missing ?? [])
+    .filter((issue) => issue.startsWith('test:'))
+    .map((issue) => issue.slice(5));
+  const reports = Number.isFinite(pack.attempted_at)
+    ? await readTestReports({ pending, increment, attempted_at: pack.attempted_at })
+    : [];
+  const evidence = {
+    ...pack.evidence,
+    missing: pack.evidence?.missing ?? [],
+    refs: { ...(pack.evidence?.refs ?? {}) },
+    failed: { ...(pack.evidence?.failed ?? {}) },
+    increment,
+  };
+  if (reports.length) {
+    evidence.test_reports = reports;
+    const settled = new Set(
+      reports
+        .filter((r) => r.result === 'failed' || (r.result === 'passed' && !r.stale))
+        .map((r) => 'test:' + r.command),
+    );
+    evidence.missing = evidence.missing.filter((issue) => !settled.has(issue));
+    for (const report of reports) {
+      if (report.result === 'failed') evidence.failed[report.command] = report.ref;
+      else if (report.result === 'passed' && !report.stale) evidence.refs[report.command] = report.ref;
+    }
+  }
+  if (tracked) {
+    entry.reports = reports.filter((r) => r.result === 'passed' && !r.stale);
+    entry.revision = increment.to ?? 'working-tree';
+  }
+  const ready =
+    evidence.missing.length === 0 && ['evidence_incomplete', 'ready_for_review'].includes(pack.status);
+  return {
+    ...pack,
+    status: ready ? 'ready_for_review' : pack.status,
+    review_status: ready ? 'ready_for_review' : pack.review_status,
+    next_action: evidence.missing.length ? 'collect_evidence' : 'zcode_task_review',
+    evidence,
+  };
+}
+
+// The task service accepts a test it could not observe only as a reviewer's
+// own record. Logs this process verified travel as those records.
+export function translateReview(bridge, args) {
+  const entry = tasksOf(bridge).get(args.task_id);
+  const own = args.reviewer_tests ?? [];
+  const extra = (entry?.reports ?? []).filter((r) => !own.some((t) => t?.command === r.command));
+  if (!extra.length) return args;
+  const index = (ref) => {
+    const at = extra.findIndex((r) => r.ref === ref);
+    return at < 0 ? null : own.length + at;
+  };
+  const checks = (args.checks ?? []).map((check) => ({
+    ...check,
+    evidence: (check?.evidence ?? []).map((ref) => {
+      const at = index(ref);
+      return at === null ? ref : 'reviewer:' + at;
+    }),
+  }));
+  return {
+    ...args,
+    checks,
+    reviewer_tests: [
+      ...own,
+      ...extra.map((r) => ({
+        command: r.command,
+        revision: entry.revision,
+        exit: 0,
+        summary: r.summary.join(' | ').slice(0, 300),
+      })),
+    ],
+  };
+}
+
+export async function workflow(bridge, name, args, report) {
+  const retry = name === 'zcode_task_review' && args.rework === true;
+  const submit = name === 'zcode_task_submit' || retry;
+  const snapshots = tasksOf(bridge);
+  const resume = name === 'zcode_task_inspect' && args.view === 'wait';
+  const { device } = args;
+  const call = (tool, data) => bridge.call(tool, { ...data, ...(device ? { device } : {}) });
+  const wait = retry ? true : (args.wait ?? process.env.ZCODE_WAIT_DEFAULT !== 'false');
+  if (submit && wait && !report.ready)
+    return { ok: false, error: 'setup-required', readiness: report, next_action: 'configure_host' };
+  const budget = args.timeout_ms ?? waitMaxBudgetMs();
+  if (
+    !Number.isSafeInteger(budget) ||
+    budget < 250 ||
+    budget > waitMaxBudgetMs() ||
+    typeof wait !== 'boolean' ||
+    (args.auto_compact != null && typeof args.auto_compact !== 'boolean')
+  )
+    return { ok: false, error: 'invalid-arguments' };
+  const deadline = Date.now() + budget;
+  let task = args;
+  if (submit) {
+    const previous = snapshots.get(args.task_id);
+    const start = await startIncrement(retry ? previous?.baseline : args.contract?.baseline);
+    task = await call(
+      name,
+      retry
+        ? args
+        : {
+            ...args,
+            auto_compact: args.auto_compact ?? (wait && process.env.ZCODE_AUTO_COMPACT !== 'false'),
+          },
+    );
+    if (!task.ok) return task;
+    if (start && !task.replayed && task.task_id) {
+      if (snapshots.size >= 128) snapshots.delete(snapshots.keys().next().value);
+      snapshots.set(task.task_id, {
+        start,
+        command: task.command_id,
+        operation: task.operation_id,
+        baseline: { repository: start.root, head: start.head },
+      });
+    }
+    if (!wait) {
       // Direct has no remote sweeper. Track only for the life of this bridge.
-      if(bridge.selectedTransport?.()==='direct'&&!task.replayed&&(task.operation_id||task.status==='queued')){
-        const resumeArgs={view:'wait',task_id:task.task_id,device:task.device??device};
-        void workflow(bridge,'zcode_task_inspect',resumeArgs,report).catch(()=>{});
+      if (
+        bridge.selectedTransport?.() === 'direct' &&
+        !task.replayed &&
+        (task.operation_id || task.status === 'queued')
+      ) {
+        const resumeArgs = { view: 'wait', task_id: task.task_id, device: task.device ?? device };
+        void workflow(bridge, 'zcode_task_inspect', resumeArgs, report).catch(() => {});
       }
       return task;
     }
-  }else if(resume&&args.task_id){
-    task=await call(name,{view:'contract',task_id:args.task_id});
-    if(!task.ok)return task;
-    if(args.operation_id&&args.operation_id!==task.operation_id)return {ok:false,error:'operation-mismatch'};
+  } else if (resume && args.task_id) {
+    task = await call(name, { view: 'contract', task_id: args.task_id });
+    if (!task.ok) return task;
+    if (args.operation_id && args.operation_id !== task.operation_id)
+      return { ok: false, error: 'operation-mismatch' };
   }
-  while(task.status==='queued'||(task.status==='prepared'&&task.queued_at)){
-    if(Date.now()+2000>=deadline)return {...task,wait_timed_out:true,next_action:'resume_wait'};
-    await new Promise(resolve=>setTimeout(resolve,2000));
-    task=await call('zcode_task_inspect',{view:'contract',task_id:task.task_id});
-    if(!task.ok)return task;
+  while (task.status === 'queued' || (task.status === 'prepared' && task.queued_at)) {
+    if (Date.now() + 2000 >= deadline) return { ...task, wait_timed_out: true, next_action: 'resume_wait' };
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    task = await call('zcode_task_inspect', { view: 'contract', task_id: task.task_id });
+    if (!task.ok) return task;
   }
-  if(!task.operation_id)return {...task,ok:false,error:task.last_error??'operation-unavailable'};
-  const {task_id,operation_id}=task;
-  const identity={task_id,operation_id};
-  const left=deadline-Date.now();
-  if(left<250)return {ok:true,...identity,status:'working',wait_timed_out:true};
-  let result=['ready_for_review','evidence_incomplete'].includes(task.status)
-    ?{ok:true,status:'completed'}:await call('zcode_wait',{operation_id,timeout_ms:left});
-  while(result.status==='working'&&result.checkpoint==='background-running'&&deadline-Date.now()>1250){
-    await new Promise(resolve=>setTimeout(resolve,1000));
-    result=await call('zcode_wait',{operation_id,timeout_ms:Math.max(250,deadline-Date.now())});
+  if (!task.operation_id) return { ...task, ok: false, error: task.last_error ?? 'operation-unavailable' };
+  const { task_id, operation_id } = task;
+  const identity = { task_id, operation_id };
+  const left = deadline - Date.now();
+  if (left < 250) return { ok: true, ...identity, status: 'working', wait_timed_out: true };
+  let result = ['ready_for_review', 'evidence_incomplete'].includes(task.status)
+    ? { ok: true, status: 'completed' }
+    : await call('zcode_wait', { operation_id, timeout_ms: left });
+  while (
+    result.status === 'working' &&
+    result.checkpoint === 'background-running' &&
+    deadline - Date.now() > 1250
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    result = await call('zcode_wait', { operation_id, timeout_ms: Math.max(250, deadline - Date.now()) });
   }
-  const final={...identity,...result,structured:true};
-  if(result.status!=='completed'||!final.task_id)return final;
-  try{
-    const pack=await bridge.call('zcode_task_inspect',{view:'evidence',task_id:final.task_id,device:task.device??device});
-    if(!pack.ok)return {...final,evidence_error:pack.error,next_action:'inspect_evidence'};
-    const {result:claim,...rest}=final;
-    return {...rest,review_status:pack.status,review_id:pack.review_id,checks:pack.checks,
-      compaction:pack.compaction,version:pack.version,evidence:pack.evidence,executor_claim:pack.executor_claim??claim,
-      next_action:pack.next_action};
-  }catch(e){return {...final,evidence_error:e.message,next_action:'inspect_evidence'}}
+  const final = { ...identity, ...result, structured: true };
+  if (result.status !== 'completed' || !final.task_id) return final;
+  try {
+    const pack = await bridge.call('zcode_task_inspect', {
+      view: 'evidence',
+      task_id: final.task_id,
+      device: task.device ?? device,
+    });
+    if (!pack.ok) return { ...final, evidence_error: pack.error, next_action: 'inspect_evidence' };
+    const complete = await completeEvidence(bridge, pack, { operation_id, task_id: final.task_id });
+    const { result: claim, ...rest } = final;
+    return {
+      ...rest,
+      review_status: complete.status,
+      review_id: complete.review_id,
+      checks: complete.checks,
+      compaction: complete.compaction,
+      version: complete.version,
+      evidence: complete.evidence,
+      executor_claim: complete.executor_claim ?? claim,
+      next_action: complete.next_action,
+    };
+  } catch (e) {
+    return { ...final, evidence_error: e.message, next_action: 'inspect_evidence' };
+  }
 }

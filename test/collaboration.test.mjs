@@ -57,16 +57,16 @@ test('unconfirmed delivery reconciles by original command without resending', as
   assert.equal((await store.submit(args, assert.fail)).operation_id, 'op_1');
 });
 import { handleTask } from '../lib/collaboration/service.mjs';
-import { verificationCommands } from '../lib/collaboration/contract.mjs';
+
 
 test('review requires a fresh version, successful observed tests and all checks', async (t) => {
   const store = taskStore(temp(t), 'A');
   await store.submit(args, send);
   const task = store.get('T1');
   const state = {
-    input: { command: verificationCommands(task)[0] },
+    input: { command: task.contract.tests },
     status: 'completed',
-    output: 'a'.repeat(40) + '\n 1 file changed\n# fail 0\nBRIDGE_EXIT_' + task.command_id + '=0',
+    exitCode:0, output:'# fail 0',
   };
   const messages = [
     { info: { id: 'u', role: 'user', metadata: { inputIntent: { sourceCommandId: 'input-1' } } } },
@@ -101,7 +101,7 @@ test('review requires a fresh version, successful observed tests and all checks'
   const decisions = await Promise.all([call('review', spec), call('review', spec)]);
   assert.equal(decisions.filter((r) => r.status === 'accepted' && r.ok).length, 1);
   const archived=await call('inspect',{view:'execution',ref:spec.checks[0].evidence[0]});
-  assert.match(archived.event.output,/BRIDGE_EXIT_/);
+  assert.match(archived.event.output,/# fail 0/);
   assert.equal(store.guard(session_id), null);
   assert.equal((await store.submit({ ...args, task_id: 'T2', depends_on: ['T1'] }, send)).status, 'running');
 });
@@ -110,7 +110,15 @@ test('an unrelated history cannot pass review, rework uses a new attempt', async
   const store = taskStore(temp(t), 'A');
   const submitted = await store.submit({ ...args, goal: true }, (a) => {
     assert.ok(a.goal);
-    assert.ok(a.text.includes('BRIDGE_EXIT_'));
+    // The implementer gets the design and the plan in reading order.
+    const headings = ['## 背景与现状', '## 范围', '## 行为要求', '## 自测'].map((h) =>
+      a.text.indexOf(h),
+    );
+    assert.ok(headings.every((i) => i >= 0) && headings.every((i, n) => n === 0 || i > headings[n - 1]), a.text);
+    assert.match(a.text, /R1\. work\n/);
+    assert.match(a.text, /    npm test\n/);
+    assert.ok(a.text.endsWith(
+      '完成实现和自测，修复发现的问题，按项目习惯提交，最后简述做了什么、测试结果和待解决的问题。'));
     return send();
   });
   const call = (name, fields) =>
@@ -177,8 +185,8 @@ test('capture and persist evidence before native compaction, replay after histor
   const messages=[
     {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'input-1'}}}},
     {info:{id:'a',role:'assistant',parentID:'u'},parts:[{type:'tool',tool:'Bash',state:{
-      status:'completed',input:{command:verificationCommands(task)[0]},
-      output:'b'.repeat(40)+'\n 1 file changed\nBRIDGE_EXIT_'+task.command_id+'=0'
+      status:'completed',input:{command:task.contract.tests},
+      exitCode:0,output:'ok'
     }}]}
   ];
   let count=0;
@@ -186,7 +194,7 @@ test('capture and persist evidence before native compaction, replay after histor
     getRun:()=>({state:'completed'}),history:async()=>({messages}),
     compact:async(t,id)=>{
       count++;
-      assert.equal(taskStore(root,'device').get('T1').frozen.head,'b'.repeat(40));
+      assert.equal(taskStore(root,'device').get('T1').frozen.events[0].exit,0);
       assert.notEqual(id,t.command_id);
       messages.push({kind:'timelineMarker',marker:{type:'compact',status:'success'}});
       return 'accepted';
@@ -197,7 +205,7 @@ test('capture and persist evidence before native compaction, replay after histor
   const afterCompact=await inspect();
   assert.equal(messages[0].info.id,'u');
   assert.equal(afterCompact.review_id,a.review_id);
-  assert.equal(afterCompact.evidence.history[0].cmd,verificationCommands(task)[0].slice(0,160));
+  assert.equal(afterCompact.evidence.history[0].cmd,task.contract.tests.slice(0,160));
   // Independently simulate an unavailable history window.
   messages.length=0;
   const b=await inspect();
@@ -212,8 +220,11 @@ test('mixed results survive diagnostics and compaction, failed tests block accep
   await store.submit({...args, auto_compact:true, contract:{...contract, tests:['unit','suite']}}, send);
   const task = store.get('T1');
   const bash = (command,output='') => ({type:'tool',tool:'Bash',state:{status:'completed',input:{command},output}});
-  const parts = verificationCommands(task).map((cmd,i) =>
-    bash(cmd, 'b'.repeat(40)+'\n 1 file changed\nBRIDGE_EXIT_'+task.command_id+'='+i));
+  const parts = task.contract.tests.map((cmd,i) => {
+    const part=bash(cmd);
+    part.state.exitCode=i;
+    return part;
+  });
   parts.push(bash("cd /work && git status --short && grep -E 'BUILD (SUCCESS|FAILURE)' /tmp/run.log | tail -5 && docker exec db mysql -N -e \"SHOW DATABASES LIKE 'sample'\" 2>/dev/null || true"));
   parts.push({type:"tool",tool:"TodoWrite",state:{status:"completed"}});
   const messages = [
@@ -240,3 +251,88 @@ test('mixed results survive diagnostics and compaction, failed tests block accep
   assert.equal((await inspect()).evidence.missing.length,2);
   assert.equal(calls,1);
 });
+
+test('one review dispatches one focused correction with original test and private criteria',async t=>{
+  const store=taskStore(temp(t),'A');
+  const sent=[];
+  const services={send:async a=>{
+    sent.push(a.text);
+    return {operation_id:'op_'+sent.length,inputId:'input-1'};
+  },getRun:()=>({state:'completed'}),history:async()=>({messages:[
+    {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'input-1'}}}}
+  ]})};
+  const call=(name,data)=>handleTask(store,'zcode_task_'+name,{task_id:'T1',...data},services);
+  await call('submit',args);
+  const pack=await call('inspect',{view:'evidence'});
+  const request={review_id:pack.review_id,decision:'changes_requested',rework:true,
+    checks:[{id:'A01',result:'fail',reason:'repair empty input',evidence:['private']}]};
+  const results=await Promise.all([call('review',request),call('review',request)]);
+  assert.equal(results.filter(r=>r.status==='running').length,1);
+  assert.equal(sent.length,2);
+  assert.equal(
+    sent[1],
+    sent[0].replace('\n## 自测', '\n## 本轮修复\n- repair empty input\n\n## 自测'),
+  );
+  assert.equal(store.get('T1').attempt,2);
+  // The lead reviewed the second result itself and found another defect, with
+  // a requirement and a test the correction must add.
+  const second=await call('inspect',{view:'evidence'});
+  const corrected=await call('review',{decision:'changes_requested',review_id:second.review_id,rework:true,
+    fix:{requirements:['R2 相同退款单重放复用原记录'],tests:['node --test replay.test.mjs']},
+    checks:[{id:'A01',result:'fail',reason:'second refund posted'}]});
+  assert.equal(corrected.status,'running');
+  assert.match(sent[2],/## 本轮修复\n- R2 相同退款单重放复用原记录\n- second refund posted\n/);
+  assert.match(sent[2],/    node --test replay\.test\.mjs\n/);
+  assert.deepEqual(store.get('T1').contract.tests,['npm test','node --test replay.test.mjs']);
+  assert.equal(store.get('T1').attempt,3);
+  const third=await call('inspect',{view:'evidence'});
+  const review={decision:'accepted',review_id:third.review_id,
+    checks:[{id:'A01',result:'pass',reason:'verified empty input',evidence:['reviewer:0']}]};
+  assert.equal((await call('review',review)).error,'review-required');
+  review.reviewer_tests=[{command:'npm test',revision:'123abcd',exit:0,summary:'8 passed'},
+    {command:'node --test replay.test.mjs',revision:'123abcd',exit:0,summary:'1 passed'}];
+  review.checks[0].evidence=['reviewer:0','reviewer:1'];
+  assert.equal((await call('review',review)).status,'accepted');
+  // An accepted task is closed; a fix object is checked when it is sent.
+  const closed=await call('review',{...review,review_id:'x',rework:true,fix:{tests:'npm test'}});
+  assert.equal(closed.error,'review-required');
+});
+
+test('remote review retains edit locations and identifies ordinary test output in repository',()=>{
+  const task={task_id:'T',command_id:'x',workspace,contract};
+  const state={status:'completed',input:{command:'cd '+workspace+' && npm test'},output:'# fail 0'};
+  const history={messages:[
+    {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'x'}}}},
+    {info:{id:'a',role:'assistant',parentID:'u'},parts:[
+      {type:'tool',tool:'Edit',state:{status:'completed',input:{filePath:'src/refund.js'}}},
+      {type:'tool',tool:'Bash',state}
+    ]}
+  ]};
+  const observed=evidenceFor(task,history);
+  assert.deepEqual(observed.edited_paths,['src/refund.js']);
+  assert.ok(observed.refs['npm test']);
+  state.output='finished';
+  assert.deepEqual(evidenceFor(task,history).missing,['test:npm test']);
+  state.exitCode=1;
+  assert.ok(evidenceFor(task,history).failed['npm test']);
+});
+import {evidenceFor, ranTest} from '../lib/collaboration/evidence.mjs';
+import {dispatchText, missing} from '../lib/collaboration/contract.mjs';
+
+test('high risk contracts carry the design, and the plan reaches the implementer whole',()=>{
+  const design={...contract,intent:'one reversal per use',non_goals:['reports'],approach:'lock the use row',
+    plan:[{title:'lock',files:['修改 src/refund.js'],steps:['write the failing test','implement']}],
+    edge_cases:['retry'],compatibility:['response codes'],blockers:['missing trade id']};
+  assert.deepEqual(missing(design),[]);
+  assert.deepEqual(missing({...design,risk:'high',approach:undefined}),['approach']);
+  assert.deepEqual(missing({...design,plan:[{title:'lock'}]}),['plan']);
+  const text=dispatchText({contract:{...design,risk:'high'},fix:['R1 add the second-id case']});
+  const at=[text.indexOf('## 目的'),text.indexOf('## 方案'),text.indexOf('### 任务 1：lock'),
+    text.indexOf('1. write the failing test'),text.indexOf('## 本轮修复'),text.indexOf('## 自测')];
+  assert.ok(at.every((i)=>i>=0)&&at.every((i,n)=>n===0||i>at[n-1]),text);
+  assert.match(text,/- 非目标：reports\n/);
+  assert.match(text,/- R1 add the second-id case\n/);
+  assert.equal(ranTest("cd '/w/pay' && export A=1 && npm test > /tmp/a.log 2>&1",'npm test > /tmp/a.log 2>&1'),true);
+  assert.equal(ranTest('npm test:unit','npm test'),false);
+});
+
