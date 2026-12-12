@@ -136,3 +136,18 @@ test('an unrelated history cannot pass review, rework uses a new attempt', async
   assert.equal(res.attempt, 2);
   assert.notEqual(submitted.command_id, res.command_id);
 });
+
+test('V4 recovery walks earlier pages and scopes commands to the originating turn',async()=>{
+  const {taskHistory}=await import('../lib/collaboration/history.mjs');
+  const task={workspace:'/a',session_id:'sess_1',command_id:'X'};
+  const recent={messages:[]};
+  const env={services:{zcodeAgentService:{conversationRowsRangeV4:async({beforeRowId})=>({
+    atLogEpoch:'one',hasMore:!beforeRowId,rows:beforeRowId?
+      [{rowId:1,turnId:'a',kind:'userInput',sourceCommandId:'X'}]:
+      ['b','a'].map((turnId,i)=>({rowId:i+2,turnId,kind:'toolCall',toolName:'Bash',
+        input:{command:'git status'},output:{text:turnId},status:'success'}))
+  })}}};
+  const {messages}=await taskHistory(env,task,recent);
+  assert.equal(messages.length,2);
+  assert.equal(messages[1].parts[0].state.output,'a');
+});

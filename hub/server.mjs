@@ -1229,7 +1229,7 @@ const server = http.createServer(async (req, res) => {
       const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},{
         getRun:id=>hubEngine.get(id),
         send:async a=>(await handleSend(a.session_id,a,role,ctx,true))[1],
-        history:async id=>(await handleHistory(id,{full:true,limit:200},role,ctx))[1]
+        history:async (id,t)=>codexCall(ctx,env=>service.taskHistory(env,t))
       });
       return send(res,200,result);
     }
