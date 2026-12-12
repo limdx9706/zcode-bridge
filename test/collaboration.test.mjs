@@ -113,7 +113,9 @@ test('review requires a fresh version, successful observed tests and all checks'
   const spec = { review_id: first.review_id, decision: 'accepted', checks: [] };
   assert.equal((await call('review', spec)).error, 'review-required');
   spec.checks = [{ id: 'A01', result: 'pass', reason: 'seen', evidence: ['fake'] }];
-  assert.equal((await call('review', spec)).error, 'review-required');
+  const unmet = await call('review', spec);
+  assert.equal(unmet.error, 'review-required');
+  assert.deepEqual(unmet.check_gaps, { A01: 'unknown-evidence fake' });
   spec.checks[0].evidence = Object.values(first.evidence.refs);
   state.output = state.output.replace('fail 0', 'fail 1');
   assert.equal((await call('review', spec)).error, 'review-stale');
@@ -317,6 +319,9 @@ test('one review dispatches one focused correction with original test and privat
   review.reviewer_tests=[{command:'npm test',revision:'123abcd',exit:0,summary:'8 passed'},
     {command:'node --test replay.test.mjs',revision:'123abcd',exit:0,summary:'1 passed'}];
   review.checks[0].evidence=['reviewer:0','reviewer:1'];
+  const partial=await call('review',{...review,checks:[{...review.checks[0],evidence:['reviewer:0','fake']}]});
+  assert.deepEqual([partial.error,partial.missing_checks,partial.check_gaps,partial.missing],
+    ['review-required',['A01'],{A01:'unknown-evidence fake'},[]]);
   assert.equal((await call('review',review)).status,'accepted');
   // An accepted task is closed; a fix object is checked when it is sent.
   const closed=await call('review',{...review,review_id:'x',rework:true,fix:{tests:'npm test'}});

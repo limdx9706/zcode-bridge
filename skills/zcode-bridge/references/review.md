@@ -22,7 +22,7 @@
 
 ## 用 zcode_task_review 下结论
 
-- 可以合并：decision 为 accepted，每个验收项 pass，并附上你读过的证据。
+- 可以合并：decision 为 accepted，每个验收项 pass，并附上你读过的证据。evidence 填 evidence.refs 里的测试引用或 reviewer:N。回执退回时，check_gaps 写明每个验收项还缺什么，例如 unknown-evidence 加上不被接受的引用，按它改完重发。
 - Critical 或 Important：decision 为 changes_requested，对应验收项 fail，reason 写文件、触发条件、实际结果和预期结果，rework=true；修复要补充的行为和要新增的测试用例写进 fix.requirements，证明修复的测试命令写进 fix.tests。Bridge 带着原任务书派发修复并等待。拿到新结果后读新的增量，确认该问题已关闭。
 - 需要你或用户决定：changes_requested 并写明问题，确定答案后用同一 task_id 和当前 version 派发更新后的任务书。
 - Minor：写进验收项的 reason 后继续，或另立一单。

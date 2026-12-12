@@ -50,5 +50,5 @@ missing 里的测试由主 Agent 读报告或亲自运行，再在 `zcode_task_r
 - 需要业务决定时选 `changes_requested` 并写明问题，确定后用同一 task_id 和当前 version 派发更新后的任务书。
 - 这一单不再继续时选 `abandoned` 并写 reason。任务结案，不再占用会话，依赖它的任务保持等待。
 
-严格模式校验任务归属、当前审查版本、测试记录和各项判断。缺项或引用失效时返回 review-required 和具体缺项。
+严格模式校验任务归属、当前审查版本、测试记录和各项判断。验收项的 evidence 填 `evidence.refs` 里的测试引用或 `reviewer:N`。缺项或引用失效时返回 review-required，`missing_checks` 列出验收项，`check_gaps` 写明每一项还缺什么，例如 `unknown-evidence` 加上不被接受的引用。
 
