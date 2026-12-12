@@ -2,6 +2,7 @@
 // 标准 stdio MCP 外壳。业务经统一桥接入口；帮助/导入不启动 stdin 监听。
 // 0.7.0：SEP-2663 原生 Tasks（io.modelcontextprotocol/tasks）协商与 tasks/* 方法（见 mcp/tasks-2663.mjs）——
 // 仅 modern era 协议日期 + 客户端声明扩展时启用；未协商客户端零变化（tools/call 照常内联返回）。
+import {readiness} from '../lib/integration/readiness.mjs';
 import { createReceipts,nextAction } from '../lib/presentation/receipts.mjs';
 import { historyPage } from '../lib/presentation/history.mjs';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +23,9 @@ const rpcError = (id, code, message, data = undefined) => ({
 export function createRpcHandler(bridge, { emitNotification = () => {}, profile='collaboration',policy='strict', detailDefault = ['collaboration','minimal'].includes(profile)?'compact':'standard', receipts = createReceipts() } = {}) {
   const tools=profileTools(profile);
   if(!['strict','guided','off'].includes(policy))throw Error('invalid policy');
+  let host={};
+  const probes=new Map();
+  const check=()=>readiness(host,'0.15.0',bridge.selectedTransport?.());
   let tasksNegotiated = false;
   let tasksAdapter = null;
   const ensureAdapter = () => (tasksAdapter ??= createTasksAdapter({
@@ -41,10 +45,12 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
     if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0' ||
         typeof message.method !== 'string' || message.id !== undefined && message.id !== null &&
         !['string', 'number'].includes(typeof message.id)) return rpcError(null, -32600, 'Invalid Request');
+    if(message.method==='notifications/cancelled')probes.get(message.params?.requestId)?.abort();
     if (message.id === undefined) return null;
     const { id, method, params } = message;
     let result;
     if (method === 'initialize') {
+      host=params?.clientInfo??{};
       result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
         capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.15.0' },
         // 跨工具工作流（send→wait→不轮询）。Codex 会注入到每个工具的 description；其他客户端按协议读取。
@@ -93,6 +99,14 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
         name=views[args.view];
         delete args.view;
       }
+      if(name==='zcode_task_inspect'&&args.view==='probe'){
+        const controller=new AbortController();
+        probes.set(id,controller);
+        try{
+          const data=await check().probe(args,controller.signal);
+          return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(data)}],structuredContent:data,isError:!data.ok}};
+        }catch(e){return rpcError(id,-32603,e.message)}finally{probes.delete(id)}
+      }
       const selectors={};
       if(name==='zcode_read_session'){
         for(const k of ['message_id','cursor','fields','tool_call_id']) if(k in args){ selectors[k]=args[k];delete args[k]; }
@@ -121,7 +135,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
         let raw=name==='zcode_task_inspect'&&args.view==='recall'?receipts.recall(args.ref,args.offset,args.limit):
           name==='zcode_task_inspect'&&args.view==='metrics'?{ok:true,metrics:receipts.metrics()}:
           await bridge.call(name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);
-        if(name==='zcode_status')raw={...raw,version:'0.15.0',profile,policy,transport:bridge.selectedTransport?.()??raw.transport,tasksNegotiated};
+        if(name==='zcode_status')raw={...raw,readiness:check().report(),version:'0.15.0',profile,policy,transport:bridge.selectedTransport?.()??raw.transport,tasksNegotiated};
         if(paged)raw=historyPage(raw,{...selectors,limit:args.limit});
         const action=nextAction(raw);
         const outcome=receipts.project(name,action?{...raw,next_action:action}:raw,detail);

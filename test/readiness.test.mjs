@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {readiness} from '../lib/integration/readiness.mjs';
+import {applyMcpConfig} from '../lib/mcp-config.mjs';
+test('probe requires confirmed return and expires on config and version changes', async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'probe-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const check=(version='1')=>readiness({name:'codex-cli',version},'v','hub',{homeDir:root,root,env:{}});
+  assert.equal(check().report().status,'unknown');
+  const setup=timeoutMs=>applyMcpConfig({homeDir:root,command:'node',args:['mcp'],client:'codex',timeoutMs});
+  setup(14400000);
+  assert.equal(setup(10860000).changed,false);
+  const sent=await check().probe({timeout_ms:15});
+  assert.equal(check().report().verified_ms,0);
+  assert.equal((await check().probe({ref:sent.ref})).verified_ms,15);
+  assert.equal(check().report().status,'configured');
+  assert.equal(check('2').report().verified_ms,0);
+  setup(15000000);
+  assert.equal(check().report().verified_ms,0);
+});

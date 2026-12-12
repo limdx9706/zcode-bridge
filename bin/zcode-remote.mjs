@@ -220,7 +220,7 @@ async function main() {
       client = chosen.client;
     }
     if (!CLIENTS.includes(client)) reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一`);
-    const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs(), env, sourceDir };
+    const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env, sourceDir };
     const outcome = args['dry-run'] ? previewSetup(fields) : applySetup(fields);
     emit({ ok: true, command, ...outcome, env });
     return;
@@ -243,7 +243,7 @@ async function main() {
     }
     const checks = [];
     for (const client of targets) checks.push(await checkClient({ client, command: process.execPath, args: cliArgs,
-      timeoutMs: waitMaxBudgetMs(), env, sourceDir, homeDir: os.homedir() }));
+      timeoutMs: waitMaxBudgetMs()+60000, env, sourceDir, homeDir: os.homedir() }));
     const ok = checks.every(item => item.ok);
     emit({ ok, command, checks, ...(ok ? {} : { hint: '按 checks[].config.differences、skill.files[].status 与 mcp.error 定位偏差' }) });
     if (!ok) process.exitCode = 1;
@@ -270,7 +270,7 @@ async function main() {
       if (!client || !CLIENTS.includes(client)) {
         reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一${args.apply ? '（--apply 需要指定客户端）' : ''}`);
       }
-      const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs(), env };
+      const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env };
       if (args.apply) {
         const applied = applyMcpConfig(fields);
         // skill 随 --apply 一起装（cursor/gemini-cli 没有统一 skill 目录，只装 MCP）

@@ -28,6 +28,7 @@ export function profileTools(profile) {
 export function instructions(profile) {
   if (profile === 'readonly') return 'Read session evidence and report findings with their limitations.';
   return [
+    'On install inspect your own effective tool and idle timeouts. Configure >=3h+60s, reload, verify with inspect(view=probe,timeout_ms), confirm ref. Investigate fixes before reporting limits.',
     'You own investigation, design, independent review and release decisions. ZCode implements, tests and fixes.',
     'Use zcode_task_inspect with view=list for tasks, devices or sessions to locate the original session, history to check execution.',
     'Read the repository and history first. Separate facts from hypotheses. Split by independently testable outcomes.',

@@ -50,7 +50,7 @@ test('A01 临时目录预览不写盘；安装保留其他配置与注释、装 
   assert.equal(root.numStartups, 7);
   assert.deepEqual(root.mcpServers.notes, { command: 'uvx', args: ['notes'] });
   assert.equal(root.mcpServers.zcode_bridge.type, 'stdio');
-  assert.equal(root.mcpServers.zcode_bridge.timeout, 10_800_000);
+  assert.equal(root.mcpServers.zcode_bridge.timeout, 10_860_000);
   const refs = fs.readdirSync(path.join(sourceDir, 'references')).filter(name => name.endsWith('.md'));
   for (const name of ['SKILL.md', ...refs.map(ref => path.join('references', ref))]) {
     assert.equal(fs.readFileSync(path.join(home, '.claude', 'skills', 'zcode-bridge', name), 'utf8'),
@@ -224,7 +224,7 @@ test('A03 OpenCode：真正写入 mcp.servers 的 local 条目、command 数组/
   assert.equal(entry.type, 'local');
   assert.deepEqual(entry.command.slice(0, 5), [process.execPath, bin, 'mcp', '--transport', 'auto']);
   assert.deepEqual(entry.environment, { ZCODE_REMOTE_HOME: path.join(home, 'remote') });
-  assert.equal(entry.timeout.execution, 10_800_000);
+  assert.equal(entry.timeout.execution, 10_860_000);
   assert.equal(entry.env, undefined, 'OpenCode 不写其他客户端的 env 字段');
   const skillDir = path.join(home, '.config', 'opencode', 'skills', 'zcode-bridge');
   const refs = fs.readdirSync(path.join(sourceDir, 'references')).filter(name => name.endsWith('.md'));
@@ -249,7 +249,7 @@ test('A03 OpenCode 的 doctor 自检通过：配置比对、5 个引用与真实
   assert.equal(check.config.ok, true);
   assert.deepEqual(check.config.differences, []);
   assert.equal(check.config.actual.type, 'local');
-  assert.equal(check.config.actual.timeout, 10_800_000);
+  assert.equal(check.config.actual.timeout, 10_860_000);
   assert.equal(check.skill.files.length, 6);
   assert.equal(check.skill.ok, true);
   assert.equal(check.mcp.ok, true);
