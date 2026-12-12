@@ -46,14 +46,19 @@ function held(bridge, operation, report) {
 export async function hold(bridge, args, report) {
   const whole = !!report?.ready && (args.timeout_ms === undefined || held(bridge, args.operation_id, report));
   const result = await bridge.call('zcode_wait', whole ? { ...args, timeout_ms: waitMaxBudgetMs() } : args);
-  if (result?.status === 'working' && result.wait_timed_out === true) {
-    if (!spent.has(bridge)) spent.set(bridge, new Set());
-    const set = spent.get(bridge);
-    set.add(args.operation_id);
-    if (set.size > 256) set.delete(set.values().next().value);
-  }
+  if (result?.status === 'working' && result.wait_timed_out === true) markSpent(bridge, args.operation_id);
   return result;
 }
+
+function markSpent(bridge, operation) {
+  if (!spent.has(bridge)) spent.set(bridge, new Set());
+  const set = spent.get(bridge);
+  set.add(operation);
+  if (set.size > 256) set.delete(set.values().next().value);
+}
+// How often a resumed call checks a desktop that is still busy after the wait
+// engine stopped following the task.
+export const timing = { lostPollMs: 10_000 };
 
 // Adds what only this process can see: the Git increment of the local
 // repository, and the test logs the task's commands wrote.
@@ -230,10 +235,20 @@ export async function workflow(bridge, name, args, report) {
     if (!task.ok) return task;
   }
   if (task.status === 'tracking_lost') {
-    const pack = await call('zcode_task_inspect', {view:'evidence', task_id:task.task_id});
-    if (!pack.ok || !pack.review_id) return pack;
-    return { ...await completeEvidence(bridge, pack), structured:true, status:'completed',
-      verdict_source:'task-history' };
+    // The wait engine stopped following this attempt, so Bridge rebuilds its
+    // outcome from the session. While the desktop is still busy this call keeps waiting.
+    for (;;) {
+      const pack = await call('zcode_task_inspect', {view:'evidence', task_id:task.task_id});
+      if (pack.ok)
+        return { ...await completeEvidence(bridge, pack), structured:true, status:'completed',
+          verdict_source:'task-history' };
+      if (pack.reason !== 'active-or-pending') return pack;
+      if (Date.now() + timing.lostPollMs >= deadline) {
+        markSpent(bridge, task.operation_id);
+        return { ...pack, wait_timed_out:true };
+      }
+      await new Promise(resolve => setTimeout(resolve, timing.lostPollMs));
+    }
   }
   if (!task.operation_id) return { ...task, ok: false, error: task.last_error ?? 'operation-unavailable' };
   const { task_id, operation_id } = task;

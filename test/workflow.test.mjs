@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {workflow, completeEvidence, translateReview, hold} from '../mcp/workflow.mjs';
+import {workflow, completeEvidence, translateReview, hold, timing} from '../mcp/workflow.mjs';
 import {logPath as logPathOf} from '../mcp/test-reports.mjs';
 import {runsHere} from '../mcp/increment.mjs';
 import {waitMaxBudgetMs} from '../lib/execution-wait.mjs';
@@ -250,4 +250,61 @@ test('a wait that ran out of budget is resumed with the whole budget on a host c
   // zcode_wait alone: the first wait on a configured host uses the whole budget.
   await hold(limited,{operation_id:'y'},ready);
   assert.equal(budgets.at(-1),waitMaxBudgetMs());
+});
+
+test('a task the wait engine stopped following is rebuilt from the session, and its resume keeps waiting while the desktop is busy',async()=>{
+  const calls=[];let busy=1;
+  const bridge={async call(name,args){
+    calls.push(args.view??name);
+    if(name==='zcode_wait')return {ok:true,status:'completed',timeout:args.timeout_ms};
+    if(args.view==='contract')return {ok:true,task_id:'lost',operation_id:'op_lost',status:'tracking_lost'};
+    if(args.view==='evidence')return busy-->0
+      ?{ok:false,error:'tracking-lost',reason:'active-or-pending',next_action:'resume_wait'}
+      :{ok:true,task_id:'lost',operation_id:'op_lost',review_id:'rev9',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
+  }};
+  timing.lostPollMs=20;
+  try{
+    const out=await workflow(bridge,'zcode_task_inspect',{view:'wait',task_id:'lost'},{ready:true});
+    assert.deepEqual(calls,['contract','evidence','evidence']);
+    assert.equal(out.status,'completed');
+    assert.equal(out.review_id,'rev9');
+    assert.equal(out.verdict_source,'task-history');
+    busy=Infinity;
+    const cut=await workflow(bridge,'zcode_task_inspect',{view:'wait',task_id:'lost',timeout_ms:400},{ready:true});
+    assert.equal(cut.ok,false);
+    assert.equal(cut.reason,'active-or-pending');
+    assert.equal(cut.wait_timed_out,true);
+    assert.equal(cut.next_action,'resume_wait');
+    const again=await hold(bridge,{operation_id:'op_lost',timeout_ms:1000},{ready:true});
+    assert.ok(again.timeout>1000,'the next wait on this operation uses the whole budget');
+  }finally{timing.lostPollMs=10_000;}
+});
+
+test('a wait that lost its boundary returns the evidence rebuilt from the session, or the reason it could not be',async()=>{
+  const run=async pack=>{
+    const calls=[];
+    const bridge={async call(name,args){
+      calls.push(args.view??name);
+      if(name==='zcode_task_submit')return {ok:true,task_id:'l2',operation_id:'op_l2'};
+      if(name==='zcode_wait')return {ok:true,status:'unknown',unknown_reason:'boundary-scrolled-out',message:'lost'};
+      return pack;
+    }};
+    const out=await workflow(bridge,'zcode_task_submit',{task_id:'l2',contract:{}},{ready:true});
+    assert.deepEqual(calls,['zcode_list_devices','zcode_task_submit','zcode_wait','evidence']);
+    return out;
+  };
+  const recovered=await run({ok:true,task_id:'l2',operation_id:'op_l2',review_id:'rev10',recovered_from:'boundary-scrolled-out',
+    status:'evidence_incomplete',evidence:{missing:['test:npm test'],refs:{},failed:{}}});
+  assert.equal(recovered.status,'completed');
+  assert.equal(recovered.message,undefined);
+  assert.equal(recovered.unknown_reason,undefined);
+  assert.equal(recovered.recovered_from,'boundary-scrolled-out');
+  assert.equal(recovered.review_id,'rev10');
+  assert.equal(recovered.next_action,'collect_evidence');
+  const unresolved=await run({ok:false,error:'tracking-lost',task_id:'l2',operation_id:'op_l2',status:'tracking_lost',
+    reason:'later-input',next_action:'inspect_history'});
+  assert.equal(unresolved.ok,false);
+  assert.equal(unresolved.reason,'later-input');
+  assert.equal(unresolved.unknown_reason,'boundary-scrolled-out');
+  assert.equal(unresolved.next_action,'inspect_history');
 });

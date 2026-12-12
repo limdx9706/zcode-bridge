@@ -406,7 +406,9 @@ test('lost boundary survives restart and recovers only the idle, matching turn b
     send:assert.fail,
   };
   const read=()=>handleTask(store,'zcode_task_inspect',{task_id:'T1',view:'evidence'},services);
-  assert.equal((await read()).reason,'active-or-pending');
+  const busy=await read();
+  assert.equal(busy.reason,'active-or-pending');
+  assert.equal(busy.next_action,'resume_wait');
   assert.equal(store.get('T1').status,'tracking_lost');
   services.inspect=async()=>({phase:'completedSuccess',running:false});
   const h=await services.history();
@@ -417,6 +419,12 @@ test('lost boundary survives restart and recovers only the idle, matching turn b
   h.messages[0].info.metadata.inputIntent.sourceCommandId='wrong';
   assert.equal((await read()).reason,'input-outside-history');
   h.messages[0].info.metadata.inputIntent.sourceCommandId='input-1';
+  // A continuation row names a synthetic parent; the turn's own last row decides.
+  delete h.messages[1].info.time.completed;
+  h.messages.push({info:{id:'c',role:'assistant',parentID:'synthetic-wake',time:{completed:300}},parts:[{type:'text',text:'later'}]});
+  assert.equal((await read()).reason,'reply-unconfirmed');
+  h.messages[1].info.time.completed=100;
+  h.messages.pop();
   const [pack,same]=await Promise.all([read(),read()]);
   assert.ok(pack.review_id);
   assert.equal(pack.review_id,same.review_id);
@@ -427,4 +435,36 @@ test('lost boundary survives restart and recovers only the idle, matching turn b
     decision:'changes_requested',rework:true,checks:[{id:'A01',result:'fail',reason:'missing branch'}]},services);
   assert.equal(retry.operation_id,'op_2');
   assert.equal(retry.attempt,2);
+});
+
+test('rows paged from the desktop store recover a turn whose input left the history window', async t => {
+  const store=taskStore(temp(t),'A');
+  await store.submit(args,send);
+  store.sync('op_1',{state:'unknown',confirmed:true,unknown_reason:'no-progress'});
+  const services={
+    inspect:async()=>({phase:'completedSuccess'}),
+    history:async()=>({ok:true,source:'v4-rows',session:{workspace,sessionId:session_id},messages:[
+      {info:{id:'7001',role:'user',metadata:{inputIntent:{sourceCommandId:'input-1'}}}},
+      {info:{id:'7002',role:'assistant',parentID:'7001'},parts:[{type:'tool',tool:'bash',callID:'c1',
+        state:{status:'completed',input:{command:'npm test'},exitCode:0,output:'ok'}}]}
+    ]}),
+    send:assert.fail,
+  };
+  const pack=await handleTask(store,'zcode_task_inspect',{task_id:'T1',view:'evidence'},services);
+  assert.ok(pack.review_id);
+  assert.equal(pack.recovered_from,'no-progress');
+  assert.equal(pack.status,'ready_for_review');
+  assert.equal(pack.evidence.counts.bash,1);
+  assert.match(pack.evidence.refs['npm test'],/^ev_/);
+  const other=taskStore(temp(t),'B');
+  await other.submit({...args,device:'B'},send);
+  other.sync('op_1',{state:'unknown',confirmed:true,unknown_reason:'boundary-scrolled-out'});
+  services.inspect=async()=>({phase:'running',running:true});
+  const running=await handleTask(other,'zcode_task_inspect',{task_id:'T1',view:'evidence'},services);
+  assert.equal(running.reason,'active-or-pending');
+  services.inspect=async()=>({phase:'completedSuccess',running:false});
+  services.history=async()=>({ok:true,session:{workspace,sessionId:session_id,status:'running'},messages:[]});
+  const elsewhere=await handleTask(other,'zcode_task_inspect',{task_id:'T1',view:'evidence'},services);
+  assert.equal(elsewhere.reason,'session-unconfirmed');
+  assert.equal(other.get('T1').status,'tracking_lost');
 });

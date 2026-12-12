@@ -56,7 +56,9 @@ Bridge 把任务书渲染成一份给实现者的计划：标题、工作目录�
 
 发送在请求写到桌面之前失败时，回执给出原因，任务记为 blocked；换会话重新派发时沿用 task_id、带上当前 version。请求可能已经到达桌面时，回执为 send-unconfirmed 并带 reconcile {view, session_id, command_id, device}，按它对账。任务按设备保存，查另一台设备上的任务时带上它的 device。
 
-MCP 进程从本机可访问且起点提交匹配的仓库读取本轮变化，结果在 `evidence.increment`。已有改动单列，新文件按名称列出，预览优先展示代码，每次最多六个文件，每个文件 1200 字符。测试命令把输出写到绝对路径的日志文件时，Bridge 读取日志末尾的汇总判断结果，摘要见 `evidence.test_reports`；测试之后又改过源码的日志标为 stale。所选设备是本进程所在的机器时才读取，判断依据是设备由自己主机上报的名字。其他设备上的任务，increment 为 inspect_repository，由主 Agent 补查。MCP 进程重启或仓库不可达时同样由主 Agent 补查。
+MCP 进程从本机可访问且起点提交匹配的仓库读取本轮变化，结果在 `evidence.increment`。已有改动单列，新文件按名称列出，预览优先展示代码，每次最多六个文件，每个文件 1200 字符。测试命令把输出写到绝对路径的日志文件时，Bridge 读取日志末尾的汇总判断结果，摘要见 `evidence.test_reports`；测试之后又改过源码的日志标为 stale。所选设备是本进程所在的机器时才读取，判断依据是设备由自己主机上报的名字。其他设备上的任务，increment 为 inspect_repository，由主 Agent 补查。MCP 进程重启或仓库不可达时同样由主 Agent 补查。未完整展示的文件列在 `increment.review`，回执的 next_action 为 read_full_diff 时按它补读完整差异。
+
+等待引擎丢失本次执行的边界时，任务进入 tracking_lost，回执为 unknown 并带 unknown_reason（boundary-scrolled-out、state-unconfirmed 或 no-progress）。用同一任务的 `view=wait` 或 `view=evidence` 恢复。Bridge 核对会话已空闲、本次输入之后没有新的用户输入，再从会话历史取回这一轮的结果，回执带 recovered_from，随后照常验收或返工。桌面仍在运行时续等调用继续挂住。无法确认归属时回执给出 reason，按 next_action 核对原会话历史。
 
 等待模式默认 `auto_compact=true`，可单次关闭。确认任务归属并保存本轮记录后发起原生压缩，accepted 表示已受理。压缩期间下一任务先登记为 queued，以 task_id 续等，实际投递后关联 operation_id。后台派单用 `wait=false`，需要压缩时显式传 `auto_compact=true`。Hub 常驻跟踪，纯 Direct 在本机 Bridge 进程存活期间跟踪，进程重启后以原设备和任务编号恢复。
 

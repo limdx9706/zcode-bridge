@@ -17,6 +17,10 @@ git diff "$START" -- "$FILE"
 
 新文件直接读。返工时从上一轮的 to 开始，只读这一轮的变化。远端仓库由主 Agent 通过可用的访问方式核对同一版本。
 
+## 恢复执行记录
+
+等待失去输入边界后，任务进入 `tracking_lost`。用原任务的 `view=evidence` 或 `view=wait` 恢复。Bridge 校验桌面终态、工作区、会话、原输入与后续消息，恢复结果用 `recovered_from` 标明原因。任务仍有活动或无法确认归属时，按 `reason` 核对原会话历史。只有拿到当前尝试的 `review_id` 后才进行验收或返工。
+
 ## 核实测试
 
 `evidence.refs` 是通过的测试，`failed` 是失败的，`missing` 是需要主 Agent 核实的项，`test_reports` 是 Bridge 从本机日志读到的汇总。用 `zcode_task_inspect(view=execution, task_id, ref)` 读命令的完整输出，用 `view=evidence` 恢复审查记录，重启后用 `view=list` 找任务。
