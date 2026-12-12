@@ -2,6 +2,7 @@
 // 标准 stdio MCP 外壳。业务经统一桥接入口；帮助/导入不启动 stdin 监听。
 // 0.7.0：SEP-2663 原生 Tasks（io.modelcontextprotocol/tasks）协商与 tasks/* 方法（见 mcp/tasks-2663.mjs）——
 // 仅 modern era 协议日期 + 客户端声明扩展时启用；未协商客户端零变化（tools/call 照常内联返回）。
+import {workflow} from './workflow.mjs';
 import {readiness} from '../lib/integration/readiness.mjs';
 import { createReceipts,nextAction } from '../lib/presentation/receipts.mjs';
 import { historyPage } from '../lib/presentation/history.mjs';
@@ -134,6 +135,8 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
         const paged = Object.keys(selectors).length>0;
         let raw=name==='zcode_task_inspect'&&args.view==='recall'?receipts.recall(args.ref,args.offset,args.limit):
           name==='zcode_task_inspect'&&args.view==='metrics'?{ok:true,metrics:receipts.metrics()}:
+          name==='zcode_task_submit'||(name==='zcode_task_inspect'&&args.view==='wait')?
+            await workflow(bridge,name,args,check().report()):
           await bridge.call(name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);
         if(name==='zcode_status')raw={...raw,readiness:check().report(),version:'0.15.0',profile,policy,transport:bridge.selectedTransport?.()??raw.transport,tasksNegotiated};
         if(paged)raw=historyPage(raw,{...selectors,limit:args.limit});

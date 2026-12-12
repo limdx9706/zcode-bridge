@@ -14,7 +14,7 @@ test('MCP：握手、工具清单与Codex辅助方法均有合法响应', async 
     assert.equal(result.result.serverInfo.name, 'zcode-bridge');
   }
   const tools = (await handle(request('tools/list'))).result.tools;
-  assert.deepEqual(tools.map(t=>t.name).sort(),['zcode_resolve_interaction','zcode_stop_session','zcode_task_inspect','zcode_task_review','zcode_task_submit','zcode_wait']);
+  assert.deepEqual(tools.map(t=>t.name).sort(),['zcode_resolve_interaction','zcode_stop_session','zcode_task_inspect','zcode_task_review','zcode_task_submit']);
   for(const name of ['zcode_send_message','zcode_goal_set','zcode_create_session']){
     assert.equal((await handle(request('tools/call',{name,arguments:{}}))).error.code,-32602);
   }
@@ -48,7 +48,7 @@ test('MCP：等待回执带 structuredContent（等待状态与执行状态区�
   const outcome = { ok: true, structured: true, status: 'working', wait_timed_out: true,
     operation: { operation_id: 'op_' + 'a'.repeat(24), session_id: 'sess_1' }, message: '预算耗尽可续等' };
   const handle = createRpcHandler({ call: async () => outcome });
-  const result = (await handle(request('tools/call', { name: 'zcode_wait', arguments: { operation_id: 'op_' + 'a'.repeat(24) } }))).result;
+  const result = (await handle(request('tools/call', { name: 'zcode_task_inspect', arguments: { view:'wait',operation_id: 'op_' + 'a'.repeat(24) } }))).result;
   assert.equal(result.isError, undefined, '等待预算耗尽不是工具错误');
   assert.equal(result.structuredContent.status, 'working');
   assert.equal(result.structuredContent.wait_timed_out, true);

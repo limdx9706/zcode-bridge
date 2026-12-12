@@ -116,8 +116,8 @@ test('A02 doctor 在临时 HOME 完成真实握手，报告版本/指令/六工�
   assert.equal(check.mcp.version, '0.15.0');
   assert.match(check.mcp.protocolVersion, /2026-07-28|2025-06-18/);
   assert.match(check.mcp.instructions, /ZCode implements/);
-  assert.equal(check.mcp.toolCount, 6);
-  for (const name of ['zcode_task_submit', 'zcode_task_inspect', 'zcode_task_review', 'zcode_wait', 'zcode_resolve_interaction', 'zcode_stop_session']) {
+  assert.equal(check.mcp.toolCount, 5);
+  for (const name of ['zcode_task_submit', 'zcode_task_inspect', 'zcode_task_review', 'zcode_resolve_interaction', 'zcode_stop_session']) {
     assert.ok(check.mcp.tools.includes(name), name);
   }
   assert.equal(check.mcp.waitBudgetMs, 10_800_000);
@@ -167,7 +167,7 @@ test('A02 doctor 绝不执行配置里的命令：写有副作用的 command 不
   assert.equal(result.status, 1, '配置偏差应报失败');
   const check = JSON.parse(result.stdout).checks[0];
   assert.equal(check.mcp.ok, true, '握手仍由自身 Bridge 完成');
-  assert.equal(check.mcp.toolCount, 6);
+  assert.equal(check.mcp.toolCount, 5);
   assert.equal(fs.existsSync(marker), false, '配置命令没有被运行');
 });
 
@@ -253,7 +253,7 @@ test('A03 OpenCode 的 doctor 自检通过：配置比对、5 个引用与真实
   assert.equal(check.skill.files.length, 6);
   assert.equal(check.skill.ok, true);
   assert.equal(check.mcp.ok, true);
-  assert.equal(check.mcp.toolCount, 6);
+  assert.equal(check.mcp.toolCount, 5);
 });
 
 test('doctor 按相同的 profile/policy 比对安装参数，避免把正确安装误报为偏差', async t => {
