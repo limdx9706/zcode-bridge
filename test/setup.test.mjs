@@ -199,3 +199,59 @@ test('A02 doctor 无客户端配置时明确报未安装，不扫描或启动任
   assert.equal(report.error, 'no-client-installed');
   assert.deepEqual(report.checks, []);
 });
+
+test('A03 OpenCode：真正写入 mcp.servers 的 local 条目、command 数组/环境/毫秒超时，装全部 Skill，幂等', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const file = path.join(home, '.config', 'opencode', 'opencode.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ $schema: 'https://opencode.ai/config.json', theme: 'user-theme',
+    mcp: { servers: { other: { type: 'remote', url: 'https://example.test' } } } }, null, 2));
+
+  const preview = output(run(home, ['setup', '--client', 'opencode', '--dry-run']));
+  assert.equal(preview.config.file, file);
+  assert.deepEqual(preview.config.entry.command.slice(1, 5), [bin, 'mcp', '--transport', 'auto']);
+  assert.equal(fs.readFileSync(file, 'utf8').includes('other'), true, '预览不改盘');
+
+  const applied = output(run(home, ['setup', '--client', 'opencode']));
+  assert.equal(applied.config.changed, true);
+  assert.equal(applied.skill.supported, true);
+  const root = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(root.$schema, 'https://opencode.ai/config.json');
+  assert.equal(root.theme, 'user-theme');
+  assert.deepEqual(root.mcp.servers.other, { type: 'remote', url: 'https://example.test' });
+  const entry = root.mcp.servers.zcode_bridge;
+  assert.equal(entry.type, 'local');
+  assert.deepEqual(entry.command.slice(0, 5), [process.execPath, bin, 'mcp', '--transport', 'auto']);
+  assert.deepEqual(entry.environment, { ZCODE_REMOTE_HOME: path.join(home, 'remote') });
+  assert.equal(entry.timeout.execution, 10_800_000);
+  assert.equal(entry.env, undefined, 'OpenCode 不写其他客户端的 env 字段');
+  const skillDir = path.join(home, '.config', 'opencode', 'skills', 'zcode-bridge');
+  const refs = fs.readdirSync(path.join(sourceDir, 'references')).filter(name => name.endsWith('.md'));
+  for (const name of ['SKILL.md', ...refs.map(ref => path.join('references', ref))]) {
+    assert.equal(fs.readFileSync(path.join(skillDir, name), 'utf8'), fs.readFileSync(path.join(sourceDir, name), 'utf8'), name);
+  }
+  const backups = fs.readdirSync(path.dirname(file)).filter(name => name.startsWith('opencode.json.bak-'));
+  const again = output(run(home, ['setup', '--client', 'opencode']));
+  assert.equal(again.config.changed, false);
+  assert.equal(again.skill.changed, false);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.startsWith('opencode.json.bak-')), backups);
+});
+
+test('A03 OpenCode 的 doctor 自检通过：配置比对、5 个引用与真实握手全绿', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  assert.equal(run(home, ['setup', '--client', 'opencode']).status, 0);
+  const result = run(home, ['doctor', '--client', 'opencode']);
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const check = JSON.parse(result.stdout).checks[0];
+  assert.equal(check.client, 'opencode');
+  assert.equal(check.config.ok, true);
+  assert.deepEqual(check.config.differences, []);
+  assert.equal(check.config.actual.type, 'local');
+  assert.equal(check.config.actual.timeout, 10_800_000);
+  assert.equal(check.skill.files.length, 6);
+  assert.equal(check.skill.ok, true);
+  assert.equal(check.mcp.ok, true);
+  assert.equal(check.mcp.toolCount, 6);
+});
