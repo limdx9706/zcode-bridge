@@ -5,7 +5,7 @@
 ## 读本轮结果
 
 1. 用 `zcode_task_inspect(view=contract, task_id)` 读任务书。
-2. 读 `evidence.increment`：仓库、from、to、files、preexisting（派发前已有改动）、untracked、previews。返回时 `more` 表示预览被截断。
+2. 读 `evidence.increment`：仓库、from、to、files、preexisting（派发前已有改动）、untracked、previews。单文件 `more` 表示预览截断。增量中有未完整展示的文件时，`next_action=read_full_diff`，按 `increment.review.files` 补读；`omitted` 大于零时先在仓库列出剩余路径。
 3. 在对应仓库读完整改动。START 取 increment.from。
 
 ```sh

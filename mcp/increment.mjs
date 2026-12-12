@@ -116,21 +116,16 @@ export async function finishIncrement(start) {
       .filter((f) => rank(f) < 2 && !end.fresh.includes(f))
       .sort((a, b) => rank(a) - rank(b))
       .slice(0, 6)) {
-      let patch;
-      try {
-        patch = await git(root, ...options, '-U1', head, '--', file);
-      } catch {
-        continue; // keep the file in the list for independent inspection
-      }
+      const patch = await git(root, ...options, '-U1', head, '--', file);
       previews.push({ file, text: patch.slice(0, 1200), more: patch.length > 1200 });
     }
     if ((await git(root, 'rev-parse', 'HEAD')).trim() !== end.head) return unavailable;
-    const shown = new Set(previews.filter(p => !p.more && !p.text.includes('Binary files ')).map(p => p.file));
-    const unread = files.filter(file => !shown.has(file));
+    // What the previews did not show in full still has to be read before review.
+    const shown = new Set(previews.filter((p) => !p.more).map((p) => p.file));
+    const unread = files.filter((file) => !shown.has(file));
     const review = unread.length ? {
       action: 'read_full_diff',
       files: unread.slice(0, 80),
-      total: unread.length,
       omitted: Math.max(0, unread.length - 80),
       instruction: 'Read the full diff for these files from increment.from in increment.repository before review. Open untracked files directly. For omitted paths list the full increment with git diff --name-only and git ls-files --others --exclude-standard.',
     } : undefined;
@@ -144,7 +139,7 @@ export async function finishIncrement(start) {
       preexisting: dirty.slice(0, 30),
       untracked: end.fresh.filter((f) => files.includes(f)).slice(0, 30),
       previews,
-      ...(review && { review, truncated: true }),
+      ...(review && { review }),
       status: files.length ? 'observed' : 'inspect_repository',
     });
   } catch {

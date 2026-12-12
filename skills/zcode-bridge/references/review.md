@@ -5,7 +5,7 @@
 ## 读作品
 
 1. 用 zcode_task_inspect(view=contract, task_id) 读任务书，再读返回的 evidence.increment：仓库、from、to、files、已有改动、previews 和 test_reports。
-2. 在该仓库读完整改动：先 `git diff --stat <from> --`，再对每个文件 `git diff <from> -- <file>`，新文件直接读。预览被截断时读完整差异。
+2. 在该仓库读完整改动：先 `git diff --stat <from> --`，再对每个文件 `git diff <from> -- <file>`，新文件直接读。增量带 `review.files` 时按它读完整差异。
 3. 读测试和结果。evidence.refs 是通过的测试，failed 是失败的，missing 是需要你自己核实的项：读指定的报告，或运行任务书里的测试命令，再用 reviewer_tests [{command,revision,exit:0,summary}] 记录，引用时写 reviewer:0。
 
 ## 三遍审查

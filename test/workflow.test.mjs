@@ -78,7 +78,6 @@ test('local increments separate existing edits and include source after large do
   const second=await run('review',{rework:true});
   assert.equal(second.from,first.to);
   assert.deepEqual(second.files,['query.sql']);
-  assert.equal(first.truncated,true);
   assert.deepEqual(first.review.files,['a.md','query.sql']);
   assert.deepEqual(second.review.files,['query.sql']);
   assert.equal(second.previews[0].text.length,1200);
