@@ -53,6 +53,7 @@
 | 独立验收与返工 | 主 Agent 读差异并运行取值，发现 `feeBetween(null, …)` 返回 832000。`zcode_task_review`（changes_requested、rework=true）一次调用派发修复并等待 88 秒，带回新的增量和证据，核对后 accepted。 |
 | 续等预算 | 后台派发后，`view=wait` 带 `timeout_ms: 5000` 首次 5.0 秒返回 working；同一参数再次调用用全额预算，挂 37.9 秒到任务结束并带回完整证据。 |
 | 本机证据归属 | 对真实 Hub 的设备列表核对本机判定：Mac（默认设备）为本机，两台 Windows 设备和未知设备为远程。 |
+| 原生工具路径 | Codex 重启后加载 0.17.1，宿主等待预算 10800 秒、就绪状态为真。后台派发后，同一组参数（view=wait、timeout_ms: 5000）第一次 5.08 秒返回 working，第二次挂 32.38 秒到任务结束并带回完整证据；任务核对后验收通过。 |
 | 会话不存在 | 派发到不存在的会话，1.1 秒返回 session-not-found 与桌面说明，任务记为 blocked，abandoned 结案。 |
 | 回归 | 代码 `783ed16` 运行 `node --test --test-concurrency=3 test/*.test.mjs`：481 项通过，失败、跳过、取消为 0。 |
 
