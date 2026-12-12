@@ -57,3 +57,16 @@
 | 会话不存在 | 派发到不存在的会话，1.1 秒返回 session-not-found 与桌面说明，任务记为 blocked，abandoned 结案。 |
 | 回归 | 代码 `783ed16` 运行 `node --test --test-concurrency=3 test/*.test.mjs`：481 项通过，失败、跳过、取消为 0。 |
 
+## 研发协作链路验收（0.17.2，2026-12-12）
+
+0.17.2 在真实开发任务上验收。Codex 对话「一点停支付开发」驱动 ZCode 会话 `sess_223e8839-f96d-4ea1-9575-1ef28d5f6415`，工作区 `/Users/lidongxin/Desktop/ydt`，仓库 `ydt-cloud/ydt-record`，任务 `ydt-09C-1`。
+
+| 项目 | 实测结果 |
+| --- | --- |
+| 跟踪丢失后的恢复 | 第 2 次执行的输入行滚出桌面历史窗口，等待返回 `unknown / boundary-scrolled-out`，任务记为 `tracking_lost`。`view=evidence` 用 12.1 秒按原会话核对归属，恢复为 `ready_for_review`，带回 `recovered_from` 和 80 条执行记录，`mvn -o test` 记录核对通过，返工单派发成功。 |
+| 输入行记录 | 第 3 次执行 `op_67dbf7e84c88b6cff76621dd` 在投递后 23 毫秒记下输入行。回合 6.7 分钟、35 行历史，由订阅判定完成，边界漏读 0 次。 |
+| 等待中断后的续等 | Codex 侧的等待调用被中断，Hub 继续跟到回合结束，任务进入 `ready_for_review`。对话用 `view=wait` 一次调用 4.1 秒取回增量、执行记录、测试结果和 review_id。 |
+| 独立验收 | 对话对照本地提交 `fceb321`、`063dfb8`、全量日志与代码改动时间，`zcode_task_review` 2.7 秒 accepted。Hub 存档的缺项为空，自动压缩状态 accepted。 |
+| 返工测试命令 | 返工单的 `fix.tests` 填任务书已有的 `mvn -o test > /tmp/ydt-record-09c1-full.log 2>&1`，受理并派发为第 3 次执行。 |
+| 回归 | 代码 `abb80c9` 运行 `node --test --test-concurrency=3 test/*.test.mjs`：487 项通过，失败、跳过、取消为 0。`463f76c` 运行 `node --test test/collaboration.test.mjs test/review-workflow.test.mjs test/task-actions.test.mjs test/mcp-tasks.test.mjs`：31 项通过。 |
+
