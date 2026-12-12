@@ -288,6 +288,18 @@ test('guide 转成桌面原生插话模式；发送异常仍释放附着', async
   assert.equal(calls.at(-1).action, 'detach');
 });
 
+test('桌面找不到会话：请求写出前抛出带 session-not-found 的错误', async () => {
+  const calls = [];
+  const service = createSessionService({ request: async request => {
+    calls.push(request);
+    if (request.action === 'target') throw Error('找不到唯一的本机会话：' + sid);
+    return {};
+  } });
+  await assert.rejects(service.send({ services: {} }, { session_id: sid, text: 'x', mode: 'send' }),
+    (error) => error.code === 'session-not-found');
+  assert.equal(calls.some(call => call.action === 'send'), false);
+});
+
 test('交互状态：attach→detail→detach 归一化 pending 与 canStop；permission 审批可见可代答（R29-2）', async () => {
   const calls = [];
   const userInput = { interactionId: 'it-ui', kind: 'userInput', anchorRowId: 3, createdAt: 123,
