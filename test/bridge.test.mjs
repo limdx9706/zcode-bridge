@@ -71,10 +71,11 @@ test('direct 同进程串行释放；一次失败不阻塞后续且不自动重�
       active++; peak = Math.max(peak, active); connected++;
       try { await sleep(10); return await run({ environment: {}, relay: {} }); } finally { active--; released++; }
     },
-    service: { list: async () => { if (connected === 1) throw Object.assign(Error('offline'), { code: 'device-offline' }); return { ok: true }; } },
+    // R32-4：只有连接类失败才重做；业务失败（state-unavailable）原样返回，不自动重试。
+    service: { list: async () => { if (connected === 1) throw Object.assign(Error('not ready'), { code: 'state-unavailable' }); return { ok: true }; } },
   });
   const results = await Promise.all([bridge.call('zcode_list_sessions'), bridge.call('zcode_list_sessions')]);
-  assert.equal(results[0].error, 'device-offline'); assert.equal(results[1].ok, true);
+  assert.equal(results[0].error, 'state-unavailable'); assert.equal(results[1].ok, true);
   assert.equal(results[1].device?.device_mid, 'dev-m-1', '回执附实际设备（R20-C）');
   assert.equal(peak, 1); assert.equal(released, 2); assert.equal(connected, 2);
   bridge.close(); assert.equal((await bridge.call('zcode_list_sessions')).error, 'bridge-closed');
