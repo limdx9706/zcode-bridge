@@ -85,7 +85,7 @@ test('W07 optional 任务形态：逐请求 _meta opt-in 的 send → CreateTask
 
   // 未 opt-in：普通内联返回（不创建任务）
   const inline = (await handle(request('tools/call', {
-    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} },
+    name: 'zcode_task_submit', arguments: { wait:false, session_id: 'sess_12345678', task_id:'TEST',contract:{} },
   }))).result;
   assert.equal(inline.resultType, undefined, '未 opt-in 不返回 task 形态');
   assert.equal(JSON.parse(inline.content[0].text).ok, true);
@@ -152,7 +152,7 @@ test('W07 未协商客户端零变化：2025-06-18 握手下带 _meta 的 tasked
   const bridge = fakeBridge();
   const { handle } = await initHandler(bridge, { version: '2025-06-18' });
   const inline = (await handle(request('tools/call', {
-    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: META,
+    name: 'zcode_task_submit', arguments: { wait:false, session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: META,
   }))).result;
   assert.equal(inline.resultType, undefined, 'pre-2026 握手忽略扩展（extension.py:282-296）');
   assert.equal(JSON.parse(inline.content[0].text).ok, true);

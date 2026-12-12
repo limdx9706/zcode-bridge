@@ -27,9 +27,9 @@ import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
 import {taskRoutes} from '../lib/collaboration/tools.mjs';
 import {taskStore} from '../lib/collaboration/store.mjs';
-import {handleTask} from '../lib/collaboration/service.mjs';
+import {handleTask,driveQueue} from '../lib/collaboration/service.mjs';
 const tasksFor=ctx=>taskStore(DATA_DIR,['hub',ctx.ref,ctx.target.deviceMid,'codex']);
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -623,7 +623,7 @@ const handleSend = (sessionId, body, role, ctx, managed=false) => {
       hold_queued: true,
     }));
     if (submitted?.held) return registerDeferred(sessionId, text, ctx, targetSnapshot, submitted.routing, { role });
-    if (!submitted.ok) return [200, submitted];
+    if (!submitted.ok||submitted.waiting_compact) return [200, submitted];
     let reply = null;
     if (waitSeconds > 0) {
       const outcome = await hubEngine.wait(null, submitted.operation_id, { budgetMs: waitSeconds * 1000 });
@@ -1229,6 +1229,7 @@ const server = http.createServer(async (req, res) => {
       const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},{
         getRun:id=>hubEngine.get(id),
         send:async a=>(await handleSend(a.session_id,a,role,ctx,true))[1],
+        compact:(t,id)=>codexCall(ctx,env=>service.compactTask(env,t,id)),
         history:async (id,t)=>codexCall(ctx,env=>service.taskHistory(env,t))
       });
       return send(res,200,result);
@@ -1564,7 +1565,13 @@ server.listen(PORT, '0.0.0.0', () => {
   // ZCODE_HUB_ALWAYS_RECONNECT=0 时不做（回到按需连接）。
   if (process.env.ZCODE_HUB_ALWAYS_RECONNECT !== '0') {
     for (const target of targetStore.list()) {
-      try { warmUpstream(contextFor(target.ref)); }
+      try {
+        const ctx=contextFor(target.ref);
+        warmUpstream(ctx);
+        const store=tasksFor(ctx);
+        for(const task of store.list())if(task.status==='queued')
+          driveQueue(store,task,async a=>(await handleSend(a.session_id,a,'codex',ctx,true))[1]);
+      }
       catch (error) { process.stderr.write(`启动建连失败（${target.ref}）：${error?.message ?? error}\n`); }
     }
   }

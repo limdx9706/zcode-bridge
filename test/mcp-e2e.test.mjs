@@ -47,7 +47,7 @@ test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置
       ZCODE_REMOTE_HOME: home,
       ZCODE_HUB_URL: stack.baseUrl,
       ZCODE_HUB_TOKEN: stack.tokens.codex,
-      ZCODE_TRANSPORT: '',
+      ZCODE_CLIENT_TIMEOUT_MS:'10860000', ZCODE_TRANSPORT: '',
       ZCODE_HUB_DEVICE: '',
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -83,16 +83,17 @@ test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置
 
   // 长任务等待全链路（0.6.0，真实 stdio MCP → 真实 hub）：send(wait=0) → operation_id → zcode_wait 完成
   const sent = await invoke('zcode_task_submit',stage);
+  assert.equal(sent.status,'completed'); assert.ok(sent.review_id);
   assert.match(sent.operation_id, /^op_[0-9a-f]{24}$/, `send 返回 op_ 句柄：${JSON.stringify(sent).slice(0, 200)}`);
-  const waitRow = await call('tools/call', { name: 'zcode_wait', arguments: { operation_id: sent.operation_id, timeout_ms: 20000 } });
+  const waitRow = await call('tools/call', { name: 'zcode_task_inspect', arguments: {view:'wait',operation_id: sent.operation_id, timeout_ms: 20000 } });
   assert.ok(waitRow.result, `zcode_wait 无 result：${JSON.stringify(waitRow).slice(0, 300)}`);
   const waited = JSON.parse(waitRow.result.content[0].text);
   assert.equal(waited.status, 'completed', `等待未完成：${JSON.stringify(waited).slice(0, 200)}`);
   assert.equal(waited.wait_timed_out, false);
-  assert.equal(waited.result?.text, '夹具回复：已收到并处理。');
+  assert.equal(waited.executor_claim?.text, '夹具回复：已收到并处理。');
   assert.equal(waitRow.result.structuredContent?.status, 'completed', '回执带 structuredContent（状态与正文同源）');
   const sendsTotal = stack.state.commands.filter(envelope => envelope?.type === 'sendText').length;
-  const reWait = await call('tools/call', { name: 'zcode_wait', arguments: { operation_id: sent.operation_id, timeout_ms: 2000 } });
+  const reWait = await call('tools/call', { name: 'zcode_task_inspect', arguments: {view:'wait',operation_id: sent.operation_id, timeout_ms: 2000 } });
   assert.equal(JSON.parse(reWait.result.content[0].text).status, 'completed');
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
 

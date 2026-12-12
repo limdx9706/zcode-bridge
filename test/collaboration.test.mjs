@@ -151,3 +151,18 @@ test('V4 recovery walks earlier pages and scopes commands to the originating tur
   assert.equal(messages.length,2);
   assert.equal(messages[1].parts[0].state.output,'a');
 });
+
+test('compact queue survives reopen and concurrent drain retains command and policy',async t=>{
+  const dir=temp(t),store=taskStore(dir,'direct');
+  const stage=await store.submit({...args,goal:true,auto_approve:false},async()=>({ok:true,waiting_compact:true}));
+  assert.equal(stage.status,'queued');
+  const other=taskStore(dir,'direct');
+  const seen=[];
+  const deliver=async input=>{seen.push(input);return send()};
+  await Promise.all([store.drain(stage,deliver),other.drain(stage,deliver)]);
+  assert.equal(seen.length,1);
+  assert.equal(seen[0].command_id,stage.command_id);
+  assert.equal(seen[0].goal,true);
+  assert.equal(seen[0].auto_approve,false);
+  assert.equal(other.get('T1').status,'running');
+});
