@@ -390,3 +390,41 @@ test('high risk contracts carry the design, and the plan reaches the implementer
   assert.equal(ranTest('npm test:unit','npm test'),false);
 });
 
+
+test('lost boundary survives restart and recovers only the idle, matching turn before rework', async t => {
+  const dir=temp(t);
+  await taskStore(dir,'A').submit(args,send);
+  const store=taskStore(dir,'A');
+  const services={
+    getRun:()=>({state:'unknown',confirmed:true,unknown_reason:'boundary-scrolled-out'}),
+    inspect:async()=>({phase:'completedSuccess',running:true}),
+    history:async()=>({ok:true,session:{workspace,sessionId:session_id,status:'idle'},messages:[
+      {info:{id:'a',role:'user',metadata:{inputIntent:{sourceCommandId:'input-1'}}}},
+      {info:{id:'b',role:'assistant',parentID:'a',time:{completed:100}},
+        parts:[{type:'text',text:'done'}]}
+    ]}),
+    send:assert.fail,
+  };
+  const read=()=>handleTask(store,'zcode_task_inspect',{task_id:'T1',view:'evidence'},services);
+  assert.equal((await read()).reason,'active-or-pending');
+  assert.equal(store.get('T1').status,'tracking_lost');
+  services.inspect=async()=>({phase:'completedSuccess',running:false});
+  const h=await services.history();
+  services.history=async()=>h;
+  h.messages.push({info:{role:'user',id:'other'}});
+  assert.equal((await read()).reason,'later-input');
+  h.messages.pop();
+  h.messages[0].info.metadata.inputIntent.sourceCommandId='wrong';
+  assert.equal((await read()).reason,'input-outside-history');
+  h.messages[0].info.metadata.inputIntent.sourceCommandId='input-1';
+  const [pack,same]=await Promise.all([read(),read()]);
+  assert.ok(pack.review_id);
+  assert.equal(pack.review_id,same.review_id);
+  assert.equal(pack.executor_claim.text,'done');
+  assert.equal(pack.status,'evidence_incomplete');
+  services.send=async()=>({operation_id:'op_2'});
+  const retry=await handleTask(store,'zcode_task_review',{task_id:'T1',review_id:pack.review_id,
+    decision:'changes_requested',rework:true,checks:[{id:'A01',result:'fail',reason:'missing branch'}]},services);
+  assert.equal(retry.operation_id,'op_2');
+  assert.equal(retry.attempt,2);
+});

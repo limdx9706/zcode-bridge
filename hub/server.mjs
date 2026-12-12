@@ -978,6 +978,7 @@ const taskServices=ctx=>({
         getRun:id=>hubEngine.get(id),
         send:async a=>(await handleSend(a.session_id,a,'codex',ctx,true))[1],
         compact:(t,id)=>codexCall(ctx,env=>service.compactTask(env,t,id)),
+        inspect:id=>codexCall(ctx,env=>service.inspect(env,{session_id:id})),
         history:async (id,t)=>codexCall(ctx,env=>service.taskHistory(env,t))
       });
 

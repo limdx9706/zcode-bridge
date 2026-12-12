@@ -58,6 +58,7 @@ export async function hold(bridge, args, report) {
 // Adds what only this process can see: the Git increment of the local
 // repository, and the test logs the task's commands wrote.
 export async function completeEvidence(bridge, pack, args = {}) {
+  if (pack.status === 'tracking_lost' || pack.status === 'running') return pack;
   const entry = entryFor(bridge, {
     task_id: args.task_id ?? pack.task_id,
     session_id: pack.session_id,
@@ -228,6 +229,12 @@ export async function workflow(bridge, name, args, report) {
     task = await call('zcode_task_inspect', { view: 'contract', task_id: task.task_id });
     if (!task.ok) return task;
   }
+  if (task.status === 'tracking_lost') {
+    const pack = await call('zcode_task_inspect', {view:'evidence', task_id:task.task_id});
+    if (!pack.ok || !pack.review_id) return pack;
+    return { ...await completeEvidence(bridge, pack), structured:true, status:'completed',
+      verdict_source:'task-history' };
+  }
   if (!task.operation_id) return { ...task, ok: false, error: task.last_error ?? 'operation-unavailable' };
   const { task_id, operation_id } = task;
   const identity = { task_id, operation_id };
@@ -246,13 +253,25 @@ export async function workflow(bridge, name, args, report) {
     result = await hold(bridge, { operation_id, timeout_ms: Math.max(250, until - Date.now()) }, report);
   }
   const final = { ...identity, ...result, structured: true };
-  if (result.status !== 'completed' || !final.task_id) return final;
+  const lost = result.status === 'unknown' &&
+    ['boundary-scrolled-out','state-unconfirmed','no-progress'].includes(result.unknown_reason);
+  if ((!lost && result.status !== 'completed') || !final.task_id) return final;
   try {
     const pack = await bridge.call('zcode_task_inspect', {
       view: 'evidence',
       task_id: final.task_id,
       device: task.device ?? device,
     });
+    if (lost && (!pack.ok || !pack.review_id || pack.operation_id !== operation_id)) {
+      return { ...identity, ...pack, structured:true, unknown_reason:result.unknown_reason };
+    }
+    if (lost) {
+      delete final.message;
+      delete final.unknown_reason;
+      final.status = 'completed';
+      final.recovered_from = pack.recovered_from ?? result.unknown_reason;
+      final.verdict_source = 'task-history';
+    }
     if (!pack.ok) return { ...final, evidence_error: pack.error, next_action: 'inspect_evidence' };
     const complete = await completeEvidence(bridge, pack, { operation_id, task_id: final.task_id });
     const { result: claim, ...rest } = final;
