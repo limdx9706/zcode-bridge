@@ -71,6 +71,18 @@ zcode-bridge mcp-config --transport direct --format toml
 
 `--transport` 优先于 `ZCODE_TRANSPORT`。调用失败不会自动切换传输或重发消息。direct 按目标（账号+设备+窗口）串行：A 设备的长等待不阻塞 B 设备的读写，元数据/选择/列表操作不占连接队列；同一目标的操作仍串行。不同进程、官方远控网页、常驻 hub 仍共用同一桌面的单终端名额，可能互相替换（`terminal-replaced` 明确返回、不反抢）；不同设备之间并发不受此限制。已有 hub 时建议所有客户端共用 hub。
 
+### direct 的单终端约束与断线口径
+
+中继每台设备只保留一个远控终端：hub 常驻且自动重连，所以 hub 持有同一台设备时，direct 连接约 1 秒内会被顶掉；direct 明确返回 `terminal-replaced`，不反抢。回执带 `connection_lost`（`reason` / `at`）和按事实写的 `hint`：已配对 hub 时提示用 hub 传输等同一 `operation_id`，未配对时说明是另一个远控终端占用了名额。
+
+只剩 direct 一个终端时，`zcode_wait` 的断线按以下口径：
+
+- 回合运行中连接断开：等待侧立即察觉，3 秒内回 `status: unknown`、`error: upstream-unreachable`，句柄带 `connection_lost`；句柄保留，稍后用同一 `operation_id` 续等，不重发任务。
+- 非顶号断线：同一次 `zcode_wait` 内退避重连并继续等待，不重置总预算；`reconnects` 是本次调用的重连次数，窗口 `ZCODE_DIRECT_RECONNECT_MS` 默认 30 秒。窗口耗尽仍无结论时如实回 `unknown` + `connection_lost`，不伪造终态；顶号不重连。
+- 订阅健康但 60 秒零帧（`ZCODE_WAIT_SILENT_PROBE_MS`）：做一次保活读取与分类，确认连接与订阅仍在；有帧时读取为 0。hub 面 feed 没有 `loss()` / `silentFor()`，等待行为不变、保活读取为 0。
+- 连接阶段 `device-offline` 每 0.5 秒重试、累计 5 秒，其它连接类失败累计 10 秒；顶号、认证/归属/参数类不重试。`send` 之前断线用同一 `command_id` 重做（最多 2 次、累计 15 秒），桌面只收到一条输入；`send` 之后仍回 `send-unconfirmed` + `command_id`，不自动重发、不对账。
+- 连接层裸码（`socket-closed`、`heartbeat-timeout` 等）归一为 `upstream-unreachable`，原始码放 `reason`，所有回执都有 `hint`。
+
 ### 服务器授权码配对（推荐）
 
 先把支持此功能的新版本部署到 Hub；旧 Hub 不支持授权码接口。服务器管理员通过 SSH 在 Hub 服务器运行：
