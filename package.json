@@ -18,6 +18,7 @@
     "bin",
     "lib",
     "mcp",
+    "skills",
     "vendor",
     "README.md",
     "README.en.md",
@@ -30,6 +31,7 @@
   "keywords": [
     "zcode",
     "mcp",
+    "skills",
     "cli",
     "codex",
     "claude-code"

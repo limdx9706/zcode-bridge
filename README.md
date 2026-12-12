@@ -147,7 +147,7 @@ zcode-bridge mcp --transport hub
 - **direct 也是多设备**：账号级发现（不要求本机链接、不建 WS）；无保存链接时账号恰有一台在线设备自动选它，多台要求先选择（`device-selection-required`）。远端设备在账号列表核实后合成官方链接连接；保存链接的本机校验只用于 login/saveLink。
 - 所有会话类回执附实际解析的 `device` 对象（含 `device_ref` / `display_name`）；跨设备同名会话/同工作区字符串完全隔离，Windows 工作区路径按远端不透明字符串透传。
 
-代答只处理 userInput（如 AskUserQuestion：agent 主动问你的问题）。会话以完全访问（yolo）运行，工具调用不审批、不弹窗，permission 类不暴露给调用方。答案必须在该交互的可选项内，否则返回 `invalid-option` 并附上可选项：表单题用选项 `value`，多选题或多题表单一次给多个选项（MCP `options`，CLI 重复 `--option`；多题间值重复时写 `题号:选项`，题号见 `pending[].questions[].index`），单题表单的 `text` 作为自定义回答。
+支持 userInput 和 permission。发送默认自动批准本任务的工具审批，auto_approve=false 时使用 option_id 回答审批。答案必须在该交互的可选项内，否则返回 `invalid-option` 并附上可选项：表单题用选项 `value`，多选题或多题表单一次给多个选项（MCP `options`，CLI 重复 `--option`；多题间值重复时写 `题号:选项`，题号见 `pending[].questions[].index`），单题表单的 `text` 作为自定义回答。
 
 ```sh
 zcode-bridge models --transport direct
