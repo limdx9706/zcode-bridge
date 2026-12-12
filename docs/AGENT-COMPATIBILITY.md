@@ -8,8 +8,7 @@
 
 非交互式宿主要核对 MCP 工具审批策略和当前执行环境可用的审批渠道。使用只读探针确认宿主允许调用，按授权范围配置服务权限。
 
-重载后通过宿主调用 zcode_task_inspect(view=probe, timeout_ms=1000)，再以 view=probe 和返回的 ref 确认。按需验证 360000 和 10800000 毫秒。分别报告配置值和实测时长。检查 status、设备和工具发现。失败时定位覆盖配置、传输中断或版本限制，尝试修复和可靠异步唤醒，列出已验证结果与剩余限制。显式 wait=false 可后台派单。
-
+重载后通过宿主调用 zcode_task_inspect(view=probe, timeout_ms=1000)，再以 view=probe 和返回的 ref 确认。按需验证 360000 和 10800000 毫秒。分别报告配置值和实测时长。检查 status、设备和工具发现。失败时定位覆盖配置、传输中断或版本限制，尝试修复和可靠异步唤醒，列出已验证结果与剩余限制。显式 wait=false 可后台派单。派发与续等各用一次调用挂到任务结束，timeout_ms 留空。
 
 Node.js 22+。客户端通过 stdio JSON-RPC 启动 `zcode-bridge mcp`。默认五个协作工具；initialize.instructions、工具说明和 next_action 提供默认工作流，支持扩展的调用方可在握手和单次调用中协商 Tasks。
 

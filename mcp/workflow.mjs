@@ -35,6 +35,26 @@ function remember(bridge, task, record) {
   if (tasks.size > 128) tasks.delete(tasks.keys().next().value);
 }
 
+// Operations whose last wait used its whole budget and found the task still
+// working. On a host that can hold the whole budget, the next wait on one of
+// them holds for the whole budget whatever timeout it names: each return that
+// only says "still working" costs the caller a full request.
+const spent = new WeakMap();
+function held(bridge, operation, report) {
+  return !!operation && !!report?.ready && spent.get(bridge)?.has(operation) === true;
+}
+export async function hold(bridge, args, report) {
+  const whole = !!report?.ready && (args.timeout_ms === undefined || held(bridge, args.operation_id, report));
+  const result = await bridge.call('zcode_wait', whole ? { ...args, timeout_ms: waitMaxBudgetMs() } : args);
+  if (result?.status === 'working' && result.wait_timed_out === true) {
+    if (!spent.has(bridge)) spent.set(bridge, new Set());
+    const set = spent.get(bridge);
+    set.add(args.operation_id);
+    if (set.size > 256) set.delete(set.values().next().value);
+  }
+  return result;
+}
+
 // Adds what only this process can see: the Git increment of the local
 // repository, and the test logs the task's commands wrote.
 export async function completeEvidence(bridge, pack, args = {}) {
@@ -211,18 +231,19 @@ export async function workflow(bridge, name, args, report) {
   if (!task.operation_id) return { ...task, ok: false, error: task.last_error ?? 'operation-unavailable' };
   const { task_id, operation_id } = task;
   const identity = { task_id, operation_id };
-  const left = deadline - Date.now();
+  const until = held(bridge, operation_id, report) ? Date.now() + waitMaxBudgetMs() : deadline;
+  const left = until - Date.now();
   if (left < 250) return { ok: true, ...identity, status: 'working', wait_timed_out: true };
   let result = ['ready_for_review', 'evidence_incomplete'].includes(task.status)
     ? { ok: true, status: 'completed' }
-    : await call('zcode_wait', { operation_id, timeout_ms: left });
+    : await hold(bridge, { operation_id, timeout_ms: left }, report);
   while (
     result.status === 'working' &&
     result.checkpoint === 'background-running' &&
-    deadline - Date.now() > 1250
+    until - Date.now() > 1250
   ) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    result = await call('zcode_wait', { operation_id, timeout_ms: Math.max(250, deadline - Date.now()) });
+    result = await hold(bridge, { operation_id, timeout_ms: Math.max(250, until - Date.now()) }, report);
   }
   const final = { ...identity, ...result, structured: true };
   if (result.status !== 'completed' || !final.task_id) return final;

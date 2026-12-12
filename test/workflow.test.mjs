@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {workflow, completeEvidence, translateReview} from '../mcp/workflow.mjs';
+import {workflow, completeEvidence, translateReview, hold} from '../mcp/workflow.mjs';
 import {logPath as logPathOf} from '../mcp/test-reports.mjs';
 import {runsHere} from '../mcp/increment.mjs';
+import {waitMaxBudgetMs} from '../lib/execution-wait.mjs';
 import os from 'node:os';
 // The device this process runs on, as the hub lists it.
 const localDevices=()=>({ok:true,devices:[{device_ref:'dev-local',display_name:os.hostname(),is_default:true}]});
@@ -217,4 +218,33 @@ test('two sessions that reuse a task id keep their own increments, a remote devi
   const elsewhere=await workflow(remote.bridge,'zcode_task_submit',{task_id:'t',session_id:'sess_three',device:'dev-remote',
     contract:{baseline:one.baseline}},{ready:true});
   assert.deepEqual(elsewhere.evidence.increment,{source:'local-git',status:'inspect_repository'});
+});
+
+test('a wait that ran out of budget is resumed with the whole budget on a host configured for it',async()=>{
+  const budgets=[];let done=false;
+  const bridge={async call(name,args){
+    if(name==='zcode_wait'){budgets.push(args.timeout_ms);return done?{ok:true,status:'completed'}:{ok:true,status:'working',wait_timed_out:true}}
+    if(args.view==='contract')return {ok:true,task_id:'t',status:'running',operation_id:'op'};
+    if(args.view==='evidence')return {ok:true,task_id:'t',review_id:'rev',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
+    throw Error('unexpected '+name);
+  }};
+  const ready={ready:true};
+  const first=await workflow(bridge,'zcode_task_inspect',{view:'wait',task_id:'t',timeout_ms:3000},ready);
+  assert.equal(first.status,'working');
+  assert.ok(budgets[0]>2900&&budgets[0]<=3000);
+  done=true;
+  const second=await workflow(bridge,'zcode_task_inspect',{view:'wait',task_id:'t',timeout_ms:3000},ready);
+  assert.equal(second.review_id,'rev');
+  assert.deepEqual(budgets.slice(1),[waitMaxBudgetMs()]);
+  const limited={async call(name,args){
+    if(name==='zcode_wait'){budgets.push(args.timeout_ms);return {ok:true,status:'working',wait_timed_out:true}}
+    throw Error('unexpected '+name);
+  }};
+  // A host that is not configured for it keeps the budget the caller names.
+  await hold(limited,{operation_id:'x',timeout_ms:3000},{ready:false});
+  await hold(limited,{operation_id:'x',timeout_ms:3000},{ready:false});
+  assert.deepEqual(budgets.slice(-2),[3000,3000]);
+  // zcode_wait alone: the first wait on a configured host uses the whole budget.
+  await hold(limited,{operation_id:'y'},ready);
+  assert.equal(budgets.at(-1),waitMaxBudgetMs());
 });

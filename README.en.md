@@ -30,7 +30,7 @@ The plugin ships its working method in the MCP instructions, the tool descriptio
 
 1. Use `zcode_task_inspect` with view=list to recover work, with view=devices and view=sessions to find the target.
 2. Call `zcode_task_submit` once per stage with the contract. The optional goal=true runs it as a native Goal.
-3. Submit waits by default and returns evidence.increment, execution history, test results and missing items. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id). Automatic compaction follows evidence capture.
+3. Submit holds the call until the result and returns evidence.increment, execution history, test results and missing items. That call is the whole wait: leave timeout_ms unset. Use wait=false for background work and resume with zcode_task_inspect(view=wait, task_id) in one call. Automatic compaction follows evidence capture.
 4. Review the increment and the tests. Submit the current review_id, reasons and evidence references via `zcode_task_review`. A Critical or Important defect takes changes_requested with rework=true, a reason naming file, trigger, actual and expected result, and optional fix {requirements, tests}. Bridge sends the correction and waits. Accept before dispatching dependent work.
 
 The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).

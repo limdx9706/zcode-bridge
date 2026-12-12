@@ -52,7 +52,7 @@ Bridge 把任务书渲染成一份给实现者的计划：标题、工作目录�
 
 ## 等待与维护
 
-默认 `wait=true`，`timeout_ms` 为本次等待总预算，范围从 250 毫秒到 ZCODE_WAIT_MAX_MS（默认 10800000）。等待结束后同一回执包含代码变化、执行摘要、测试结果、缺项和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。
+默认 `wait=true`，一次调用挂到任务结束；`timeout_ms` 留空时预算为 ZCODE_WAIT_MAX_MS（默认 10800000 毫秒）。同一任务上一次等待用满预算后，宿主已配置长等待时，续等一律用全额预算。等待结束后同一回执包含代码变化、执行摘要、测试结果、缺项和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。
 
 MCP 进程从本机可访问且起点提交匹配的仓库读取本轮变化，结果在 `evidence.increment`。已有改动单列，新文件按名称列出，预览优先展示代码，每次最多六个文件，每个文件 1200 字符。测试命令把输出写到绝对路径的日志文件时，Bridge 读取日志末尾的汇总判断结果，摘要见 `evidence.test_reports`；测试之后又改过源码的日志标为 stale。重启或仓库不可达时由主 Agent 补查。
 

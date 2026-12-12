@@ -21,6 +21,6 @@ description: Delegate development to ZCode, recover a task, review execution evi
 1. 定位。用 zcode_task_inspect 的 list 恢复任务，devices、sessions 找到原设备和会话，history 查看执行过程。
 2. 调研与设计。按[调研方法](references/research.md)读代码、历史和相关文档，说清现状、改动范围、必须保持的行为、目的、非目标和方案，拆成可以独立验收的任务。
 3. 写任务书。按[任务书写法](references/task-contract.md)，为没有上下文的实现者写 goal、intent、facts、baseline、approach、requirements、plan、tests 和 blockers，用 zcode_task_submit 派发。
-4. 等待。派发默认等待并自动压缩。后台执行用 wait=false。中断后按[恢复步骤](references/recovery.md)续等，送达未知先对账。
+4. 等待。派发的这一条调用挂到任务结束并自动压缩，timeout_ms 留空，调用挂起期间就是等待。后台执行用 wait=false。中断后按[恢复步骤](references/recovery.md)用一次调用续等，送达未知先对账。
 5. 验收。按[验收方法](references/review.md)对照任务书读完整差异和测试，逐项判断。Critical 或 Important 缺陷用 zcode_task_review 提交 changes_requested、rework=true 和修复要求，工具派发修复并等待。可以合并的结果选 accepted，再推进依赖任务。
 
