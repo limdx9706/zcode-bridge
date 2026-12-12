@@ -7,3 +7,5 @@
 5. 严格模式下，缺项或引用失效会拦截通过，版本冲突后重新查证。待审任务占用同一受管会话，依赖按已验收状态解锁。guided 记录提醒，off 适用于自主控制的流程。用户在桌面和手机的操作独立。
 
 Hub 按目标和工具身份持久化，Direct 按本机数据目录、账号和设备保存。共享同一工具凭据的客户端属于同一身份。跨机器协作统一使用 Hub。任务状态包括 prepared、running、blocked、interrupted、evidence_incomplete、ready_for_review、changes_requested、accepted。状态通过等待与查询同步。供给侧额度或模型错误先恢复服务，随后按任务版本决定是否重试。
+
+通过的命令引用见 evidence.refs，失败的命令引用见 evidence.failed，两者均可查原始日志。evidence.missing 表示缺少可核验记录。ready_for_review 表示材料可供审查，严格模式会拦截带失败项的通过请求。压缩跳过原因见 compaction.reason。

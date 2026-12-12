@@ -32,4 +32,4 @@ workspace 与会话返回的路径完全一致。repository 在 Git 根目录与
 
 默认 `wait=true`，`timeout_ms` 为本次等待总预算，范围从 250 毫秒到 ZCODE_WAIT_MAX_MS（默认 10800000）。等待结束后同一回执包含执行摘要、差异预览、测试日志摘录和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。测试命令生成的 Git 差异预览最多 4096 字节，需结合原始提交审查。
 
-等待模式默认 `auto_compact=true`，可单次关闭。保存完整审查证据后发起原生压缩，accepted 表示已受理。压缩期间下一任务先登记为 queued，以 task_id 续等，实际投递后关联 operation_id。后台派单用 `wait=false`，需要压缩时显式传 `auto_compact=true`。Hub 常驻跟踪，纯 Direct 在本机 Bridge 进程存活期间跟踪，进程重启后以原设备和任务编号恢复。
+等待模式默认 `auto_compact=true`，可单次关闭。确认任务归属并保存本轮记录后发起原生压缩，测试失败或缺少测试也触发，accepted 表示已受理。压缩期间下一任务先登记为 queued，以 task_id 续等，实际投递后关联 operation_id。后台派单用 `wait=false`，需要压缩时显式传 `auto_compact=true`。Hub 常驻跟踪，纯 Direct 在本机 Bridge 进程存活期间跟踪，进程重启后以原设备和任务编号恢复。

@@ -45,7 +45,7 @@ zcode-bridge doctor --client codex --transport hub
 
 默认配置 `collaboration` 提供 5 个工具。主 Agent 先查代码、历史和边界，写出独立规格。ZCode 实现、自测和提交，主 Agent 根据实际差异与工具记录决定是否通过。
 
-派单默认等待并返回审查材料。后台派单用 `wait=false`。续等用 `zcode_task_inspect(view=wait, task_id=...)`。等待模式下证据完整保存后自动请求压缩，同会话后续任务在压缩期间排队。单次可传 `auto_compact=false`。全局默认值用 `ZCODE_WAIT_DEFAULT` 和 `ZCODE_AUTO_COMPACT` 设置为 true 或 false。
+派单默认等待并返回审查材料。后台派单用 `wait=false`。续等用 `zcode_task_inspect(view=wait, task_id=...)`。等待模式下保存本轮记录后自动请求压缩，测试失败也触发，同会话后续任务在压缩期间排队。单次可传 `auto_compact=false`。全局默认值用 `ZCODE_WAIT_DEFAULT` 和 `ZCODE_AUTO_COMPACT` 设置为 true 或 false。
 
 | 工具 | 用法 |
 |---|---|
