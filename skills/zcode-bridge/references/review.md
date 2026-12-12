@@ -26,4 +26,5 @@
 - Critical 或 Important：decision 为 changes_requested，对应验收项 fail，reason 写文件、触发条件、实际结果和预期结果，rework=true；修复需要补充的要求或测试写进 fix {requirements, tests}。Bridge 带着原任务书派发修复并等待。拿到新结果后读新的增量，确认该问题已关闭。
 - 需要你或用户决定：changes_requested 并写明问题，确定答案后用同一 task_id 和当前 version 派发更新后的任务书。
 - Minor：写进验收项的 reason 后继续，或另立一单。
+- 这一单不再继续（例如中断后改由别的方式完成）：decision 为 abandoned 并写 reason。它不再占用会话，依赖它的任务保持等待。
 

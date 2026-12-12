@@ -66,6 +66,7 @@ export async function completeEvidence(bridge, pack, args = {}) {
 // The task service accepts a test it could not observe only as a reviewer's
 // own record. Logs this process verified travel as those records.
 export function translateReview(bridge, args) {
+  if (args.decision === 'abandoned') return args;
   const entry = tasksOf(bridge).get(args.task_id);
   const own = args.reviewer_tests ?? [];
   const extra = (entry?.reports ?? []).filter((r) => !own.some((t) => t?.command === r.command));

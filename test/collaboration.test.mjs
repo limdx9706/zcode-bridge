@@ -298,6 +298,35 @@ test('one review dispatches one focused correction with original test and privat
   assert.equal(closed.error,'review-required');
 });
 
+test('an interrupted task is closed with a reason, frees its session and stays unmet for dependents',async t=>{
+  const store=taskStore(temp(t),'A');
+  let sent=0;
+  const services={send:async()=>({operation_id:'op_'+ ++sent,inputId:'input-1'}),
+    history:async()=>({messages:[]})};
+  const call=(name,data)=>handleTask(store,'zcode_task_'+name,{task_id:'T1',...data},services);
+  await call('submit',args);
+  store.sync('op_1',{state:'unknown',unknown_reason:'stale'});
+  assert.equal(store.get('T1').status,'interrupted');
+  assert.equal((await call('submit',{...args,task_id:'T2'})).error,'review-required');
+  assert.equal((await call('review',{decision:'abandoned'})).error,'invalid-abandon');
+  const closed=await call('review',{decision:'abandoned',reason:'自测任务，随自测结束关闭'});
+  assert.equal(closed.status,'abandoned');
+  assert.equal(closed.next_action,'continue');
+  assert.equal(sent,1);
+  assert.equal((await call('submit',{...args,task_id:'T3',depends_on:['T1']})).error,'dependency-pending');
+  assert.equal((await call('submit',{...args,task_id:'T4'})).status,'running');
+  assert.equal((await call('submit',{...args,version:closed.version})).error,'task-conflict');
+  // The next task holds the session until it is reviewed.
+  assert.equal(store.guard(session_id).task_id,'T4');
+  // Edit events name their file as file_path; the trace keeps it.
+  const edit={info:{id:'a',role:'assistant',parentID:'u'},parts:[{type:'tool',tool:'Edit',state:{
+    status:'completed',input:{file_path:'/repo/src/fee.mjs',old_string:'a',new_string:'b'}}}]};
+  const task={task_id:'T',command_id:'x',workspace,contract};
+  assert.deepEqual(evidenceFor(task,{messages:[{info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'x'}}}},edit]}).edited_paths,['/repo/src/fee.mjs']);
+  const numbered=dispatchText({contract:{...contract,requirements:['R1 重复回调只记账一次','超时重试同样只记一次']}});
+  assert.match(numbered,/R1\. 重复回调只记账一次\nR2\. 超时重试同样只记一次\n/);
+});
+
 test('remote review retains edit locations and identifies ordinary test output in repository',()=>{
   const task={task_id:'T',command_id:'x',workspace,contract};
   const state={status:'completed',input:{command:'cd '+workspace+' && npm test'},output:'# fail 0'};
