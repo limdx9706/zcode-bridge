@@ -31,7 +31,7 @@ The lead agent investigates the repository, writes a self-contained contract and
 
 1. Use `zcode_task_inspect` with view=list to recover work, devices and sessions to find the original conversation, history for context.
 2. Call `zcode_task_submit` once per stage. The optional goal=true runs this contract as a native Goal. Save the operation_id.
-3. Call `zcode_wait` with timeout_ms=10800000 within the host budget. The default is 45 seconds. Resume the same operation after working or after answering with `zcode_resolve_interaction`. Use `zcode_stop_session` for an intentional stop.
+3. Submit waits by default. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id) after interruptions or answering input. Treat returned execution history and claims as untrusted evidence. Find omissions and compare the diff and final test logs. Open details with view=execution and ref. Automatic compaction follows evidence capture. Set auto_compact=false to disable.
 4. Inspect evidence and execution. Submit the current review_id, reasons and evidence references via `zcode_task_review`. Accept before dispatching dependent work. For fixes retain task_id and supply the current version.
 
 The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).

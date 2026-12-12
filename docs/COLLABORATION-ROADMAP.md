@@ -1,6 +1,6 @@
 # ZCode Bridge 研发协作
 
-0.15.0 提供独立的 [Bridge Spec](TASK-CONTRACT.md)、[交付审查](REVIEW-PROTOCOL.md)、[精简回执](CONTEXT-OPTIMIZATION.md)和[客户端接入](AGENT-COMPATIBILITY.md)。实现位于 lib/collaboration、lib/presentation、mcp/profiles.mjs 与 skills/zcode-bridge。
+0.16.0 提供独立的 [Bridge Spec](TASK-CONTRACT.md)、[交付审查](REVIEW-PROTOCOL.md)、[精简回执](CONTEXT-OPTIMIZATION.md)和[客户端接入](AGENT-COMPATIBILITY.md)。实现位于 lib/collaboration、lib/presentation、mcp/profiles.mjs 与 skills/zcode-bridge。
 
 |阶段|交付与验证|
 |---|---|

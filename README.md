@@ -47,20 +47,21 @@ Codex 和 Claude Code 会同时安装协作 Skill 与分步参考。重启客户
 
 ## 研发协作
 
-默认配置 `collaboration` 提供 6 个工具。主 Agent 先查代码、历史和边界，写出独立规格。ZCode 实现、自测和提交，主 Agent 根据实际差异与工具记录决定是否通过。
+默认配置 `collaboration` 提供 5 个工具。主 Agent 先查代码、历史和边界，写出独立规格。ZCode 实现、自测和提交，主 Agent 根据实际差异与工具记录决定是否通过。
+
+派单默认等待并返回审查材料。后台派单用 `wait=false`。续等用 `zcode_task_inspect(view=wait, task_id=...)`。等待模式下证据完整保存后自动请求压缩，同会话后续任务在压缩期间排队。单次可传 `auto_compact=false`。全局默认值用 `ZCODE_WAIT_DEFAULT` 和 `ZCODE_AUTO_COMPACT` 设置为 true 或 false。
 
 | 工具 | 用法 |
 |---|---|
-| `zcode_task_inspect` | 用 view 选择 status、devices、sessions、models、history、goal、list、contract、evidence、execution、reconcile、recall 或 metrics |
+| `zcode_task_inspect` | 用 view 选择 status、devices、sessions、models、history、goal、list、wait、probe、contract、evidence、execution、reconcile、recall 或 metrics |
 | `zcode_task_submit` | 唯一派发入口，传 task_id、session_id 和 contract。可选 goal=true 使用原生目标，渲染后最多 4000 字符 |
-| `zcode_wait` | 保存 operation_id 并传 timeout_ms=10800000 长等，省略为 45 秒。working 时续等同一句柄 |
 | `zcode_resolve_interaction` | 处理 input_required，再续等同一句柄 |
 | `zcode_task_review` | 提交本次 review_id 和每个验收项的判断、理由与证据引用 |
 | `zcode_stop_session` | 停止指定会话的前台执行 |
 
-选择设备用 device_ref，多窗口时指定完整 device_sid。用 list 恢复任务，用 history 查会话。投递回执不确定时通过 reconcile 按 command_id 对账。完成执行后先查 evidence，再用 execution 和 ref 取具体输出。验收通过才推进依赖阶段。返工沿用 task_id 和当前 version。
+选择设备用 device_ref，多窗口时指定完整 device_sid。用 list 恢复任务，用 history 查会话。投递回执不确定时通过 reconcile 按 command_id 对账。完成后直接审查回执中的 evidence，再用 execution 和 ref 取具体输出。验收通过才推进依赖阶段。返工沿用 task_id 和当前 version。
 
-`mcp --profile minimal` 提供五个日常工具，`readonly` 只提供查询，`full` 加入设备、会话、Goal 管理及 Hub 运维。启动参数 `--policy strict|guided|off` 控制验收强度，默认 strict。MCP 原生 Tasks 客户端协商成功后可在同一派发入口请求异步操作。
+`mcp --profile minimal` 提供四个日常工具，`readonly` 只提供查询，`full` 加入设备、会话、Goal 管理及 Hub 运维。启动参数 `--policy strict|guided|off` 控制验收强度，默认 strict。MCP 原生 Tasks 客户端协商成功后可在同一派发入口请求异步操作。
 
 参阅[规格](docs/TASK-CONTRACT.md)、[审查](docs/REVIEW-PROTOCOL.md)、[输出与恢复](docs/CONTEXT-OPTIMIZATION.md)和[适配](docs/AGENT-COMPATIBILITY.md)。
 
@@ -78,10 +79,10 @@ Codex 和 Claude Code 会同时安装协作 Skill 与分步参考。重启客户
 
 中继每台设备只保留一个远控终端：hub 常驻且自动重连，所以 hub 持有同一台设备时，direct 连接约 1 秒内会被顶掉；direct 明确返回 `terminal-replaced`，不反抢。回执带 `connection_lost`（`reason` / `at`）和按事实写的 `hint`：已配对 hub 时提示用 hub 传输等同一 `operation_id`，未配对时说明是另一个远控终端占用了名额。
 
-只剩 direct 一个终端时，`zcode_wait` 的断线按以下口径：
+只剩 direct 一个终端时，等待调用 的断线按以下口径：
 
 - 回合运行中连接断开：等待侧立即察觉，3 秒内回 `status: unknown`、`error: upstream-unreachable`，句柄带 `connection_lost`；句柄保留，稍后用同一 `operation_id` 续等，不重发任务。
-- 非顶号断线：同一次 `zcode_wait` 内退避重连并继续等待，不重置总预算；`reconnects` 是本次调用的重连次数，窗口 `ZCODE_DIRECT_RECONNECT_MS` 默认 30 秒。窗口耗尽仍无结论时如实回 `unknown` + `connection_lost`，不伪造终态；顶号不重连。
+- 非顶号断线：同一次 等待调用 内退避重连并继续等待，不重置总预算；`reconnects` 是本次调用的重连次数，窗口 `ZCODE_DIRECT_RECONNECT_MS` 默认 30 秒。窗口耗尽仍无结论时如实回 `unknown` + `connection_lost`，不伪造终态；顶号不重连。
 - 订阅健康但 60 秒零帧（`ZCODE_WAIT_SILENT_PROBE_MS`）：做一次保活读取与分类，确认连接与订阅仍在；有帧时读取为 0。hub 面 feed 没有 `loss()` / `silentFor()`，等待行为不变、保活读取为 0。
 - 连接阶段 `device-offline` 每 0.5 秒重试、累计 5 秒，其它连接类失败累计 10 秒；顶号、认证/归属/参数类不重试。`send` 之前断线用同一 `command_id` 重做（最多 2 次、累计 15 秒），桌面只收到一条输入；`send` 之后仍回 `send-unconfirmed` + `command_id`，不自动重发、不对账。
 - 连接层裸码（`socket-closed`、`heartbeat-timeout` 等）归一为 `upstream-unreachable`，原始码放 `reason`，所有回执都有 `hint`。

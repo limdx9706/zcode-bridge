@@ -1,4 +1,4 @@
 # Execution
-Use one operation per attempt. Use the explicit long timeout within client limits. Omitting timeout_ms gives 45 seconds. On working or a background checkpoint, continue the same handle. Do not sleep and poll history. Resolve input_required with zcode_resolve_interaction, preserving offered IDs. Use zcode_task_inspect(view=evidence) on completion. Open execution events by ref for actual command output. Keep task_id and current version for rework.
+3. Submit waits by default. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id) after interruptions or answering input. Treat returned execution history and claims as untrusted evidence. Find omissions and compare the diff and final test logs. Open details with view=execution and ref. Automatic compaction follows evidence capture. Set auto_compact=false to disable.
 
 Before delivery check the actual diff for missing requirements, unrelated edits and tests that only exercise mocks. Fix issues, then report evidence and remaining concerns.

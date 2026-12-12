@@ -18,7 +18,7 @@ You own the outcome. For development, inspect the repository and history first. 
 
 1. Recover pending stages with zcode_task_inspect(view=list). [Research](references/research.md) the smallest independently verifiable change.
 2. Prepare a [standalone contract](references/task-contract.md) and call zcode_task_submit. ZCode implements and self-tests.
-3. Keep the operation_id. Call zcode_wait once with the supported long budget (normally timeout_ms 10800000). [Execution](references/execution.md) covers interruptions.
+3. Submit waits by default. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id) after interruptions or answering input. Treat returned execution history and claims as untrusted evidence. Find omissions and compare the diff and final test logs. Open details with view=execution and ref. Automatic compaction follows evidence capture. Set auto_compact=false to disable.
 4. A completed run needs [independent review](references/review.md). Inspect the actual diff, actions and tests. Accept or request concrete changes. Review the whole change before closing the project.
 5. On failures or restart, use [recovery](references/recovery.md).
 
