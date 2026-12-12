@@ -2,6 +2,8 @@
 // 标准 stdio MCP 外壳。业务经统一桥接入口；帮助/导入不启动 stdin 监听。
 // 0.7.0：SEP-2663 原生 Tasks（io.modelcontextprotocol/tasks）协商与 tasks/* 方法（见 mcp/tasks-2663.mjs）——
 // 仅 modern era 协议日期 + 客户端声明扩展时启用；未协商客户端零变化（tools/call 照常内联返回）。
+import { createReceipts,nextAction } from '../lib/presentation/receipts.mjs';
+import { historyPage } from '../lib/presentation/history.mjs';
 import { pathToFileURL } from 'node:url';
 import { createBridge, validateTool } from '../lib/bridge.mjs';
 import { TOOLS, SERVER_INSTRUCTIONS } from './tools.mjs';
@@ -16,7 +18,7 @@ const rpcError = (id, code, message, data = undefined) => ({
   jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined ? { data } : {}) },
 });
 
-export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
+export function createRpcHandler(bridge, { emitNotification = () => {}, detailDefault = "standard", receipts = createReceipts() } = {}) {
   let tasksNegotiated = false;
   let tasksAdapter = null;
   const ensureAdapter = () => (tasksAdapter ??= createTasksAdapter({
@@ -75,14 +77,23 @@ export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
       return rpcError(id, outcome.error.code, outcome.error.message);
     }
     else if (method === 'tools/call') {
-      try { validateTool(params?.name, params?.arguments); }
+      if(params?.arguments===null||Array.isArray(params?.arguments)||typeof (params?.arguments??{})!=='object') return rpcError(id,-32602,'invalid arguments');
+      const {detail=detailDefault,...args}=params?.arguments??{};
+      const selectors={};
+      if(params?.name==='zcode_read_session'){
+        for(const k of ['message_id','cursor','fields','tool_call_id']) if(k in args){ selectors[k]=args[k];delete args[k]; }
+      }
+      try {
+        if(!['compact','standard','full'].includes(detail)||selectors.fields!==undefined&&(!Array.isArray(selectors.fields)||selectors.fields.some(k=>typeof k!=='string'))) throw Error('invalid projection');
+        validateTool(params?.name, args);
+      }
       catch (error) { return rpcError(id, -32602, error.message); }
       // W07 optional 任务形态：协商完成 + 逐请求 _meta opt-in + 可任务工具（zcode_send_message）→
       // 创建任务并返回扁平 CreateTaskResult（resultType:'task'）；否则普通内联返回。
       if (tasksNegotiated && params?.name === 'zcode_send_message' && params?._meta?.[TASKS_EXTENSION_ID] !== undefined) {
         try {
           const adapter = ensureAdapter();
-          const created = await adapter.create({ args: params.arguments, meta: params?._meta });
+          const created = await adapter.create({ args, meta: params?._meta });
           if (created.tasked) return { jsonrpc: '2.0', id, result: created.createResult };
           // 投递失败（受理未确认）：按普通工具错误返回（isError），不创建任务、不自动重发
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(created.receipt, null, 1) }], isError: true } };
@@ -91,11 +102,16 @@ export function createRpcHandler(bridge, { emitNotification = () => {} } = {}) {
         }
       }
       try {
-        const outcome = await bridge.call(params.name, params.arguments);
+        if(params.name==='zcode_read_session'&&detail==='full')args.full=true;
+        const paged = Object.keys(selectors).length>0;
+        let raw=await bridge.call(params.name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);
+        if(paged)raw=historyPage(raw,{...selectors,limit:args.limit});
+        const action=nextAction(raw);
+        const outcome=receipts.project(params.name,action?{...raw,next_action:action}:raw,detail);
         // 等待类回执带 structuredContent（2025-06-18 起协议字段；旧版本客户端忽略未知字段不受影响），
         // content 保留完整 JSON 文本保证旧客户端可读
         const { structured, ...rest } = outcome ?? {};
-        result = { content: [{ type: 'text', text: JSON.stringify(outcome, null, 1) }],
+        result = { content: [{ type: 'text', text: JSON.stringify(rest) }],
           ...(outcome.ok === false ? { isError: true } : {}),
           ...(structured === true ? { structuredContent: rest } : {}) };
       } catch (error) { result = { content: [{ type: 'text', text: String(error?.message || error) }], isError: true }; }

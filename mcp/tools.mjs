@@ -270,3 +270,12 @@ export const SERVER_INSTRUCTIONS = [
   'zcode_rename_device sets a display alias only (never a routing key); zcode_hub_update(action: check) is read-only and reports hub/desktop versions and protocol compatibility; deploy requires ZCODE_ALLOW_HUB_DEPLOY=1.',
 ].join(' ');
 
+
+for(const tool of TOOLS) {
+  const props=tool.inputSchema.properties;
+  if(['zcode_wait','zcode_read_session'].includes(tool.name)) props.detail={type:'string',enum:['compact','standard','full']};
+  if(tool.name==='zcode_read_session') Object.assign(props,{
+    cursor:{type:'string',description:'Earlier rows before message ID in current desktop window'},
+    fields:{type:'array',items:{type:'string'}},message_id:{type:'string'},tool_call_id:{type:'string'}
+  });
+}
