@@ -67,7 +67,7 @@ test('local increments separate existing edits and include source after large do
     if(name==='zcode_wait')return {ok:true,status:'completed'};
     if(name==='zcode_list_devices')return localDevices();
     if(name==='zcode_task_inspect')return {ok:true,evidence:{}};
-    write('a.md','a'.repeat(9000));write('query.sql',name);
+    write('a.md','a'.repeat(9000));write('query.sql',name.repeat(140));
     git('add','a.md','query.sql');git('commit','-qm',name);
     return {task_id:'t',session_id:'sess_local',device:'dev-local',ok:true,operation_id:name};
   }};
@@ -78,6 +78,10 @@ test('local increments separate existing edits and include source after large do
   const second=await run('review',{rework:true});
   assert.equal(second.from,first.to);
   assert.deepEqual(second.files,['query.sql']);
+  assert.equal(first.truncated,true);
+  assert.deepEqual(first.review.files,['a.md','query.sql']);
+  assert.deepEqual(second.review.files,['query.sql']);
+  assert.equal(second.previews[0].text.length,1200);
 });
 
 test('review waits on the correction and identifies repository unavailable to MCP',async()=>{

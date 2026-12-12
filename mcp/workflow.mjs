@@ -112,7 +112,7 @@ export async function completeEvidence(bridge, pack, args = {}) {
     ...pack,
     status: ready ? 'ready_for_review' : pack.status,
     review_status: ready ? 'ready_for_review' : pack.review_status,
-    next_action: evidence.missing.length ? 'collect_evidence' : 'zcode_task_review',
+    next_action: increment.review?.action ?? (evidence.missing.length ? 'collect_evidence' : 'zcode_task_review'),
     evidence,
   };
 }
