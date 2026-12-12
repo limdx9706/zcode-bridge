@@ -58,6 +58,31 @@ test('unconfirmed delivery reconciles by original command without resending', as
 });
 import { handleTask } from '../lib/collaboration/service.mjs';
 
+test('a send that stopped before it was written names its reason and the task may move to another session', async (t) => {
+  const store = taskStore(temp(t), 'A');
+  const gone = await store.submit(args, () => {
+    throw Object.assign(new Error('会话不存在或已归档'), { code: 'session-not-found' });
+  });
+  assert.equal(gone.ok, false);
+  assert.equal(gone.error, 'session-not-found');
+  assert.equal(gone.status, 'blocked');
+  assert.equal(gone.next_action, 'inspect_blocker');
+  assert.match(gone.message, /归档/);
+  const moved = await store.submit({ ...args, session_id: 'sess_fixture-b', version: gone.version }, send);
+  assert.equal(moved.operation_id, 'op_1');
+  assert.equal(moved.session_id, 'sess_fixture-b');
+  // A connection lost after the request may have reached the desktop stays
+  // unconfirmed, with the call that settles it.
+  const lost = await taskStore(temp(t), 'A').submit(args, () => {
+    throw Object.assign(new Error('upstream-task-timeout'), { code: 'upstream-task-timeout' });
+  });
+  assert.equal(lost.error, 'send-unconfirmed');
+  assert.equal(lost.status, 'prepared');
+  assert.equal(lost.reconcile.session_id, session_id);
+  assert.equal(lost.reconcile.command_id, lost.command_id);
+  assert.equal(lost.reconcile.device, 'A');
+});
+
 
 test('review requires a fresh version, successful observed tests and all checks', async (t) => {
   const store = taskStore(temp(t), 'A');
