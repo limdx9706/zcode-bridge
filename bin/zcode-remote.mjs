@@ -12,7 +12,7 @@ import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, installSkill, CLIENTS } from '../lib/mcp-config.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.11.6';
+const VERSION = '0.15.0';
 const HELP = {
   models: 'models [--device 设备ID] [--transport auto|direct|hub]\n列出所选桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--device 设备ID] [--transport auto|direct|hub]\n在所选设备创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -29,18 +29,18 @@ const HELP = {
   stop: 'stop --session <sess_ID> [--device 设备ID] [--transport auto|direct|hub]\n停止该会话正在跑的一轮前台执行（与手机页 Stop 按钮同门控）；空闲时返回 not-running。',
   wait: 'wait --operation <op_句柄> [--timeout-ms 250..10800000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽/checkpoint/stalled 时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。timeout_ms 默认 45000，上限默认 10800000（3 小时，环境变量 ZCODE_WAIT_MAX_MS 可调）——长任务单次等待挂满全程。completed 的含义：回合结束且没有本次任务留下的在途工作（后台 shell / 子智能体 / Goal）；后台仍在跑时返回 checkpoint=background-running（working，续等同一句柄），后台已结束未被唤醒处理时返回 stalled（发一条简短消息提醒会话后续等同一句柄）。需要输入时返回 pending，用 resolve 作答后续等。等待绑定句柄的发起设备：不带 --device 完全按句柄目标；带 --device 只做核对（不一致报 operation-device-mismatch）。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
-  mcp: 'mcp [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 写入桥启动默认（本进程内全部会话工具的默认设备；不写入任何持久配置）。',
+  mcp: 'mcp [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off] [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 写入桥启动默认（本进程内全部会话工具的默认设备；不写入任何持久配置）。',
   'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--device 作为启动 args 的真实一部分（--device <ID>）写入条目；ZCODE_REMOTE_HOME 真实写入 env。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/env/工具超时），保留其他配置、env 键与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
   pair: 'pair --hub <https://hub地址> [--code]\n--code 使用服务器生成的一次性授权码配对；交互终端会提示输入，也支持从标准输入读取。不加 --code 保留原有管理令牌配对方式。',
   upgrade: 'upgrade [--check] [--dry-run] [--yes] [--force] [--allow-downgrade] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → SSH 身份绑定（preflight，远端令牌指纹比对，防部署到错误服务器）→ rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查 → release-cleanup（异常只标注，不改部署结论）。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级，显式 --allow-downgrade 才放行）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--dry-run 预览将变更的文件（rsync -azn --itemize-changes，同版本/降级差异也能预览，不部署）；--yes 跳过交互确认（agent 用，不放行降级）；--force 版本一致但代码不同时强制重部署；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
   'phone-link': 'phone-link\n输出手机端私密登录链接。',
 };
-const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n兼容入口：zcode-remote；原凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
+const USAGE = `zcode-bridge ${VERSION} — ZCode 通用 CLI / MCP\n用法：zcode-bridge <命令> [参数]\n命令：${Object.keys(HELP).join('、')}\n帮助：<命令> --help 或 help <命令>；版本：--version\n连接：--transport / ZCODE_TRANSPORT = auto|direct|hub。auto 沿用已有 hub 配对，否则 direct。\n首次：zcode-bridge login --link <桌面 Web 远控链接>\nMCP：zcode-bridge mcp --transport direct\n凭据目录 ~/.ydt/zcode-remote 可用 ZCODE_REMOTE_HOME 覆盖。`;
 
 function parseArgs(argv) {
   const boolean = new Set(['--full', '--state', '--unarchive', '--unpin', '--help', '-h', '--json', '--push', '--version', '--apply', '--yes', '--check', '--force', '--allow-downgrade', '--dry-run', '--code']);
-  const value = new Set(['--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout', '--auto-approve', '--command-id']);
+  const value = new Set(['--profile','--policy','--link', '--timeout', '--workspace', '--session', '--limit', '--text', '--mode', '--wait', '--port', '--chrome', '--hub', '--transport', '--q', '--format', '--model', '--effort', '--request-id', '--interaction', '--option', '--action', '--device', '--name', '--if-revision', '--operation', '--timeout-ms', '--client', '--ssh', '--remote-dir', '--timeout', '--auto-approve', '--command-id']);
   const out = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -102,7 +102,7 @@ async function main() {
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'auto-approve', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'], reconcile: ['session', 'command-id'],
     wait: ['operation', 'timeout-ms'],
-    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: [], 'mcp-config': ['format', 'client', 'apply'], pair: ['hub', 'code'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
+    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: ['profile','policy'], 'mcp-config': ['profile','policy','format', 'client', 'apply'], pair: ['hub', 'code'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
   };
   const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'reconcile', 'devices', 'stop', 'archive', 'pin', 'wait', 'rename-device'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
@@ -203,10 +203,13 @@ async function main() {
   const bridge = createBridge({ transport: args.transport, env: bridgeEnv });
   // 启动前检查选择值；mcp 模式不向 stdout 输出 CLI 摘要。
   bridge.selectedTransport();
-  if (command === 'mcp') { startMcpServer({ bridge }); return; }
+  if (command === 'mcp') { startMcpServer({ bridge,profile:args.profile,policy:args.policy }); return; }
   if (command === 'mcp-config') {
     // R20-G：--device 是启动 args 的真实一部分；ZCODE_REMOTE_HOME 真实写入 env（保留用户其他 env 键）
+    if(args.profile&&!['full','collaboration','minimal','readonly'].includes(args.profile))reject('invalid-arguments','invalid profile');
+    if(args.policy&&!['strict','guided','off'].includes(args.policy))reject('invalid-arguments','invalid policy');
     const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto',
+      ...(args.profile?['--profile',args.profile]:[]),...(args.policy?['--policy',args.policy]:[]),
       ...(args.device !== undefined ? ['--device', args.device] : [])];
     const env = { ZCODE_REMOTE_HOME: home() };
     // P4：--client 指定客户端（可加 --apply 直接写入）；不带 --client 保持原有 --format 打印模式

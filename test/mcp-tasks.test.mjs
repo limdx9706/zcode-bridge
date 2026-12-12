@@ -40,7 +40,7 @@ function fakeBridge({ inputId = 'cmd-1' } = {}) {
         inputId, operation_id: operation.operation_id };
     },
     async call(name, args) {
-      if (name === 'zcode_send_message') return this.send(args);
+      if (name === 'zcode_task_submit') return this.send(args);
       return { ok: true };
     },
     close() {},
@@ -72,8 +72,8 @@ test('W07 optional 任务形态：逐请求 _meta opt-in 的 send → CreateTask
   const bridge = fakeBridge();
   const { handle } = await initHandler(bridge);
   const created = (await handle(request('tools/call', {
-    name: 'zcode_send_message',
-    arguments: { session_id: 'sess_12345678', text: '做点事', wait_seconds: 99 },
+    name: 'zcode_task_submit',
+    arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} },
     _meta: META,
   }))).result;
   assert.equal(created.resultType, 'task', '任务形态回执（扁平 CreateTaskResult）');
@@ -81,11 +81,11 @@ test('W07 optional 任务形态：逐请求 _meta opt-in 的 send → CreateTask
   assert.equal(created.status, 'working');
   assert.equal(typeof created.ttlMs, 'number');
   assert.equal(created.pollIntervalMs, 2000);
-  assert.deepEqual(bridge.calls, [{ session_id: 'sess_12345678', text: '做点事', wait_seconds: 0 }], 'wait 强制 0：等待由任务承载');
+  assert.deepEqual(bridge.calls, [{ policy:'strict',session_id: 'sess_12345678', task_id:'TEST',contract:{} }], 'wait 强制 0：等待由任务承载');
 
   // 未 opt-in：普通内联返回（不创建任务）
   const inline = (await handle(request('tools/call', {
-    name: 'zcode_send_message', arguments: { session_id: 'sess_12345678', text: '普通', wait_seconds: 0 },
+    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} },
   }))).result;
   assert.equal(inline.resultType, undefined, '未 opt-in 不返回 task 形态');
   assert.equal(JSON.parse(inline.content[0].text).ok, true);
@@ -95,7 +95,7 @@ test('W07 tasks/get：working →（结算后）completed 携带内联 result；
   const bridge = fakeBridge();
   const { handle } = await initHandler(bridge);
   const created = (await handle(request('tools/call', {
-    name: 'zcode_send_message', arguments: { session_id: 'sess_12345678', text: '任务' }, _meta: META,
+    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: META,
   }))).result;
   const working = (await handle(request('tasks/get', { taskId: created.taskId, _meta: META }))).result;
   assert.equal(working.resultType, 'complete');
@@ -136,7 +136,7 @@ test('W07 tasks/cancel：只取消任务跟踪（后续 get 为 cancelled），�
   const bridge = fakeBridge();
   const { handle } = await initHandler(bridge);
   const created = (await handle(request('tools/call', {
-    name: 'zcode_send_message', arguments: { session_id: 'sess_12345678', text: '任务' }, _meta: META,
+    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: META,
   }))).result;
   const cancel = (await handle(request('tasks/cancel', { taskId: created.taskId, _meta: META }))).result;
   assert.equal(cancel.resultType, 'complete');
@@ -152,7 +152,7 @@ test('W07 未协商客户端零变化：2025-06-18 握手下带 _meta 的 tasked
   const bridge = fakeBridge();
   const { handle } = await initHandler(bridge, { version: '2025-06-18' });
   const inline = (await handle(request('tools/call', {
-    name: 'zcode_send_message', arguments: { session_id: 'sess_12345678', text: '普通', wait_seconds: 0 }, _meta: META,
+    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: META,
   }))).result;
   assert.equal(inline.resultType, undefined, 'pre-2026 握手忽略扩展（extension.py:282-296）');
   assert.equal(JSON.parse(inline.content[0].text).ok, true);
@@ -166,7 +166,7 @@ test('W08 终态通知：创建带 progressToken → 结算后收到 notificatio
     const { handle } = await initHandler(bridge, { notifications });
     const meta = { [TASKS_EXTENSION_ID]: {}, ...(withToken ? { progressToken: 'pt-1' } : {}) };
     const created = (await handle(request('tools/call', {
-      name: 'zcode_send_message', arguments: { session_id: 'sess_12345678', text: '通知' }, _meta: meta,
+      name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: meta,
     }))).result;
     assert.equal(created.status, 'working');
     assert.equal(notifications.length, 0, '创建时无通知');
@@ -193,7 +193,7 @@ test('W08 stdio：真实管道上初始化宣告扩展 + tasked create 落 Creat
   startMcpServer({ input, output, bridge });
   input.write(JSON.stringify(request('initialize', { protocolVersion: TASKS_PROTOCOL_VERSION, capabilities: { extensions: EXT } })) + '\n');
   input.write(JSON.stringify(request('tools/call', {
-    name: 'zcode_send_message', arguments: { session_id: 'sess_12345678', text: 'stdio 任务' }, _meta: META,
+    name: 'zcode_task_submit', arguments: { session_id: 'sess_12345678', task_id:'TEST',contract:{} }, _meta: META,
   }, 'rpc-2')) + '\n');
   const deadline = Date.now() + 3000;
   let created = null;

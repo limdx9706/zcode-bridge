@@ -1,6 +1,6 @@
 {
   "name": "zcode-bridge",
-  "version": "0.11.6",
+  "version": "0.15.0",
   "description": "ZCode desktop conversations as a portable CLI and stdio MCP server, with direct relay and shared hub transports.",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -11,14 +11,18 @@
     "node": ">=22"
   },
   "bin": {
-    "zcode-bridge": "bin/zcode-remote.mjs",
-    "zcode-remote": "bin/zcode-remote.mjs"
+    "zcode-bridge": "bin/zcode-remote.mjs"
   },
   "files": [
     "bin",
     "lib",
     "mcp",
     "skills",
+    "docs/TASK-CONTRACT.md",
+    "docs/REVIEW-PROTOCOL.md",
+    "docs/COLLABORATION-ROADMAP.md",
+    "docs/AGENT-COMPATIBILITY.md",
+    "docs/CONTEXT-OPTIMIZATION.md",
     "vendor",
     "README.md",
     "README.en.md",
@@ -32,6 +36,11 @@
     "zcode",
     "mcp",
     "skills",
+    "docs/TASK-CONTRACT.md",
+    "docs/REVIEW-PROTOCOL.md",
+    "docs/COLLABORATION-ROADMAP.md",
+    "docs/AGENT-COMPATIBILITY.md",
+    "docs/CONTEXT-OPTIMIZATION.md",
     "cli",
     "codex",
     "claude-code"

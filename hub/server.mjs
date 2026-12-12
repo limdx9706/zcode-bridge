@@ -25,7 +25,11 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-const VERSION = '0.11.6';
+import {taskRoutes} from '../lib/collaboration/tools.mjs';
+import {taskStore} from '../lib/collaboration/store.mjs';
+import {handleTask} from '../lib/collaboration/service.mjs';
+const tasksFor=ctx=>taskStore(DATA_DIR,['hub',ctx.ref,ctx.target.deviceMid,'codex']);
+const VERSION = '0.15.0';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -414,7 +418,7 @@ const targetsSummary = () => targetStore.list().map(target => {
  *  R20-G：deviceRoutingV2=设备标识解析/窗口歧义/实例选择语义；deviceRename=设备命名。
  *  旧 deviceSelection=true（0.4.0 的 ?device= MID/SID 参数）不能当成 V2 支持。 */
 /** wait（0.6.0）：POST /v1/operations/wait 的独立等待路由；旧客户端按 capabilities 判断。 */
-const capabilities = () => ({ interactions: true, deviceSelection: true, deviceRoutingV2: true,
+const capabilities = () => ({ collaboration:true, interactions: true, deviceSelection: true, deviceRoutingV2: true,
   deviceRename: true, stop: true, taskActions: true, wait: true, deferredQueue: true,
   // R28-A/B：取消未派发的 hub 排队项；Goal 工具（clear 仍受原生服务能力门控）
   deferredQueueCancel: true, goals: true,
@@ -581,7 +585,11 @@ const handleHistory = (sessionId, body, role, ctx) => {
   return role === 'phone' ? phoneReadCall(ctx, `history:${sessionId}:${body?.full === true ? 'full' : 'brief'}:${includeState ? 'state' : ''}`, task) : codexCall(ctx, task);
 };
 
-const handleSend = (sessionId, body, role, ctx) => {
+const handleSend = (sessionId, body, role, ctx, managed=false) => {
+  if(!managed&&role==='codex'){
+    const blocked=tasksFor(ctx).guard(sessionId);
+    if(blocked)return Promise.resolve([200,blocked]);
+  }
   const call = callFor(role, ctx);
   const text = String(body?.text ?? '');
   if (!text.trim() || text.length > 100000) return Promise.resolve([400, { ok: false, error: 'invalid-text' }]);
@@ -606,6 +614,7 @@ const handleSend = (sessionId, body, role, ctx) => {
     });
     const submitted = await call(environment => service.submitSend(environment, {
       session_id: sessionId, text, mode: requestedMode,
+      ...(managed?{expected_workspace:body.expected_workspace,command_id:body.command_id,goal:body.goal}:{}),
       wait_seconds: 0, target: ctx.ref, // 句柄登记所属目标：续等时按原目标路由（设备/窗口隔离，W05）
       target_snapshot: targetSnapshot,
       // R29-2：本任务回合里的工具审批默认自动批准；auto_approve=false 显式关闭（落 input_required 可见）
@@ -961,7 +970,8 @@ const handleOperationWait = async (body, abortSignal = null) => {
     const settle = outcome?.settle_path ? ` settle_path=${outcome.settle_path}${outcome.result_partial === true ? ' partial=true' : ''}` : '';
     process.stderr.write(`[wait] op=${operationId} budget=${timeoutMs}ms status=${outcome?.status ?? 'none'} timed_out=${outcome?.wait_timed_out === true} elapsed=${elapsed}ms result_at=${hubEngine.get(operationId)?.result_at ?? '-'}${settle}\n`);
   }
-  return [200, outcome];
+  const target=entry.target&&targetStore.get(entry.target);
+  return [200,target?tasksFor({target,ref:entry.target}).settle(operationId,hubEngine.get(operationId),outcome):outcome];
 };
 
 // ---------- HTTP ----------
@@ -1211,6 +1221,18 @@ const server = http.createServer(async (req, res) => {
         return send(res, 502, { ok: false, error: errorCode(error), message: String(error?.message || error).slice(0, 300) });
       }
     }
+    const taskName=Object.keys(taskRoutes).find(name=>route==='POST '+taskRoutes[name]);
+    if(taskName){
+      if(role!=='codex')return send(res,403,{ok:false,error:'forbidden'});
+      validateTool(taskName,body);
+      const ctx=await resolveContext(url,body);
+      const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},{
+        getRun:id=>hubEngine.get(id),
+        send:async a=>(await handleSend(a.session_id,a,role,ctx,true))[1],
+        history:async id=>(await handleHistory(id,{full:true,limit:200},role,ctx))[1]
+      });
+      return send(res,200,result);
+    }
     if (route === 'GET /v1/status') {
       // 带 device 时返回所选设备上下文并预热首连（?target= 只查询，不触发连接）；不带时取默认目标上下文（无配对则维持无 device 的旧形状）
       const byDevice = url.searchParams.get('device');
@@ -1432,8 +1454,9 @@ const server = http.createServer(async (req, res) => {
           // 没有 inputId 时等待退回 commandId，找不到行落边界未知，也不重发）
           ...(desktopResult?.status === 'accepted' ? { desktop_accepted: true,
             ...(desktopResult?.result?.inputId ? { desktop_input_id: String(desktopResult.result.inputId) } : {}) } : {}),
-          target: body?.device ?? null }));
-        return send(res, 200, withDeviceReceipt(receipt, ctx));
+          target: ctx.ref }));
+        const resolved=role==='codex'?tasksFor(ctx).reconcile({session_id:sessionId,command_id:commandId},receipt):receipt;
+        return send(res, 200, withDeviceReceipt(resolved, ctx));
       }
       if (action === 'state') {
         return send(res, 200, withDeviceReceipt(await callFor(role, ctx)(environment => service.state(environment, { session_id: sessionId })), ctx));
@@ -1455,6 +1478,10 @@ const server = http.createServer(async (req, res) => {
         if (operation === 'set') validateTool('zcode_goal_set', { ...goalArgs, session_id: sessionId });
         if (['pause', 'resume', 'clear'].includes(operation))
           validateTool(`zcode_goal_${operation}`, { ...goalArgs, session_id: sessionId });
+        if(role==='codex'&&['set','resume'].includes(operation)){
+          const blocked=tasksFor(ctx).guard(sessionId);
+          if(blocked)return send(res,200,blocked);
+        }
         const result = operation === 'get'
           ? await callFor(role, ctx)(environment => service.goalGet(environment, { session_id: sessionId }))
           : await callFor(role, ctx)(environment => service.goalChange(environment, { session_id: sessionId,

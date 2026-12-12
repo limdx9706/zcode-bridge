@@ -14,18 +14,10 @@ test('MCP：握手、工具清单与Codex辅助方法均有合法响应', async 
     assert.equal(result.result.serverInfo.name, 'zcode-bridge');
   }
   const tools = (await handle(request('tools/list'))).result.tools;
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['zcode_status', 'zcode_list_sessions', 'zcode_read_session', 'zcode_send_message', 'zcode_list_models', 'zcode_create_session', 'zcode_resolve_interaction', 'zcode_list_devices', 'zcode_stop_session', 'zcode_archive_sessions', 'zcode_pin_session', 'zcode_wait', 'zcode_hub_update', 'zcode_rename_device', 'zcode_select_device', 'zcode_takeover_full_access', 'zcode_reconcile_send', 'zcode_goal_get', 'zcode_goal_set', 'zcode_goal_pause', 'zcode_goal_resume', 'zcode_goal_clear'].sort());
-  const wait = tools.find(tool => tool.name === 'zcode_wait');
-  assert.equal(wait.annotations?.readOnlyHint, true, 'zcode_wait 声明只读（W06）');
-  assert.match(wait.description, /operation_id/);
-  assert.match(wait.description, /不要用重复发送|绝不重新发送/);
-  // P7：等待语义写进工具描述——agent 读描述就知道单次挂满全程、续等、禁止 sleep 轮询
-  assert.match(wait.description, /3 小时/, '写明单次默认挂到终态或 3 小时上限');
-  assert.match(wait.description, /同一 operation_id 续等/);
-  assert.match(wait.description, /sleep \+ zcode_read_session 轮询/, '明确禁止 sleep+读会话轮询');
-  const send = tools.find(tool => tool.name === 'zcode_send_message');
-  assert.match(send.description, /wait_seconds: 0 \+ zcode_wait\(operation_id\)/, 'send 描述引导 wait 0 + zcode_wait');
-  assert.match(send.description, /3 小时/);
+  assert.deepEqual(tools.map(t=>t.name).sort(),['zcode_resolve_interaction','zcode_stop_session','zcode_task_inspect','zcode_task_review','zcode_task_submit','zcode_wait']);
+  for(const name of ['zcode_send_message','zcode_goal_set','zcode_create_session']){
+    assert.equal((await handle(request('tools/call',{name,arguments:{}}))).error.code,-32602);
+  }
   for (const [method, key] of [['resources/list', 'resources'], ['resources/templates/list', 'resourceTemplates'], ['prompts/list', 'prompts']]) {
     assert.deepEqual((await handle(request(method))).result, { [key]: [] });
   }
@@ -46,7 +38,7 @@ test('MCP：未知方法/无效请求/工具参数清晰报错；通知不响应
 test('MCP：业务失败标为isError，成功保留原JSON内容', async () => {
   for (const ok of [true, false]) {
     const handle = createRpcHandler({ call: async () => ({ ok, sessions: [] }) });
-    const result = (await handle(request('tools/call', { name: 'zcode_list_sessions' }))).result;
+    const result = (await handle(request('tools/call', { name: 'zcode_task_inspect',arguments:{view:'sessions'} }))).result;
     assert.equal(Boolean(result.isError), !ok);
     assert.deepEqual(JSON.parse(result.content[0].text), { ok, sessions: [] });
   }
@@ -61,7 +53,7 @@ test('MCP：等待回执带 structuredContent（等待状态与执行状态区�
   assert.equal(result.structuredContent.status, 'working');
   assert.equal(result.structuredContent.wait_timed_out, true);
   assert.equal(result.structuredContent.structured, undefined, '内部标记不外泄');
-  const plain = (await createRpcHandler({ call: async () => ({ ok: true, sessions: [] }) })(request('tools/call', { name: 'zcode_list_sessions' }))).result;
+  const plain = (await createRpcHandler({ call: async () => ({ ok: true, sessions: [] }) })(request('tools/call', { name: 'zcode_task_inspect',arguments:{view:'sessions'} }))).result;
   assert.equal(plain.structuredContent, undefined, '非等待工具不附带 structuredContent');
 });
 

@@ -21,7 +21,7 @@ import { TASKS_EXTENSION_ID } from './tasks-extension.mjs';
 export { TASKS_EXTENSION_ID };
 export const TASKS_PROTOCOL_VERSION = '2026-07-28';
 export const TASK_POLL_INTERVAL_MS = 2000;
-const TASKABLE_TOOLS = new Set(['zcode_send_message']); // optional 模式下的可任务工具（0.7.0 范围）
+const TASKABLE_TOOLS = new Set(['zcode_task_submit']); // optional 模式下的可任务工具（0.7.0 范围）
 
 export function negotiateTasks({ protocolVersion, clientCapabilities } = {}) {
   return protocolVersion === TASKS_PROTOCOL_VERSION
@@ -120,13 +120,13 @@ export function createTasksAdapter({ engine = null, getEntry = null, call, drive
      *  args 为原始 tools/call 参数；强制 wait_seconds=0（等待由任务承载）。 */
     async create({ args, meta }) {
       ensureSweeper();
-      const receipt = await call('zcode_send_message', { ...args, wait_seconds: 0 });
+      const receipt = await call('zcode_task_submit', args);
       if (receipt.ok !== true || !receipt.operation_id) {
         return { tasked: false, receipt }; // 投递失败：按普通工具结果返回（isError）
       }
       const taskId = receipt.operation_id;
       const task = {
-        taskId, tool: 'zcode_send_message', receipt, createdAt: Date.now(),
+        taskId, tool: 'zcode_task_submit', receipt, createdAt: Date.now(),
         cancelledFlag: false,
         progressToken: meta?.progressToken,
       };

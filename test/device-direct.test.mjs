@@ -374,3 +374,23 @@ test('R20-B（direct）：rename 本机文件持久化；新进程（新 bridge 
     await bridge.close(); await fresh.close();
   } finally { await fx.stop(); }
 });
+
+test('Bridge Spec direct dispatch binds workspace and routes optional Goal once',async t=>{
+  const fx=await startFixtureDevices({specs:[{prefix:'DA11',sid:'d1-sid',mid:'d1-mid',name:'direct',workspacePath:'/tmp/project'}]});
+  const b=fx.bridgeOf();
+  t.after(async()=>{b.close(); await fx.stop();});
+  const session_id='sess_DA110001';
+  const stage={task_id:'direct1',session_id,goal:true,device:'d1-mid',contract:{
+    baseline:{workspace:'/tmp/project',branch:'main',head:'1234567',dirty:false},
+    facts:'fixture',requirements:'implement',scope:'lib',goal:'test',tests:'npm test',checks:[{id:'A',title:'one Goal'}]}};
+  const receipt=await b.call('zcode_task_submit',stage);
+  assert.equal(receipt.status,'running',JSON.stringify(receipt));
+  assert.equal((await b.call('zcode_task_submit',stage)).operation_id,receipt.operation_id);
+  assert.equal(fx.devices[0].state.goalCommands.length,1);
+  assert.equal(fx.devices[0].state.commands.filter(x=>x.type==='sendText').length,0);
+  for(const mode of ['send','queue','guide']){
+    const blocked=await b.call('zcode_send_message',{session_id,device:'d1-mid',text:'another',mode});
+    assert.equal(blocked.error,'review-required');
+  }
+  assert.equal((await b.call('zcode_goal_set',{session_id,device:'d1-mid',objective:'new',expected_goal_id:''})).error,'review-required');
+});

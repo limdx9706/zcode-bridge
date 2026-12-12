@@ -3,37 +3,136 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {taskStore} from '../lib/collaboration/store.mjs';
+import { taskStore } from '../lib/collaboration/store.mjs';
 
-const session_id='sess_fixture-a',workspace='/tmp/fixture-workspace';
-const contract={goal:'fix',facts:['repro'],scope:'lib',requirements:'work',tests:'npm test',
-  checks:[{id:'A01',title:'works'}],baseline:{workspace,branch:'main',head:'abcdef1',dirty:false}};
-const args={task_id:'T1',session_id,contract,device:'A'};
-const send=async()=>({operation_id:'op_1',inputId:'input-1'});
-function temp(t){
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'spec-'));
-  t.after(()=>fs.rmSync(dir,{force:true,recursive:true}));
+const session_id = 'sess_fixture-a',
+  workspace = '/tmp/fixture-workspace';
+const contract = {
+  goal: 'fix',
+  facts: ['repro'],
+  scope: 'lib',
+  requirements: 'work',
+  tests: 'npm test',
+  checks: [{ id: 'A01', title: 'works' }],
+  baseline: { workspace, branch: 'main', head: 'abcdef1', dirty: false },
+};
+const args = { task_id: 'T1', session_id, contract, device: 'A' };
+const send = async () => ({ operation_id: 'op_1', inputId: 'input-1' });
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-'));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
   return dir;
 }
-test('persistent task reservation isolates owners, blocks races and duplicate dispatch',async t=>{
-  const dir=temp(t),store=taskStore(dir,'A');
-  assert.equal((await store.submit({...args,contract:{}},send)).error,'invalid-contract');
-  const first=store.submit(args,send);
-  const other=taskStore(dir,'A');
-  assert.equal((await other.submit(args,assert.fail)).replayed,true);
-  assert.equal((await first).operation_id,'op_1');
-  assert.equal(other.list()[0].status,'running');
-  assert.equal(other.guard(session_id).error,'review-required');
-  assert.equal(taskStore(dir,'B').list().length,0);
-  const before=store.get('T1');
-  assert.equal(other.sync('op_1',{state:'cancelled'}).status,'interrupted');
-  assert.equal(store.update(before,assert.fail).error,'task-stale');
-  assert.equal((await store.submit({...args,task_id:'T2',session_id:'sess_fixture-b',depends_on:['T1']},assert.fail)).error,'dependency-pending');
+test('persistent task reservation isolates owners, blocks races and duplicate dispatch', async (t) => {
+  const dir = temp(t),
+    store = taskStore(dir, 'A');
+  assert.equal((await store.submit({ ...args, contract: {} }, send)).error, 'invalid-contract');
+  const first = store.submit(args, send);
+  const other = taskStore(dir, 'A');
+  assert.equal((await other.submit(args, assert.fail)).replayed, true);
+  assert.equal((await first).operation_id, 'op_1');
+  assert.equal(other.list()[0].status, 'running');
+  assert.equal(other.guard(session_id).error, 'review-required');
+  assert.equal(taskStore(dir, 'B').list().length, 0);
+  const before = store.get('T1');
+  assert.equal(other.sync('op_1', { state: 'cancelled' }).status, 'interrupted');
+  assert.equal(store.update(before, assert.fail).error, 'task-stale');
+  assert.equal(
+    (
+      await store.submit(
+        { ...args, task_id: 'T2', session_id: 'sess_fixture-b', depends_on: ['T1'] },
+        assert.fail,
+      )
+    ).error,
+    'dependency-pending',
+  );
 });
-test('unconfirmed delivery reconciles by original command without resending',async t=>{
-  const store=taskStore(temp(t),'A');
-  const prep=await store.submit(args,()=>{throw Error()});
-  assert.equal(prep.status,'prepared');
-  assert.equal(store.reconcile(prep,await send()).task.status,'running');
-  assert.equal((await store.submit(args,assert.fail)).operation_id,'op_1');
+test('unconfirmed delivery reconciles by original command without resending', async (t) => {
+  const store = taskStore(temp(t), 'A');
+  const prep = await store.submit(args, () => {
+    throw Error();
+  });
+  assert.equal(prep.status, 'prepared');
+  assert.equal(store.reconcile(prep, await send()).task.status, 'running');
+  assert.equal((await store.submit(args, assert.fail)).operation_id, 'op_1');
+});
+import { handleTask } from '../lib/collaboration/service.mjs';
+import { verificationCommands } from '../lib/collaboration/contract.mjs';
+
+test('review requires a fresh version, successful observed tests and all checks', async (t) => {
+  const store = taskStore(temp(t), 'A');
+  await store.submit(args, send);
+  const task = store.get('T1');
+  const state = {
+    input: { command: verificationCommands(task)[0] },
+    status: 'completed',
+    output: 'a'.repeat(40) + '\n 1 file changed\n# fail 0\nBRIDGE_EXIT_' + task.command_id + '=0',
+  };
+  const messages = [
+    { info: { id: 'u', role: 'user', metadata: { inputIntent: { sourceCommandId: 'input-1' } } } },
+    { info: { id: 'a', role: 'assistant', parentID: 'u' }, parts: [{ type: 'tool', tool: 'Bash', state }] },
+  ];
+  const call = (name, fields = {}) =>
+    handleTask(
+      store,
+      'zcode_task_' + name,
+      { task_id: 'T1', ...fields },
+      {
+        getRun: () => ({ state: 'completed', result: { text: 'passed' } }),
+        history: async () => ({ messages }),
+      },
+    );
+  const inspect = () => call('inspect', { view: 'evidence' });
+  const first = await inspect();
+  assert.equal(first.status, 'ready_for_review');
+  const spec = { review_id: first.review_id, decision: 'accepted', checks: [] };
+  assert.equal((await call('review', spec)).error, 'review-required');
+  spec.checks = [{ id: 'A01', result: 'pass', reason: 'seen', evidence: ['fake'] }];
+  assert.equal((await call('review', spec)).error, 'review-required');
+  spec.checks[0].evidence = Object.values(first.evidence.refs);
+  state.output = state.output.replace('fail 0', 'fail 1');
+  assert.equal((await call('review', spec)).error, 'review-stale');
+  assert.equal((await inspect()).status, 'evidence_incomplete');
+  state.output = state.output.replace('fail 1', 'fail 0');
+  messages[1].parts.push({ type: 'tool', tool: 'Edit' });
+  assert.equal((await inspect()).status, 'evidence_incomplete');
+  messages[1].parts.pop();
+  spec.review_id = (await inspect()).review_id;
+  const decisions = await Promise.all([call('review', spec), call('review', spec)]);
+  assert.equal(decisions.filter((r) => r.status === 'accepted' && r.ok).length, 1);
+  assert.equal(store.guard(session_id), null);
+  assert.equal((await store.submit({ ...args, task_id: 'T2', depends_on: ['T1'] }, send)).status, 'running');
+});
+
+test('an unrelated history cannot pass review, rework uses a new attempt', async (t) => {
+  const store = taskStore(temp(t), 'A');
+  const submitted = await store.submit({ ...args, goal: true }, (a) => {
+    assert.ok(a.goal);
+    assert.ok(a.text.includes('BRIDGE_EXIT_'));
+    return send();
+  });
+  const call = (name, fields) =>
+    handleTask(
+      store,
+      'zcode_task_' + name,
+      { task_id: 'T1', ...fields },
+      {
+        getRun: () => ({ state: 'completed' }),
+        history: async () => ({ messages: [] }),
+      },
+    );
+  const inspection = await call('inspect', { view: 'evidence' });
+  assert.equal(inspection.evidence.missing[0], 'input-outside-history');
+  const review = await call('review', {
+    review_id: inspection.review_id,
+    decision: 'changes_requested',
+    checks: [{ id: 'A01', result: 'fail', reason: 'missing test' }],
+  });
+  assert.equal(review.status, 'changes_requested');
+  const res = await store.submit({ ...args, version: review.version }, (a) => {
+    assert.match(a.text, /missing test/);
+    return { operation_id: 'op_2' };
+  });
+  assert.equal(res.attempt, 2);
+  assert.notEqual(submitted.command_id, res.command_id);
 });

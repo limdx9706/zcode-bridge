@@ -6,7 +6,8 @@ import { createReceipts,nextAction } from '../lib/presentation/receipts.mjs';
 import { historyPage } from '../lib/presentation/history.mjs';
 import { pathToFileURL } from 'node:url';
 import { createBridge, validateTool } from '../lib/bridge.mjs';
-import { TOOLS, SERVER_INSTRUCTIONS } from './tools.mjs';
+import {profileTools,instructions} from './profiles.mjs';
+import {views} from '../lib/collaboration/tools.mjs';
 import { negotiateTasks, serverCapability, missingCapabilityError, createTasksAdapter,
   TASKS_EXTENSION_ID } from './tasks-2663.mjs';
 
@@ -18,7 +19,9 @@ const rpcError = (id, code, message, data = undefined) => ({
   jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined ? { data } : {}) },
 });
 
-export function createRpcHandler(bridge, { emitNotification = () => {}, detailDefault = "standard", receipts = createReceipts() } = {}) {
+export function createRpcHandler(bridge, { emitNotification = () => {}, profile='collaboration',policy='strict', detailDefault = ['collaboration','minimal'].includes(profile)?'compact':'standard', receipts = createReceipts() } = {}) {
+  const tools=profileTools(profile);
+  if(!['strict','guided','off'].includes(policy))throw Error('invalid policy');
   let tasksNegotiated = false;
   let tasksAdapter = null;
   const ensureAdapter = () => (tasksAdapter ??= createTasksAdapter({
@@ -43,17 +46,17 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, detailDe
     let result;
     if (method === 'initialize') {
       result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.11.6' },
+        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.15.0' },
         // 跨工具工作流（send→wait→不轮询）。Codex 会注入到每个工具的 description；其他客户端按协议读取。
-        instructions: SERVER_INSTRUCTIONS };
+        instructions: instructions(profile) };
       // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions
       // 声明扩展才启用；pre-2026 握手忽略扩展。服务端以 optional 模式宣告——
       // 未逐请求 _meta opt-in 的 tools/call 照常内联返回（老客户端零变化）。
-      tasksNegotiated = negotiateTasks({ protocolVersion: params?.protocolVersion, clientCapabilities: params?.capabilities });
+      tasksNegotiated = tools.some(t=>t.name==='zcode_task_submit') && negotiateTasks({ protocolVersion: params?.protocolVersion, clientCapabilities: params?.capabilities });
       if (tasksNegotiated) result.capabilities = { tools: {}, ...serverCapability() };
     }
     else if (method === 'ping') result = {};
-    else if (method === 'tools/list') result = { tools: TOOLS };
+    else if (method === 'tools/list') result = { tools };
     else if (method === 'resources/list') result = { resources: [] };
     else if (method === 'resources/templates/list') result = { resourceTemplates: [] };
     else if (method === 'prompts/list') result = { prompts: [] };
@@ -78,19 +81,30 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, detailDe
     }
     else if (method === 'tools/call') {
       if(params?.arguments===null||Array.isArray(params?.arguments)||typeof (params?.arguments??{})!=='object') return rpcError(id,-32602,'invalid arguments');
-      const {detail=detailDefault,...args}=params?.arguments??{};
+      if(!tools.some(t=>t.name===params?.name))return rpcError(id,-32602,'Tool unavailable in this profile');
+      let {detail=detailDefault,...args}=params.arguments??{};
+      let name=params.name;
+      if(profile==='readonly'&&!tools[0].inputSchema.properties.view.enum.includes(args.view))return rpcError(id,-32602,'Read-only view required');
+      if(name==='zcode_task_submit'){
+        if('policy' in args)return rpcError(id,-32602,'Policy is configured at startup');
+        args.policy=policy;
+      }
+      if(name==='zcode_task_inspect'&&Object.hasOwn(views,args.view)){
+        name=views[args.view];
+        delete args.view;
+      }
       const selectors={};
-      if(params?.name==='zcode_read_session'){
+      if(name==='zcode_read_session'){
         for(const k of ['message_id','cursor','fields','tool_call_id']) if(k in args){ selectors[k]=args[k];delete args[k]; }
       }
       try {
         if(!['compact','standard','full'].includes(detail)||selectors.fields!==undefined&&(!Array.isArray(selectors.fields)||selectors.fields.some(k=>typeof k!=='string'))) throw Error('invalid projection');
-        validateTool(params?.name, args);
+        validateTool(name,args);
       }
       catch (error) { return rpcError(id, -32602, error.message); }
-      // W07 optional 任务形态：协商完成 + 逐请求 _meta opt-in + 可任务工具（zcode_send_message）→
+      // W07 optional 任务形态：协商完成 + 逐请求 _meta opt-in + 可任务工具（zcode_task_submit）→
       // 创建任务并返回扁平 CreateTaskResult（resultType:'task'）；否则普通内联返回。
-      if (tasksNegotiated && params?.name === 'zcode_send_message' && params?._meta?.[TASKS_EXTENSION_ID] !== undefined) {
+      if (tasksNegotiated && params?.name === 'zcode_task_submit' && params?._meta?.[TASKS_EXTENSION_ID] !== undefined) {
         try {
           const adapter = ensureAdapter();
           const created = await adapter.create({ args, meta: params?._meta });
@@ -102,12 +116,15 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, detailDe
         }
       }
       try {
-        if(params.name==='zcode_read_session'&&detail==='full')args.full=true;
+        if(name==='zcode_read_session'&&detail==='full')args.full=true;
         const paged = Object.keys(selectors).length>0;
-        let raw=await bridge.call(params.name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);
+        let raw=name==='zcode_task_inspect'&&args.view==='recall'?receipts.recall(args.ref,args.offset,args.limit):
+          name==='zcode_task_inspect'&&args.view==='metrics'?{ok:true,metrics:receipts.metrics()}:
+          await bridge.call(name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);
+        if(name==='zcode_status')raw={...raw,version:'0.15.0',profile,policy,transport:bridge.selectedTransport?.()??raw.transport,tasksNegotiated};
         if(paged)raw=historyPage(raw,{...selectors,limit:args.limit});
         const action=nextAction(raw);
-        const outcome=receipts.project(params.name,action?{...raw,next_action:action}:raw,detail);
+        const outcome=receipts.project(name,action?{...raw,next_action:action}:raw,detail);
         // 等待类回执带 structuredContent（2025-06-18 起协议字段；旧版本客户端忽略未知字段不受影响），
         // content 保留完整 JSON 文本保证旧客户端可读
         const { structured, ...rest } = outcome ?? {};
@@ -120,11 +137,11 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, detailDe
   };
 }
 
-export function startMcpServer({ bridge = createBridge(), input = process.stdin, output = process.stdout, maxLine = 1024 * 1024 } = {}) {
+export function startMcpServer({ profile,policy,bridge = createBridge(), input = process.stdin, output = process.stdout, maxLine = 1024 * 1024 } = {}) {
   const write = message => { if (message && !closed) output.write(`${JSON.stringify(message)}\n`); };
   // （W08）通知通道：tasks 终态的 notifications/progress 经同一 stdout 写出；
   // 客户端是否消费通知由各 harness 自行决定（见 README「原生 Tasks」的限制声明）。
-  const handle = createRpcHandler(bridge, { emitNotification: write });
+  const handle = createRpcHandler(bridge, { profile,policy,emitNotification: write });
   let buffer = '';
   let oversized = false;
   let closed = false;

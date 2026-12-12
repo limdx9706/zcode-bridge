@@ -76,30 +76,30 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(req.method === 'POST' && req.url === '/v1/sessions'
       ? { ok: true, session: { sessionId: `sess_${body.request_id}` } }
-      : { ok: true, sessions: [], models: [], messages: [], ack: { status: 'accepted' } }));
+      : { ok: true, capabilities:{collaboration:true}, sessions: [], models: [], messages: [], ack: { status: 'accepted' } }));
   });
-  const { child, stderr } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
+  const { child, stderr } = cli(t, ['mcp','--profile','full', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token', ZCODE_SESSION_DB_PATH: '/not-a-local-db' });
   const call = rpc(child);
   assert.ok((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo);
-  assert.equal((await call('tools/list')).result.tools.length, 22);
+  assert.equal((await call('tools/list')).result.tools.length, 15);
   for (const [name, args] of [
-    ['zcode_list_models', {}], ['zcode_create_session', { workspace: '/actual', model: 'provider/ake', text: 'test' }],
-    ['zcode_read_session', { session_id: 'sess_12345678' }], ['zcode_send_message', { session_id: 'sess_12345678', text: 'once', mode: 'queue' }],
+    ['zcode_task_inspect', {view:'models',}],
+    ['zcode_task_inspect', {view:'history', session_id: 'sess_12345678' }], ['zcode_task_submit',{task_id:'T1',session_id:'sess_12345678',contract:{}}],
     ['zcode_resolve_interaction', { session_id: 'sess_12345678', interaction_id: 'it-fixture', option_id: 'continue' }],
-    ['zcode_list_devices', {}], ['zcode_stop_session', { session_id: 'sess_12345678' }],
+    ['zcode_task_inspect', {view:'devices',}], ['zcode_stop_session', { session_id: 'sess_12345678' }],
     ['zcode_archive_sessions', { session_ids: ['sess_12345678'] }], ['zcode_pin_session', { session_id: 'sess_12345678' }],
     ['zcode_wait', { operation_id: 'op_' + 'a'.repeat(24), timeout_ms: 300 }],
   ]) assert.equal(JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text).ok, true);
   const waitRequest = requests.find(req => req.url === '/v1/operations/wait');
   assert.equal(waitRequest.method, 'POST');
   assert.equal(waitRequest.body.operation_id, 'op_' + 'a'.repeat(24));
-  assert.equal(requests.filter(req => req.url.endsWith('/send')).length, 1);
+  assert.equal(requests.filter(req => req.url.endsWith('/tasks/submit')).length, 1);
   assert.deepEqual(requests.find(req => req.url === '/v1/sessions/archive').body, { session_ids: ['sess_12345678'] });
   assert.deepEqual(requests.find(req => req.url === '/v1/sessions/pin').body, { session_id: 'sess_12345678' });
   const interaction = requests.find(req => req.url === '/v1/sessions/sess_12345678/interaction');
   assert.equal(interaction.method, 'POST');
   assert.deepEqual(interaction.body, { interaction_id: 'it-fixture', option_id: 'continue' });
-  assert.equal(requests.find(req => req.url === '/v1/sessions').body.request_id.length, 36);
+  assert.equal(requests.find(req=>req.url==='/v1/tasks/submit').body.policy,'strict');
   child.stdin.end(); const [code] = await once(child, 'exit'); assert.equal(code, 0); assert.equal(stderr(), '');
 });
 
@@ -109,9 +109,9 @@ test('stdio EOF取消挂起HTTP请求并退出，后端不会收到重复发送'
   const arrived = new Promise(resolve => seen = resolve);
   let count = 0;
   const url = await server(t, (_req, _res) => { count++; seen(); });
-  const { child } = cli(t, ['mcp', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token' });
+  const { child } = cli(t, ['mcp','--profile','full', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token' });
   const exited = once(child, 'exit');
-  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zcode_status' } }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zcode_task_inspect', arguments:{view:'status'} } }) + '\n');
   await arrived; child.stdin.end();
   const [code] = await exited; assert.equal(code, 0); assert.equal(count, 1);
 });
@@ -197,10 +197,10 @@ test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --d
   assert.deepEqual(interactions().at(-1).body, { interaction_id: 'it-1', option_id: 'pg' });
 
   // mcp --device：该进程的会话工具都带上此设备
-  const { child, stderr } = cli(t, ['mcp', '--transport', 'hub', '--device', 'dev-x'], env);
+  const { child, stderr } = cli(t, ['mcp','--profile','full', '--transport', 'hub', '--device', 'dev-x'], env);
   const call = rpc(child);
   await call('initialize', { protocolVersion: '2025-06-18' });
-  const listed = await call('tools/call', { name: 'zcode_list_sessions', arguments: {} });
+  const listed = await call('tools/call', { name: 'zcode_task_inspect', arguments: {view:'sessions',} });
   assert.equal(JSON.parse(listed.result.content[0].text).ok, true);
   assert.equal(requests.at(-1).url, '/v1/sessions?device=dev-x');
   child.stdin.end(); const [code] = await once(child, 'exit'); assert.equal(code, 0); assert.equal(stderr(), '');

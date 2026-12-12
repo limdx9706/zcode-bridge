@@ -37,10 +37,10 @@ function mcpClient(child, timeoutMs = 45_000, { onNotification = null } = {}) {
   });
 }
 
-test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/归档/select/rename/Goal 全走通', { timeout: 180_000 }, async t => {
+test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置顶/归档/select/rename/Goal 全走通', { timeout: 180_000 }, async t => {
   const stack = await startControlledStack({});
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-mcp-e2e-'));
-  const child = spawn(process.execPath, [BIN, 'mcp', '--transport', 'hub'], {
+  const child = spawn(process.execPath, [BIN, 'mcp','--profile','full', '--transport', 'hub'], {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -64,11 +64,10 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
     if (row.method === 'notifications/progress') taskedNotifications.push(row);
   } });
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
-  assert.deepEqual(tools, ['zcode_archive_sessions', 'zcode_create_session', 'zcode_goal_clear', 'zcode_goal_get',
-    'zcode_goal_pause', 'zcode_goal_resume', 'zcode_goal_set', 'zcode_hub_update', 'zcode_list_devices', 'zcode_list_models',
-    'zcode_list_sessions', 'zcode_pin_session', 'zcode_read_session', 'zcode_reconcile_send', 'zcode_rename_device',
-    'zcode_resolve_interaction', 'zcode_select_device', 'zcode_send_message', 'zcode_status', 'zcode_stop_session',
-    'zcode_takeover_full_access', 'zcode_wait']);
+  assert.ok(tools.includes('zcode_task_submit'));
+  const stage={session_id:'sess_fixture-a',task_id:'E2E1',contract:{
+    goal:'QA_060',facts:'fixture',requirements:'verify',tests:'npm test',scope:'workspace',
+    baseline:{workspace:'/tmp/fixture-workspace',head:'ffffff1',branch:'main',dirty:false},checks:[{id:'A01',title:'verify'}]}};
   const invoke = async (name, args) => {
     const row = await call('tools/call', { name, arguments: args });
     assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)} ${stderr.slice(-300)}`);
@@ -78,12 +77,12 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
   };
 
   // 设备列表：默认设备 is_default
-  const devices = await invoke('zcode_list_devices', {});
+  const devices = await invoke('zcode_task_inspect', {view:'devices',});
   assert.ok(devices.devices.length >= 1);
   assert.equal(devices.devices.find(device => device.is_default).device_mid, stack.mid);
 
   // 长任务等待全链路（0.6.0，真实 stdio MCP → 真实 hub）：send(wait=0) → operation_id → zcode_wait 完成
-  const sent = await invoke('zcode_send_message', { session_id: 'sess_fixture-a', text: 'QA_060_等待链路', mode: 'send', wait_seconds: 0 });
+  const sent = await invoke('zcode_task_submit',stage);
   assert.match(sent.operation_id, /^op_[0-9a-f]{24}$/, `send 返回 op_ 句柄：${JSON.stringify(sent).slice(0, 200)}`);
   const waitRow = await call('tools/call', { name: 'zcode_wait', arguments: { operation_id: sent.operation_id, timeout_ms: 20000 } });
   assert.ok(waitRow.result, `zcode_wait 无 result：${JSON.stringify(waitRow).slice(0, 300)}`);
@@ -97,8 +96,15 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
   assert.equal(JSON.parse(reWait.result.content[0].text).status, 'completed');
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
 
+  const inspection=await invoke('zcode_task_inspect',{task_id:'E2E1',view:'evidence'});
+  assert.equal(inspection.status,'evidence_incomplete');
+  const blocked=await call('tools/call',{name:'zcode_task_submit',arguments:{...stage,task_id:'E2E2'}});
+  assert.equal(JSON.parse(blocked.result.content[0].text).error,'review-required');
+  const waiver=await invoke('zcode_task_review',{task_id:'E2E1',review_id:inspection.review_id,
+    decision:'accepted',checks:[{id:'A01',result:'skip',reason:'fixture has no repo',authorization:'fixture owner explicitly waives A01'}]});
+  assert.deepEqual(waiver.unverified,['A01']);
   // R29-4：对账工具走同一真实 stdio MCP → hub /reconcile 路由 → 服务只读对账
-  const recRow = await call('tools/call', { name: 'zcode_reconcile_send', arguments: { session_id: 'sess_fixture-a', command_id: '3f1c2a4e-5b6d-4a8c-9e0f-1a2b3c4d5e6f' } });
+  const recRow = await call('tools/call', { name: 'zcode_task_inspect', arguments: {view:'reconcile', session_id: 'sess_fixture-a', command_id: '3f1c2a4e-5b6d-4a8c-9e0f-1a2b3c4d5e6f' } });
   assert.ok(recRow.result, `zcode_reconcile_send 无 result：${JSON.stringify(recRow).slice(0, 300)}`);
   const reconciled = JSON.parse(recRow.result.content[0].text);
   assert.equal(reconciled.ok, false, `未送出的 command_id 应判未送达：${JSON.stringify(reconciled).slice(0, 300)}`);
@@ -113,8 +119,8 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
   });
   assert.deepEqual(tasksInit.result.capabilities.extensions[TASKS_EXT], {}, 'modern era 握手宣告 tasks 扩展');
   const tasked = await call('tools/call', {
-    name: 'zcode_send_message',
-    arguments: { session_id: 'sess_fixture-a', text: 'QA_070_tasks链路', wait_seconds: 0 },
+    name:'zcode_task_submit',
+    arguments:{...stage,task_id:'E2E2',depends_on:['E2E1']},
     _meta: { [TASKS_EXT]: {}, progressToken: 'tok-tasks-e2e' },
   });
   assert.equal(tasked.result.resultType, 'task', `应返回 CreateTaskResult：${JSON.stringify(tasked.result).slice(0, 200)}`);
@@ -144,7 +150,7 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
     payload: { kind: 'userInput', prompt: 'QA_S5：是否继续？', freeText: false,
       options: [{ optionId: 'continue', label: '继续' }, { optionId: 'cancel', label: '取消' }] },
   });
-  const read = await invoke('zcode_read_session', { session_id: 'sess_fixture-a', limit: 2, include_state: true });
+  const read = await invoke('zcode_task_inspect', {view:'history', session_id: 'sess_fixture-a', limit: 2, include_state: true });
   assert.equal(read.state.pending[0].interactionId, 'it-e2e-1');
   const resolved = await invoke('zcode_resolve_interaction', { session_id: 'sess_fixture-a', interaction_id: 'it-e2e-1', option_id: 'continue' });
   assert.equal(resolved.interactionId, 'it-e2e-1');
@@ -191,16 +197,16 @@ test('stdio MCP e2e（受控 hub）：20 工具 + 交互/设备/停止/置顶/�
   const selected = await invoke('zcode_select_device', { device: 'e2e-mid-2' });
   assert.equal(selected.scope, 'mcp-instance');
   assert.equal(selected.device.device_mid, 'e2e-mid-2');
-  const afterSelect = await invoke('zcode_list_sessions', { limit: 10 });
+  const afterSelect = await invoke('zcode_task_inspect', {view:'sessions', limit: 10 });
   assert.deepEqual(afterSelect.sessions.map(s => s.sessionId), ['sess_e2e020001'], 'select 后默认设备已是第二台');
   assert.equal(afterSelect.device.device_mid, 'e2e-mid-2');
-  const readSecond = await invoke('zcode_read_session', { session_id: 'sess_e2e020001', limit: 3 });
+  const readSecond = await invoke('zcode_task_inspect', {view:'history', session_id: 'sess_e2e020001', limit: 3 });
   assert.equal(readSecond.device.device_mid, 'e2e-mid-2');
   // rename 往返：设置 → 列表可见 → if_revision 冲突带当前值 → 清除回原名
   const renamed = await invoke('zcode_rename_device', { device: 'e2e-mid-2', name: 'e2e 别名机' });
   assert.equal(renamed.scope, 'hub');
   assert.equal(renamed.device.revision, 1);
-  const listedAfterRename = await invoke('zcode_list_devices', {});
+  const listedAfterRename = await invoke('zcode_task_inspect', {view:'devices',});
   const aliasRow = listedAfterRename.devices.find(d => d.device_mid === 'e2e-mid-2');
   assert.deepEqual([aliasRow.alias, aliasRow.display_name], ['e2e 别名机', 'e2e 别名机']);
   const conflict = await raw('zcode_rename_device', { device: 'e2e-mid-2', name: 'x', if_revision: 0 });
