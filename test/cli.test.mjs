@@ -84,7 +84,7 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
   assert.equal((await call('tools/list')).result.tools.length, 15);
   for (const [name, args] of [
     ['zcode_task_inspect', {view:'models',}],
-    ['zcode_task_inspect', {view:'history', session_id: 'sess_12345678' }], ['zcode_task_submit',{task_id:'T1',session_id:'sess_12345678',contract:{}}],
+    ['zcode_task_inspect', {view:'history', session_id: 'sess_12345678' }], ['zcode_task_submit',{wait:false,task_id:'T1',session_id:'sess_12345678',contract:{}}],
     ['zcode_resolve_interaction', { session_id: 'sess_12345678', interaction_id: 'it-fixture', option_id: 'continue' }],
     ['zcode_task_inspect', {view:'devices',}], ['zcode_stop_session', { session_id: 'sess_12345678' }],
     ['zcode_archive_sessions', { session_ids: ['sess_12345678'] }], ['zcode_pin_session', { session_id: 'sess_12345678' }],
@@ -235,7 +235,7 @@ test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路�
     const out = JSON.parse(applied.stdout);
     assert.equal(out.changed, true);
     assert.equal(out.backup, null, '新文件无备份');
-    assert.match(readFileSync(out.file, 'utf8'), /tool_timeout_sec = 10800/, '超时与等待上限同源（毫秒→秒）');
+    assert.match(readFileSync(out.file, 'utf8'), /tool_timeout_sec = 10860/, '三小时加一分钟收尾');
 
     const again = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
     assert.equal(JSON.parse(again.stdout).changed, false, '幂等：无变化不写');
