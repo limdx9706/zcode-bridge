@@ -468,3 +468,17 @@ test('rows paged from the desktop store recover a turn whose input left the hist
   assert.equal(elsewhere.reason,'session-unconfirmed');
   assert.equal(other.get('T1').status,'tracking_lost');
 });
+
+test('a correction may name a test the contract already runs', async t => {
+  const store=taskStore(temp(t),'A');
+  const first=await store.submit({...args,task_id:'T9'},send);
+  assert.equal(first.status,'running');
+  const settled=store.sync('op_1',{state:'completed'});
+  const retry=await store.submit({...args,task_id:'T9',version:settled.version,
+    fix:['handle the empty input'],added_tests:[contract.tests]},async()=>({operation_id:'op_9'}));
+  assert.equal(retry.error,undefined);
+  assert.equal(retry.attempt,2);
+  assert.equal(retry.operation_id,'op_9');
+  assert.equal(store.get('T9').contract.tests,contract.tests);
+  assert.equal((await store.submit({...args,task_id:'T10',added_tests:['  ']},send)).error,'invalid-contract');
+});
