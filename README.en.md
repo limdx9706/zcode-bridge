@@ -14,16 +14,15 @@ zcode-bridge mcp-config --transport direct
 
 ### For AI agents
 
-One command wires this server into the machine's MCP client. It is idempotent (re-running with no changes writes nothing and creates no new backup) and prints which file changed, which keys, and the backup path:
+Identify the host version, effective config and overrides. Check local help, official documentation, source and issues for tool deadlines, idle timeouts and reliable async wake. Back up the config and preserve longer budgets. For example, with a paired Hub:
 
 ```sh
-zcode-bridge mcp-config --client codex --apply        # Codex CLI (~/.codex/config.toml; text-level TOML edit, comments kept)
-zcode-bridge mcp-config --client claude-code --apply  # Claude Code (~/.claude.json; timeout field in milliseconds)
-zcode-bridge mcp-config --client cursor --apply       # Cursor (~/.cursor/mcp.json)
-zcode-bridge mcp-config --client gemini-cli --apply   # Gemini CLI (~/.gemini/settings.json)
+zcode-bridge setup --client codex --transport hub --dry-run
+zcode-bridge setup --client codex --transport hub
+zcode-bridge doctor --client codex --transport hub
 ```
 
-Omit `--apply` to preview. Codex and Claude Code also receive a packaged skill. Restart the client and inspect the status view. Use direct with one relay owner or pair with a shared hub for multiple clients.
+Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, configure the host for at least 10860 seconds and declare the effective limit via ZCODE_CLIENT_TIMEOUT_MS. Reload, check status and tools, then call zcode_task_inspect(view=probe, timeout_ms=1000) and confirm the returned ref with view=probe. Record the observed duration separately from the configured three-hour budget. Diagnose and repair constraints before reporting limitations.
 
 ## Review workflow
 

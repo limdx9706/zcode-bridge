@@ -31,19 +31,15 @@ login 会打开专用 Chrome profile 完成官方登录并保存登录态，不�
 
 ## MCP 配置
 
-**写给 AI agent（For AI agents）**：一条命令把本服务器直接接入当前机器的 MCP 客户端。幂等可重跑（无变化不写、不产生新备份），输出改了哪个文件、哪些键、备份路径：
+确认客户端和传输方式，以下以 Codex 连接已配对的 Hub 为例。安装会备份现有配置，重复执行可检查是否仍需更新。
 
 ```sh
-zcode-bridge mcp-config --client codex --apply        # Codex CLI（~/.codex/config.toml；TOML 文本级编辑，保留注释）
-zcode-bridge mcp-config --client codex --device <ID> --apply  # --device 写进启动 args、ZCODE_REMOTE_HOME 写进 env（预览/apply 一致、幂等）
-zcode-bridge mcp-config --client claude-code --apply  # Claude Code（~/.claude.json；超时字段 timeout，毫秒）
-zcode-bridge mcp-config --client cursor --apply       # Cursor（~/.cursor/mcp.json）
-zcode-bridge mcp-config --client gemini-cli --apply   # Gemini CLI（~/.gemini/settings.json）
+zcode-bridge setup --client codex --transport hub --dry-run
+zcode-bridge setup --client codex --transport hub
+zcode-bridge doctor --client codex --transport hub
 ```
 
-不带 `--apply` 只预览目标文件与将要写入的条目。写入内容只有 command/args/工具超时（超时与等待上限同源，默认 3 小时；`timeout_ms` 上限也由 `ZCODE_WAIT_MAX_MS` 控制），不含认证 token；已有 `zcode_bridge` 段只更新这几个字段，用户的其他配置与注释全部保留，写前自动备份 `<file>.bak-<时间戳>`。
-
-Codex 和 Claude Code 会同时安装协作 Skill 与分步参考。重启客户端后，用 `zcode_task_inspect` 的 `status` 视图确认版本、传输、策略与能力。
+客户端名支持 `codex`、`claude-code`、`opencode`、`cursor`、`gemini-cli`。纯直连使用 `--transport direct`。Codex、Claude Code 和 OpenCode 同步安装 Skill。执行等待预算默认 10800 秒，支持超时配置的客户端预留 60 秒收尾。重载后调用 `zcode_task_inspect(view=status)` 核对实际连接，使用探针测量宿主等待能力。
 
 ## 研发协作
 
