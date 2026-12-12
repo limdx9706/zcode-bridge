@@ -96,3 +96,106 @@ test('A01 JSONC（注释/尾逗号）无法安全处理时明确拒绝，不另�
   assert.equal(fs.existsSync(path.join(home, '.config', 'opencode', 'opencode.json')), false);
   assert.equal(fs.readFileSync(jsonc, 'utf8').includes('用户注释'), true);
 });
+
+test('A02 doctor 在临时 HOME 完成真实握手，报告版本/指令/六工具/等待预算，未知能力标未知', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  assert.equal(run(home, ['setup', '--client', 'claude-code']).status, 0);
+  const result = run(home, ['doctor', '--client', 'claude-code']);
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  const check = report.checks[0];
+  assert.equal(check.client, 'claude-code');
+  assert.equal(check.config.ok, true);
+  assert.deepEqual(check.config.differences, []);
+  assert.equal(check.skill.ok, true);
+  assert.equal(check.skill.files.length, 6, 'SKILL.md + 5 个 references 全查');
+  assert.ok(check.skill.files.every(item => item.status === 'ok'));
+  assert.equal(check.mcp.ok, true);
+  assert.equal(check.mcp.version, '0.15.0');
+  assert.match(check.mcp.protocolVersion, /2026-07-28|2025-06-18/);
+  assert.match(check.mcp.instructions, /ZCode implements/);
+  assert.equal(check.mcp.toolCount, 6);
+  for (const name of ['zcode_task_submit', 'zcode_task_inspect', 'zcode_task_review', 'zcode_wait', 'zcode_resolve_interaction', 'zcode_stop_session']) {
+    assert.ok(check.mcp.tools.includes(name), name);
+  }
+  assert.equal(check.mcp.waitBudgetMs, 10_800_000);
+  assert.equal(check.mcp.waitBudgetSource, 'default');
+  assert.ok(check.mcp.unknownCapabilities.includes('upstream-connection'));
+  assert.equal(check.mcp.capabilities.tasks, true);
+});
+
+test('A02 doctor 识别配置偏差与损坏/缺失的 Skill 引用，逐项给出原因', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  assert.equal(run(home, ['setup', '--client', 'claude-code']).status, 0);
+  const file = path.join(home, '.claude.json');
+  const root = JSON.parse(fs.readFileSync(file, 'utf8'));
+  root.mcpServers.zcode_bridge.args = ['/tmp/hijack.mjs', 'mcp'];
+  fs.writeFileSync(file, JSON.stringify(root, null, 2));
+  const ref = path.join(home, '.claude', 'skills', 'zcode-bridge', 'references', 'execution.md');
+  fs.writeFileSync(ref, 'changed by user\n');
+  fs.rmSync(path.join(home, '.claude', 'skills', 'zcode-bridge', 'references', 'review.md'));
+
+  const result = run(home, ['doctor', '--client', 'claude-code']);
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  const check = report.checks[0];
+  assert.equal(check.config.ok, false);
+  assert.ok(check.config.differences.includes('args'));
+  assert.deepEqual(check.config.actual.args, ['/tmp/hijack.mjs', 'mcp'], '偏差给出实际值，不猜测');
+  assert.equal(check.skill.ok, false);
+  assert.deepEqual(check.skill.mismatched, ['references/execution.md']);
+  assert.deepEqual(check.skill.missing, ['references/review.md']);
+  assert.equal(check.mcp.ok, true, '配置/Skill 偏差不影响自身握手检查');
+});
+
+test('A02 doctor 绝不执行配置里的命令：写有副作用的 command 不被触发，握手仍走自带 Bridge', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  assert.equal(run(home, ['setup', '--client', 'claude-code']).status, 0);
+  const marker = path.join(home, 'EXECUTED');
+  const file = path.join(home, '.claude.json');
+  const root = JSON.parse(fs.readFileSync(file, 'utf8'));
+  root.mcpServers.zcode_bridge.command = '/usr/bin/touch';
+  root.mcpServers.zcode_bridge.args = [marker];
+  fs.writeFileSync(file, JSON.stringify(root, null, 2));
+
+  const result = run(home, ['doctor', '--client', 'claude-code']);
+  assert.equal(result.status, 1, '配置偏差应报失败');
+  const check = JSON.parse(result.stdout).checks[0];
+  assert.equal(check.mcp.ok, true, '握手仍由自身 Bridge 完成');
+  assert.equal(check.mcp.toolCount, 6);
+  assert.equal(fs.existsSync(marker), false, '配置命令没有被运行');
+});
+
+test('A02 doctor 对 JSONC 配置给出未知能力原因，不崩溃也不改写', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  assert.equal(run(home, ['setup', '--client', 'opencode']).status, 0);
+  const file = path.join(home, '.config', 'opencode', 'opencode.json');
+  const text = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, text.replace('{\n', '{\n  // user note\n'));
+  const before = fs.readFileSync(file, 'utf8');
+  const result = run(home, ['doctor', '--client', 'opencode']);
+  assert.equal(result.status, 1);
+  const check = JSON.parse(result.stdout).checks[0];
+  assert.equal(check.ok, false);
+  assert.equal(check.config.ok, false);
+  assert.equal(check.config.error.code, 'jsonc-unsupported');
+  assert.equal(check.mcp.ok, true, '配置不可读也能验证自带 Bridge');
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'doctor 只读');
+});
+
+test('A02 doctor 无客户端配置时明确报未安装，不扫描或启动任何外部命令', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const result = run(home, ['doctor']);
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.error, 'no-client-installed');
+  assert.deepEqual(report.checks, []);
+});
