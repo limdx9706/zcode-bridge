@@ -1,0 +1,2 @@
+# Recovery
+Recover task_id and operation_id from zcode_task_list after compaction or restart. If send-unconfirmed use zcode_reconcile_send with command_id before resubmission. For terminal-replaced release competing connections and resume the same operation. For a provider quota error wait for a verified change of provider or quota. Treat cancelled, partial results, missing windows and unknown delivery as unresolved. Stop foreground execution only when intended. A cancelled wait leaves execution running. Follow queue hints separately from unconsumed background notifications.
