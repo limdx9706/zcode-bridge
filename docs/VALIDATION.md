@@ -42,3 +42,17 @@
 ## 执行器使用改进
 
 独立 `zcode-executor 0.6.0-local.2` 的公开命令帮助与 x_/sess_ 接入指引已安装；8 项针对性检查、语法/文档版本检查和修改后的 Skill 验证通过。提交 `fd1c035`，使用记录在执行器项目 `docs/USABILITY.md`。
+
+## 研发协作链路验收（0.17.0、0.17.1，2026-12-12）
+
+验收使用专门的 ZCode 会话 `sess_7c38639e-0707-495b-a239-b4888bbc4eea`（模型 `opencode-go-messages/hy4-flash`）和 Git 仓库 `~/Desktop/杂事/zcode-bridge-acceptance/parking-fee`。插件的开发会话只承载开发任务。
+
+| 项目 | 实测结果 |
+| --- | --- |
+| 发送即等待 | `zcode_task_submit` 一次调用约 100 秒返回，带回 5fc58c8→c0a7918 的代码增量、13 条执行记录、测试日志和 review_id。 |
+| 独立验收与返工 | 主 Agent 读差异并运行取值，发现 `feeBetween(null, …)` 返回 832000。`zcode_task_review`（changes_requested、rework=true）一次调用派发修复并等待 88 秒，带回新的增量和证据，核对后 accepted。 |
+| 续等预算 | 后台派发后，`view=wait` 带 `timeout_ms: 5000` 首次 5.0 秒返回 working；同一参数再次调用用全额预算，挂 37.9 秒到任务结束并带回完整证据。 |
+| 本机证据归属 | 对真实 Hub 的设备列表核对本机判定：Mac（默认设备）为本机，两台 Windows 设备和未知设备为远程。 |
+| 会话不存在 | 派发到不存在的会话，1.1 秒返回 session-not-found 与桌面说明，任务记为 blocked，abandoned 结案。 |
+| 回归 | 代码 `783ed16` 运行 `node --test --test-concurrency=3 test/*.test.mjs`：481 项通过，失败、跳过、取消为 0。 |
+
