@@ -255,3 +255,15 @@ test('A03 OpenCode 的 doctor 自检通过：配置比对、5 个引用与真实
   assert.equal(check.mcp.ok, true);
   assert.equal(check.mcp.toolCount, 6);
 });
+
+test('doctor 按相同的 profile/policy 比对安装参数，避免把正确安装误报为偏差', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  assert.equal(run(home, ['setup', '--client', 'claude-code', '--profile', 'full', '--policy', 'guided']).status, 0);
+  const wrong = run(home, ['doctor', '--client', 'claude-code']);
+  assert.equal(wrong.status, 1);
+  assert.ok(JSON.parse(wrong.stdout).checks[0].config.differences.includes('args'));
+  const right = run(home, ['doctor', '--client', 'claude-code', '--profile', 'full', '--policy', 'guided']);
+  assert.equal(right.status, 0, `${right.stdout}\n${right.stderr}`);
+  assert.deepEqual(JSON.parse(right.stdout).checks[0].config.differences, []);
+});

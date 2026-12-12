@@ -35,7 +35,7 @@ const HELP = {
   mcp: 'mcp [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off] [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 写入桥启动默认（本进程内全部会话工具的默认设备；不写入任何持久配置）。',
   'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli|opencode] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--device 作为启动 args 的真实一部分（--device <ID>）写入条目；ZCODE_REMOTE_HOME 真实写入 env。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/env/工具超时），保留其他配置、env 键与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。超时与等待上限同源（默认 3 小时）。',
   setup: 'setup [--client codex|claude-code|cursor|gemini-cli|opencode] [--dry-run] [--device 设备ID] [--transport auto|direct|hub] [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off]\n新 Agent 的安装入口：写入 MCP 配置并安装 Skill（有统一 Skill 目录的客户端）。--dry-run 只预览不写。无 --client 时列出本机已有客户端（交互终端可选择）。复用 mcp-config 的保留其他键、写前备份与幂等逻辑；JSONC 无法安全改写时给出明确提示。',
-  doctor: 'doctor [--client codex|claude-code|cursor|gemini-cli|opencode] [--transport auto|direct|hub] [--device 设备ID]\n只读自检：读取实际配置与预期条目比对，逐个核对 Skill 的 SKILL.md 与全部 references，安全启动本仓库自带的 Bridge 做真实 stdio initialize 与 tools/list（绝不执行配置里的命令）。报告版本、指令、工具、等待预算；无法验证的能力明确标为未知。',
+  doctor: 'doctor [--client codex|claude-code|cursor|gemini-cli|opencode] [--transport auto|direct|hub] [--device 设备ID] [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off]\n只读自检：读取实际配置与预期条目比对，逐个核对 Skill 的 SKILL.md 与全部 references，安全启动本仓库自带的 Bridge 做真实 stdio initialize 与 tools/list（绝不执行配置里的命令）。报告版本、指令、工具、等待预算；无法验证的能力明确标为未知。',
   pair: 'pair --hub <https://hub地址> [--code]\n--code 使用服务器生成的一次性授权码配对；交互终端会提示输入，也支持从标准输入读取。不加 --code 保留原有管理令牌配对方式。',
   upgrade: 'upgrade [--check] [--dry-run] [--yes] [--force] [--allow-downgrade] [--ssh 主机别名] [--remote-dir 路径] [--timeout 秒]\n一键升级 hub：目标校验 → SSH 身份绑定（preflight，远端令牌指纹比对，防部署到错误服务器）→ rsync 同步（lib vendor hub deploy bin mcp web .dockerignore README.md，排除凭据与 data）→ 服务器执行 deploy/deploy.sh → 健康检查 → release-cleanup（异常只标注，不改部署结论）。hub 与本地版本一致时输出 already-up-to-date；本地比 hub 旧时拒绝（防降级，显式 --allow-downgrade 才放行）。--check 只检测不部署（报告本地/hub/桌面版本与兼容性）；--dry-run 预览将变更的文件（rsync -azn --itemize-changes，同版本/降级差异也能预览，不部署）；--yes 跳过交互确认（agent 用，不放行降级）；--force 版本一致但代码不同时强制重部署；--ssh 默认 tencent；--remote-dir 默认 /opt/zcode-bridge。',
   push: 'push\n把本机登录凭据和远控链接推送到已配对 hub。',
@@ -107,7 +107,7 @@ async function main() {
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'auto-approve', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'], reconcile: ['session', 'command-id'],
     wait: ['operation', 'timeout-ms'],
-    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: ['profile','policy'], 'mcp-config': ['profile','policy','format', 'client', 'apply'], setup: ['profile','policy','client','dry-run','transport','device'], doctor: ['client','transport','device'], pair: ['hub', 'code'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
+    devices: ['device'], 'rename-device': ['device', 'name', 'if-revision'], mcp: ['profile','policy'], 'mcp-config': ['profile','policy','format', 'client', 'apply'], setup: ['profile','policy','client','dry-run','transport','device'], doctor: ['client','transport','device','profile','policy'], pair: ['hub', 'code'], push: [], 'phone-link': [], upgrade: ['check', 'yes', 'force', 'allow-downgrade', 'dry-run', 'ssh', 'remote-dir', 'timeout'],
   };
   const business = ['status', 'list', 'history', 'send', 'mcp', 'mcp-config', 'models', 'create', 'resolve', 'reconcile', 'devices', 'stop', 'archive', 'pin', 'wait', 'rename-device'].includes(command);
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
@@ -227,7 +227,10 @@ async function main() {
   }
   if (command === 'doctor') {
     if (args.client && !CLIENTS.includes(args.client)) reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一`);
+    if (args.profile && !['full', 'collaboration', 'minimal', 'readonly'].includes(args.profile)) reject('invalid-arguments', 'invalid profile');
+    if (args.policy && !['strict', 'guided', 'off'].includes(args.policy)) reject('invalid-arguments', 'invalid policy');
     const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto',
+      ...(args.profile ? ['--profile', args.profile] : []), ...(args.policy ? ['--policy', args.policy] : []),
       ...(args.device !== undefined ? ['--device', args.device] : [])];
     const env = { ...process.env, ZCODE_REMOTE_HOME: home() };
     const sourceDir = fileURLToPath(new URL('../skills/zcode-bridge', import.meta.url));
