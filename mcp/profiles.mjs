@@ -3,8 +3,6 @@ import { taskTools } from '../lib/collaboration/tools.mjs';
 
 const daily = ['zcode_resolve_interaction', 'zcode_stop_session'];
 const help = {
-  zcode_wait:
-    'Wait once on operation_id. Default 45s. Pass timeout_ms 10800000 within client limits. Resume the same handle on working.',
   zcode_resolve_interaction: 'Answer a pending question or approval, then resume the same operation.',
   zcode_stop_session: 'Stop foreground work in the specified session.',
 };

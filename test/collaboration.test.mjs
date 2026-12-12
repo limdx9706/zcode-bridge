@@ -100,6 +100,8 @@ test('review requires a fresh version, successful observed tests and all checks'
   spec.review_id = (await inspect()).review_id;
   const decisions = await Promise.all([call('review', spec), call('review', spec)]);
   assert.equal(decisions.filter((r) => r.status === 'accepted' && r.ok).length, 1);
+  const archived=await call('inspect',{view:'execution',ref:spec.checks[0].evidence[0]});
+  assert.match(archived.event.output,/BRIDGE_EXIT_/);
   assert.equal(store.guard(session_id), null);
   assert.equal((await store.submit({ ...args, task_id: 'T2', depends_on: ['T1'] }, send)).status, 'running');
 });
@@ -190,7 +192,9 @@ test('capture and persist evidence before native compaction, replay after histor
       return 'accepted';
     }
   });
-  const a=await inspect(),afterCompact=await inspect();
+  const [a, concurrent]=await Promise.all([inspect(),inspect()]);
+  assert.equal(concurrent.review_id,a.review_id);
+  const afterCompact=await inspect();
   assert.equal(messages[0].info.id,'u');
   assert.equal(afterCompact.review_id,a.review_id);
   assert.equal(afterCompact.evidence.history[0].cmd,verificationCommands(task)[0].slice(0,160));

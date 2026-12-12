@@ -21,3 +21,21 @@ test('one submit waits and delivers evidence, optional background, recovery neve
   await workflow(bridge,'zcode_task_inspect',{view:'wait',operation_id:'op_x'},{});
   assert.deepEqual(names,['zcode_task_submit','zcode_wait']);
 });
+
+test('direct background delivery collects evidence after returning the receipt',async()=>{
+  const calls=[];
+  let finish;
+  const gate=new Promise(resolve=>{finish=resolve});
+  const bridge={selectedTransport:()=> 'direct',async call(name,args){
+    calls.push(args.view??name);
+    if(name==='zcode_wait'){await gate;return {ok:true,status:'completed'}}
+    if(args.view==='evidence')return {ok:true,review_id:'rev'};
+    return {ok:true,task_id:'bg',status:'running',operation_id:'op_x'};
+  }};
+  const receipt=await workflow(bridge,'zcode_task_submit',{wait:false},{ready:false});
+  assert.equal(receipt.status,'running');
+  assert.ok(!calls.includes('evidence'));
+  finish();
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(calls,['zcode_task_submit','contract','zcode_wait','evidence']);
+});

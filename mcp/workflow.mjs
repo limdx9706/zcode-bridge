@@ -16,7 +16,15 @@ export async function workflow(bridge,name,args,report) {
   let task=args;
   if(submit){
     task=await call(name,{...args,auto_compact:args.auto_compact??(wait&&process.env.ZCODE_AUTO_COMPACT!=='false')});
-    if(!task.ok||!wait)return task;
+    if(!task.ok)return task;
+    if(!wait){
+      // Direct has no remote sweeper. Track only for the life of this bridge.
+      if(bridge.selectedTransport?.()==='direct'&&!task.replayed&&(task.operation_id||task.status==='queued')){
+        const resumeArgs={view:'wait',task_id:task.task_id,device:task.device??device};
+        void workflow(bridge,'zcode_task_inspect',resumeArgs,report).catch(()=>{});
+      }
+      return task;
+    }
   }else if(resume&&args.task_id){
     task=await call(name,{view:'contract',task_id:args.task_id});
     if(!task.ok)return task;
