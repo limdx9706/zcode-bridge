@@ -92,7 +92,7 @@ test('review requires a fresh version, successful observed tests and all checks'
   spec.checks[0].evidence = Object.values(first.evidence.refs);
   state.output = state.output.replace('fail 0', 'fail 1');
   assert.equal((await call('review', spec)).error, 'review-stale');
-  assert.equal((await inspect()).status, 'evidence_incomplete');
+  assert.ok((await inspect()).evidence.failed['npm test']);
   state.output = state.output.replace('fail 1', 'fail 0');
   messages[1].parts.push({ type: 'tool', tool: 'Edit' });
   assert.equal((await inspect()).status, 'evidence_incomplete');
@@ -205,4 +205,38 @@ test('capture and persist evidence before native compaction, replay after histor
   assert.equal(a.compaction.state,'accepted');
   assert.equal(b.review_id,a.review_id);
   assert.equal(b.evidence.history.length,1);
+});
+
+test('mixed results survive diagnostics and compaction, failed tests block acceptance', async t => {
+  const root = temp(t), store = taskStore(root, 'A');
+  await store.submit({...args, auto_compact:true, contract:{...contract, tests:['unit','suite']}}, send);
+  const task = store.get('T1');
+  const bash = (command,output='') => ({type:'tool',tool:'Bash',state:{status:'completed',input:{command},output}});
+  const parts = verificationCommands(task).map((cmd,i) =>
+    bash(cmd, 'b'.repeat(40)+'\n 1 file changed\nBRIDGE_EXIT_'+task.command_id+'='+i));
+  parts.push(bash("cd /work && git status --short && grep -E 'BUILD (SUCCESS|FAILURE)' /tmp/run.log | tail -5 && docker exec db mysql -N -e \"SHOW DATABASES LIKE 'sample'\" 2>/dev/null || true"));
+  parts.push({type:"tool",tool:"TodoWrite",state:{status:"completed"}});
+  const messages = [
+    {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'input-1'}}}},
+    {info:{id:'a',role:'assistant',parentID:'u'},parts}
+  ];
+  let calls=0;
+  const services={getRun:()=>({state:'completed'}), history:async()=>({messages}), compact:async()=>{
+    calls++;
+    assert.ok(taskStore(root,'A').get('T1').frozen.failed.suite);
+    return 'accepted';
+  }};
+  const inspect=()=>handleTask(store,'zcode_task_inspect',{view:'evidence',task_id:'T1'},services);
+  const a=await inspect();
+  assert.deepEqual(a.evidence.missing,[]);
+  assert.ok(a.evidence.refs.unit);
+  assert.ok(a.evidence.failed.suite);
+  assert.equal(a.compaction.state,'accepted');
+  assert.deepEqual(a.evidence.logs.map(x=>x.exit),[0,1]);
+  const review=()=>handleTask(store,'zcode_task_review',{task_id:'T1',review_id:a.review_id,
+    decision:'accepted',checks:[{id:'A01',result:'pass',reason:'unit',evidence:[a.evidence.refs.unit]}]},services);
+  assert.equal((await review()).error,'review-required');
+  parts.push(bash('cd /work && git status --short && echo x > src.js'));
+  assert.equal((await inspect()).evidence.missing.length,2);
+  assert.equal(calls,1);
 });
