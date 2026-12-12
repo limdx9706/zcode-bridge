@@ -186,11 +186,17 @@ test('capture and persist evidence before native compaction, replay after histor
       count++;
       assert.equal(taskStore(root,'device').get('T1').frozen.head,'b'.repeat(40));
       assert.notEqual(id,t.command_id);
-      messages.length=0;
+      messages.push({kind:'timelineMarker',marker:{type:'compact',status:'success'}});
       return 'accepted';
     }
   });
-  const a=await inspect(),b=await inspect();
+  const a=await inspect(),afterCompact=await inspect();
+  assert.equal(messages[0].info.id,'u');
+  assert.equal(afterCompact.review_id,a.review_id);
+  assert.equal(afterCompact.evidence.history[0].cmd,verificationCommands(task)[0].slice(0,160));
+  // Independently simulate an unavailable history window.
+  messages.length=0;
+  const b=await inspect();
   assert.equal(count,1);
   assert.equal(a.compaction.state,'accepted');
   assert.equal(b.review_id,a.review_id);
