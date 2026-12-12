@@ -43,19 +43,19 @@ zcode-bridge doctor --client codex --transport hub
 
 ## 研发协作
 
-默认配置 `collaboration` 提供 5 个工具。主 Agent 先查代码、历史和边界，写出独立规格。ZCode 实现、自测和提交，主 Agent 根据实际差异与工具记录决定是否通过。
+默认配置 `collaboration` 提供 5 个工具和一套随插件安装的工作方法。主 Agent 调研代码、历史和边界，比较方案，写出含目的、非目标、行为要求和实施计划的任务书。ZCode 按计划开发、自测和总结，主 Agent 对照任务书审查完整差异和测试后决定是否通过。
 
 派单默认等待并返回审查材料。后台派单用 `wait=false`。续等用 `zcode_task_inspect(view=wait, task_id=...)`。等待模式下保存本轮记录后自动请求压缩，测试失败也触发，同会话后续任务在压缩期间排队。单次可传 `auto_compact=false`。全局默认值用 `ZCODE_WAIT_DEFAULT` 和 `ZCODE_AUTO_COMPACT` 设置为 true 或 false。
 
 | 工具 | 用法 |
 |---|---|
 | `zcode_task_inspect` | 用 view 选择 status、devices、sessions、models、history、goal、list、wait、probe、contract、evidence、execution、reconcile、recall 或 metrics |
-| `zcode_task_submit` | 唯一派发入口，传 task_id、session_id 和 contract。可选 goal=true 使用原生目标，渲染后最多 4000 字符 |
+| `zcode_task_submit` | 唯一派发入口，传 task_id、session_id 和 contract（goal、intent、facts、baseline、approach、requirements、plan、tests、checks）。可选 goal=true 使用原生目标，渲染后最多 4000 字符 |
 | `zcode_resolve_interaction` | 处理 input_required，再续等同一句柄 |
-| `zcode_task_review` | 提交本次 review_id 和每个验收项的判断、理由与证据引用 |
+| `zcode_task_review` | 提交本次 review_id 和每个验收项的判断、理由与证据引用。changes_requested 加 rework=true 直接派发修复并等待 |
 | `zcode_stop_session` | 停止指定会话的前台执行 |
 
-选择设备用 device_ref，多窗口时指定完整 device_sid。用 list 恢复任务，用 history 查会话。投递回执不确定时通过 reconcile 按 command_id 对账。完成后直接审查回执中的 evidence，再用 execution 和 ref 取具体输出。验收通过才推进依赖阶段。返工沿用 task_id 和当前 version。
+选择设备用 device_ref，多窗口时指定完整 device_sid。用 list 恢复任务，用 history 查会话。投递回执不确定时通过 reconcile 按 command_id 对账。完成后直接审查回执中的 evidence，再用 execution 和 ref 取具体输出。验收通过才推进依赖阶段。主 Agent 核对 evidence.increment、本轮执行和测试，按[验收协议](docs/REVIEW-PROTOCOL.md)补查。缺陷明确时用 changes_requested 和 rework=true 直接派发修复并等待。
 
 `mcp --profile minimal` 提供四个日常工具，`readonly` 只提供查询，`full` 加入设备、会话、Goal 管理及 Hub 运维。启动参数 `--policy strict|guided|off` 控制验收强度，默认 strict。MCP 原生 Tasks 客户端协商成功后可在同一派发入口请求异步操作。
 

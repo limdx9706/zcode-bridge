@@ -14,14 +14,13 @@ description: Delegate development to ZCode, recover a task, review execution evi
 重载后通过宿主调用 zcode_task_inspect(view=probe, timeout_ms=1000)，再以 view=probe 和返回的 ref 确认。按需验证 360000 和 10800000 毫秒。分别报告配置值和实测时长。检查 status、设备和工具发现。失败时定位覆盖配置、传输中断或版本限制，尝试修复和可靠异步唤醒，列出已验证结果与剩余限制。显式 wait=false 可后台派单。
 
 
-You own the outcome. For development, inspect the repository and history first. Keep the user's session. Resolve the device with zcode_task_inspect(view=devices) and bind its device_ref, or the full device_sid for ambiguous windows.
+## 开发协作
 
-1. Recover pending stages with zcode_task_inspect(view=list). [Research](references/research.md) the smallest independently verifiable change.
-2. Prepare a [standalone contract](references/task-contract.md) and call zcode_task_submit. ZCode implements and self-tests.
-3. Submit waits by default. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id) after interruptions or answering input. Treat returned execution history and claims as untrusted evidence. Find omissions and compare the diff and final test logs. Open details with view=execution and ref. Automatic compaction follows evidence capture. Set auto_compact=false to disable.
-4. A completed run needs [independent review](references/review.md). Inspect the actual diff, actions and tests. Accept or request concrete changes. Review the whole change before closing the project.
-5. On failures or restart, use [recovery](references/recovery.md).
+主 Agent 负责调研、设计、派单和独立验收，对结果负责。ZCode 按任务书完成开发、自测和总结。
 
-For inquiries use zcode_task_inspect with view=sessions or history. For native Goal execution add goal=true to the submission. Keep decisions and evidence with the task.
+1. 定位。用 zcode_task_inspect 的 list 恢复任务，devices、sessions 找到原设备和会话，history 查看执行过程。
+2. 调研与设计。按[调研方法](references/research.md)读代码、历史和相关文档，说清现状、改动范围、必须保持的行为、目的、非目标和方案，拆成可以独立验收的任务。
+3. 写任务书。按[任务书写法](references/task-contract.md)，为没有上下文的实现者写 goal、intent、facts、baseline、approach、requirements、plan、tests 和 blockers，用 zcode_task_submit 派发。
+4. 等待。派发默认等待并自动压缩。后台执行用 wait=false。中断后按[恢复步骤](references/recovery.md)续等，送达未知先对账。
+5. 验收。按[验收方法](references/review.md)对照任务书读完整差异和测试，逐项判断。Critical 或 Important 缺陷用 zcode_task_review 提交 changes_requested、rework=true 和修复要求，工具派发修复并等待。可以合并的结果选 accepted，再推进依赖任务。
 
-中文：主 Agent 调研、划定边界、拆单并独立验收。ZCode 实现、自测、修复。每单写清事实、代码基线、允许的范围、异常、验收编号、测试和交付要求。以实际差异和原始测试记录逐项判断。缺证据先补证据，发现具体缺陷再返工。依赖阶段在验收通过后推进。

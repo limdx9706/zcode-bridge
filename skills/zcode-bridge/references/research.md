@@ -1,4 +1,26 @@
-# Before dispatch
-Identify the observable goal and trigger. Locate the current code path, dependent modules, data, external interfaces, similar solutions, recent commits and open changes. What explains the symptom? Cite a reproduction or code and distinguish hypotheses. List invariants, concurrency, retries, restart and failure boundaries. Choose an environment and observable pass criteria. Resolve discoverable facts yourself. Seek a decision only for material unresolved choices.
+# 调研与设计
 
-Rank user scenarios by impact. Give each story a trigger, observable outcome and independent test.
+派单之前先把要做的事想清楚。请求已经写明结果、只有一种合理做法时，写一份简短的任务书即可。涉及资金、权限、持久化数据、并发或多个模块的改动，按下面的完整过程设计，并拆成可以独立验收的任务。
+
+## 先读再问
+
+读请求、请求点名的文档、相关代码和历史，直到能说明这几件事：受影响的部分现在怎样工作，这次改动碰到哪些文件和接口，哪些行为必须保持。用户报告了现象时，用命令或测试复现它。写进任务书的事实来自某一版文件或命令输出，其余是待验证的猜测。
+
+请求、代码和之前的决定能回答大部分问题。只有当答案会改变要做的内容、且别处都查不到时，才向用户提一个问题，一次一个。其余情况自己决定，写明理由，作为你的决定放进任务书，继续推进。
+
+## 想清楚的内容
+
+- 目的。用户或其他系统能看到的结果，以及为什么需要它。
+- 非目标与失败条件。这次不做的内容，以及即使测试全绿也算失败的结果。
+- 现状。代码路径、数据、外部接口、项目惯例，以及工作区里必须保留的未提交改动。
+- 方案。在这份代码里真实可行的两三种做法、各自的代价、你选的一种和理由。只有一种合理做法时，用一句话说明。
+- 边界。空值、非法和重复输入，并发，失败与恢复，重启，以及使用中的版本和设备。
+
+问题要结合这个项目的具体发现，例如「投票在会前截止，本月有两人中途入会，中途入会的人有投票权吗」。带着理由的提议通常比提问更有用。
+
+## 规模与拆分
+
+能在一个消息里展示完整改动的，任务书只需一行。小改动写 goal、facts、requirements 和 tests。项目级改动写完整任务书，独立的结果各自成一单，用 depends_on 排好先后。你做出的重要选择都写进任务书，用户可以直接纠正。
+
+设计写进[任务书](task-contract.md)。
+

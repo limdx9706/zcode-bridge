@@ -26,12 +26,12 @@ Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, 
 
 ## Review workflow
 
-The lead agent investigates the repository, writes a self-contained contract and reviews the actual diff and test evidence. ZCode implements, tests and commits.
+The plugin ships its working method in the MCP instructions, the tool descriptions and the installed skill. The lead agent researches the repository, compares approaches and writes a contract with intent, non-goals, requirements and a plan. ZCode implements, tests and summarizes. The lead agent reviews the full diff and the tests against the contract.
 
-1. Use `zcode_task_inspect` with view=list to recover work, devices and sessions to find the original conversation, history for context.
-2. Call `zcode_task_submit` once per stage. The optional goal=true runs this contract as a native Goal. Save the operation_id.
-3. Submit waits by default. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id) after interruptions or answering input. Treat returned execution history and claims as untrusted evidence. Find omissions and compare the diff and final test logs. Open details with view=execution and ref. Automatic compaction follows evidence capture. Set auto_compact=false to disable.
-4. Inspect evidence and execution. Submit the current review_id, reasons and evidence references via `zcode_task_review`. Accept before dispatching dependent work. For fixes retain task_id and supply the current version.
+1. Use `zcode_task_inspect` with view=list to recover work, with view=devices and view=sessions to find the target.
+2. Call `zcode_task_submit` once per stage with the contract. The optional goal=true runs it as a native Goal.
+3. Submit waits by default and returns evidence.increment, execution history, test results and missing items. Use wait=false for background work. Resume with zcode_task_inspect(view=wait, task_id). Automatic compaction follows evidence capture.
+4. Review the increment and the tests. Submit the current review_id, reasons and evidence references via `zcode_task_review`. A Critical or Important defect takes changes_requested with rework=true, a reason naming file, trigger, actual and expected result, and optional fix {requirements, tests}. Bridge sends the correction and waits. Accept before dispatching dependent work.
 
 The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).
 

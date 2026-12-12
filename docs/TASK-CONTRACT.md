@@ -1,35 +1,60 @@
-# Bridge Spec v1
+# 任务书
 
-主 Agent 查阅代码和历史，把可独立交付的场景写成任务。用 `zcode_task_inspect` 的 devices、sessions、list 三个视图确定设备、会话、上次进度。派发入口为 `zcode_task_submit`。下例中的路径、基线和会话 ID 须取自目标设备。
+主 Agent 先调研代码和历史，把可以独立交付的场景写成任务书。用 `zcode_task_inspect` 的 devices、sessions、list 三个视图确定设备、会话和上次进度，派发入口为 `zcode_task_submit`。下例中的路径、起点提交和会话 ID 取自目标设备。
 
 ```json
 {
   "task_id": "refund-01",
   "session_id": "sess_12345678",
   "depends_on": [],
-  "goal": false,
   "contract": {
     "goal": "重复退款只记一次账",
-    "facts": ["refund.mjs 中入账发生在去重之前，重复回调可复现"],
+    "intent": "回调重试和用户重复点击都不会多记流水",
+    "non_goals": ["退款报表的展示名"],
+    "facts": ["refund.mjs:12 入账发生在去重之前，重复回调可复现"],
     "baseline": {"workspace": "/work", "repository": "/work/pay", "head": "12deabc", "branch": "main", "dirty": false},
     "scope": "退款服务及对应测试",
-    "requirements": ["同一交易并发回调只记账一次"],
+    "approach": "入账前按交易号加行锁，沿用订单服务现有的加锁写法",
+    "requirements": ["同一交易的并发回调只记账一次，其余回调返回已有流水号"],
     "risk": "high",
     "edge_cases": "并发重试、事务回滚、请求超时",
     "compatibility": "保持现有响应码和账单接口",
-    "blockers": "交易标识缺失时报告业务决策点",
+    "blockers": "交易标识缺失时停下并说明",
+    "plan": [
+      {
+        "title": "入账前去重",
+        "files": ["修改 pay/refund.mjs", "测试 pay/test/refund.test.mjs"],
+        "interfaces": "boolean post(Refund)，true 表示本次新入账",
+        "steps": [
+          "先写 test_concurrent_callbacks_post_once：并发两次 post，只有一次返回 true",
+          "实现 post 的加锁去重",
+          "运行测试，通过后提交"
+        ]
+      }
+    ],
     "tests": ["node --test test/refund.test.mjs"],
     "checks": [{"id": "A01", "title": "同时发两次相同回调后仅有一条流水"}]
   }
 }
 ```
 
-workspace 与会话返回的路径完全一致。repository 在 Git 根目录与会话根目录不同时填写。dirty 可用文字列出已存在的修改。tests 每项是一条可执行的前台 Bash 命令。高风险任务必填 edge_cases、compatibility 和 blockers。每个验收项给出可观察的触发条件和预期结果。
+workspace 与会话返回的路径一致。repository 在 Git 根目录与会话根目录不同时填写。dirty 可以用文字列出已有修改。资金、权限、持久化数据、并发和部署属于高风险，写 `risk: "high"`，并提供 intent、non_goals、approach、plan、edge_cases、compatibility 和 blockers。
 
-顶层 goal=true 选择原生目标，contract.goal 是任务业务目标。原生目标连同验证命令需在 4000 字符内。已有目标会阻止设置。auto_approve 默认开启，按需传 false。重复请求返回同一任务。修复或补证据时携带当前 version，保留 session_id、task_id、依赖、测试和验收编号，更新事实与基线。按[验收协议](REVIEW-PROTOCOL.md)复核。
+## ZCode 收到的内容
+
+Bridge 把任务书渲染成一份给实现者的计划：标题、工作目录与起点提交、背景与现状、目的、范围与非目标、方案、行为要求（R1、R2…）、异常与边界、兼容要求、需要停下说明的情况、实施计划（任务、文件、接口、步骤）、自测命令和总结要求。checks 供主 Agent 验收使用。代码变化、执行记录和测试结果由 Bridge 采集。
+
+写任务书的方法见仓库 `skills/zcode-bridge/references/task-contract.md`，调研与设计见 `research.md`。
+
+## 返工
+
+定位到缺陷时，用 `zcode_task_review` 提交 changes_requested、rework=true 和 fail 项的修复理由，用 fix {requirements, tests} 写这一轮要增加的要求和测试。Bridge 沿用设备、会话、原任务书和已有测试，附上本轮修复内容，派发并等待。需要调整业务规则或范围时，提交 changes_requested 并写明问题，确定后用同一 task_id 和当前 version 发送更新后的任务书，checks 和 tests 与原任务保持一致。
 
 ## 等待与维护
 
-默认 `wait=true`，`timeout_ms` 为本次等待总预算，范围从 250 毫秒到 ZCODE_WAIT_MAX_MS（默认 10800000）。等待结束后同一回执包含执行摘要、差异预览、测试日志摘录和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。测试命令生成的 Git 差异预览最多 4096 字节，需结合原始提交审查。
+默认 `wait=true`，`timeout_ms` 为本次等待总预算，范围从 250 毫秒到 ZCODE_WAIT_MAX_MS（默认 10800000）。等待结束后同一回执包含代码变化、执行摘要、测试结果、缺项和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。
 
-等待模式默认 `auto_compact=true`，可单次关闭。确认任务归属并保存本轮记录后发起原生压缩，测试失败或缺少测试也触发，accepted 表示已受理。压缩期间下一任务先登记为 queued，以 task_id 续等，实际投递后关联 operation_id。后台派单用 `wait=false`，需要压缩时显式传 `auto_compact=true`。Hub 常驻跟踪，纯 Direct 在本机 Bridge 进程存活期间跟踪，进程重启后以原设备和任务编号恢复。
+MCP 进程从本机可访问且起点提交匹配的仓库读取本轮变化，结果在 `evidence.increment`。已有改动单列，新文件按名称列出，预览优先展示代码，每次最多六个文件，每个文件 1200 字符。测试命令把输出写到绝对路径的日志文件时，Bridge 读取日志末尾的汇总判断结果，摘要见 `evidence.test_reports`；测试之后又改过源码的日志标为 stale。重启或仓库不可达时由主 Agent 补查。
+
+等待模式默认 `auto_compact=true`，可单次关闭。确认任务归属并保存本轮记录后发起原生压缩，accepted 表示已受理。压缩期间下一任务先登记为 queued，以 task_id 续等，实际投递后关联 operation_id。后台派单用 `wait=false`，需要压缩时显式传 `auto_compact=true`。Hub 常驻跟踪，纯 Direct 在本机 Bridge 进程存活期间跟踪，进程重启后以原设备和任务编号恢复。
+

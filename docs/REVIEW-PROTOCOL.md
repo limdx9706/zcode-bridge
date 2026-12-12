@@ -1,11 +1,49 @@
-# 交付与独立验收
+# 主 Agent 独立验收
 
-1. 任务受理后保存 task_id、device、operation_id。派单默认等待，超时后用 inspect(view=wait, task_id) 续等。投递状态不确定时用 inspect 的 reconcile 视图传 session_id 和 command_id。重启后用 list 恢复。
-2. completed 回执包含 review_id、验收项、执行者声明、工具记录和缺项。execution 视图用 ref 查工具原文，offset 和 limit 翻页。原始历史按输入标识和父消息归属过滤。每次尝试的验证命令带独立退出标记，检查提交、文件变化、命令、退出结果、截断和测试失败信号。
-3. 逐项阅读需求和实际 Git 差异，检查并发、异常和回归，再对照测试环境、日志与最终 HEAD。远程无法独立验证的内容标记待查。工具输出证明桌面记录了哪些结果，主 Agent 负责判断测试有效性、覆盖度及最终工作区状态。
-4. 调用 zcode_task_review。decision 取 accepted 或 changes_requested。checks 各项给出 id、result、reason 与 evidence 数组。pass 引用当次 evidence.refs 的值。fail 写明位置、触发条件、实测与预期。仅用户明确豁免时使用 skip 并在 authorization 记录授权，结果保留 unverified。
-5. 严格模式下，缺项或引用失效会拦截通过，版本冲突后重新查证。待审任务占用同一受管会话，依赖按已验收状态解锁。guided 记录提醒，off 适用于自主控制的流程。用户在桌面和手机的操作独立。
+主 Agent 对照任务书审查交付，判断能否合并。执行者的总结是需要核实的声明。
 
-Hub 按目标和工具身份持久化，Direct 按本机数据目录、账号和设备保存。共享同一工具凭据的客户端属于同一身份。跨机器协作统一使用 Hub。任务状态包括 prepared、running、blocked、interrupted、evidence_incomplete、ready_for_review、changes_requested、accepted。状态通过等待与查询同步。供给侧额度或模型错误先恢复服务，随后按任务版本决定是否重试。
+## 读本轮结果
 
-通过的命令引用见 evidence.refs，失败的命令引用见 evidence.failed，两者均可查原始日志。evidence.missing 表示缺少可核验记录。ready_for_review 表示材料可供审查，严格模式会拦截带失败项的通过请求。压缩跳过原因见 compaction.reason。
+1. 用 `zcode_task_inspect(view=contract, task_id)` 读任务书。
+2. 读 `evidence.increment`：仓库、from、to、files、preexisting（派发前已有改动）、untracked、previews。返回时 `more` 表示预览被截断。
+3. 在对应仓库读完整改动。START 取 increment.from。
+
+```sh
+git rev-parse HEAD
+git status --short
+git diff --stat "$START" --
+git diff "$START" -- "$FILE"
+```
+
+新文件直接读。返工时从上一轮的 to 开始，只读这一轮的变化。远端仓库由主 Agent 通过可用的访问方式核对同一版本。
+
+## 核实测试
+
+`evidence.refs` 是通过的测试，`failed` 是失败的，`missing` 是需要主 Agent 核实的项，`test_reports` 是 Bridge 从本机日志读到的汇总。用 `zcode_task_inspect(view=execution, task_id, ref)` 读命令的完整输出，用 `view=evidence` 恢复审查记录，重启后用 `view=list` 找任务。
+
+missing 里的测试由主 Agent 读报告或亲自运行，再在 `zcode_task_review` 里用 `reviewer_tests` 记录，例如 `[{"command":"mvn -o test","revision":"a71d246","exit":0,"summary":"Tests run: 94, Failures: 0, Errors: 0"}]`，引用时写 `reviewer:0`。
+
+## 审查顺序
+
+1. 需求。每条要求对应到实现它的代码和证明它的测试，指出缺失、多出和改变的行为。
+2. 质量与边界。错误处理、并发与重试、持久化数据、资源释放、调用方兼容，以及 edge_cases 和 compatibility 里的条件。
+3. 验证。测试跑的是真实行为，结果属于最终版本，跳过或未验证的部分如实写明。
+
+任务书没有写到的行为，按功能的合理使用者会期待的结果判断。考虑过后判定不在本单范围内的行为，连同理由写进验收说明或告诉用户。
+
+## 分级与结论
+
+| 级别 | 内容 | 处理 |
+|---|---|---|
+| Critical | 程序错误、资金或数据算错、功能损坏、越权 | 返工 |
+| Important | 要求缺失、错误处理薄弱、测试缺口、有风险的偏离 | 返工 |
+| Minor | 风格、小清理、文档 | 写进验收说明，继续或另立一单 |
+
+用 `zcode_task_review` 提交 task_id、review_id、decision 和 checks。每项写 id、pass 或 fail、理由和证据引用，理由里写明读过的文件和行为。跳过某项时用 skip 并记录用户的明确授权。
+
+- 可以合并时选 `accepted`，再推进依赖阶段。
+- 需要返工时选 `changes_requested` 和 `rework=true`。fail 项的 reason 写文件、触发条件、实际结果和预期结果。`fix: {requirements, tests}` 写这一轮要增加的要求和测试。Bridge 沿用原任务书派发修复并等待，返回新的 increment。审查新的增量，确认问题关闭。
+- 需要业务决定时选 `changes_requested` 并写明问题，确定后用同一 task_id 和当前 version 派发更新后的任务书。
+
+严格模式校验任务归属、当前审查版本、测试记录和各项判断。缺项或引用失效时返回 review-required 和具体缺项。
+

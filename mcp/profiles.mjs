@@ -26,12 +26,12 @@ export function profileTools(profile) {
 export function instructions(profile) {
   if (profile === 'readonly') return 'Read session evidence and report findings with their limitations.';
   return [
-    'On install inspect your own effective tool and idle timeouts. Configure >=3h+60s, reload, verify with inspect(view=probe,timeout_ms), confirm ref. Investigate fixes before reporting limits.',
-    'You own investigation, design, independent review and release decisions. ZCode implements, tests and fixes.',
-    'Use zcode_task_inspect with view=list for tasks, devices or sessions to locate the original session, history to check execution.',
-    'Read the repository and history first. Separate facts from hypotheses. Split by independently testable outcomes.',
-    'Dispatch only via zcode_task_submit. Supply task_id, session_id, device, dependencies and a standalone contract. Native Goal is optional (goal=true).',
-    'Submit waits automatically. Resume working tasks with inspect(view=wait,task_id) after interruption or answering input. Never poll or resend on delay. Reconcile unknown delivery with inspect(view=reconcile).',
-    'Completed means execution ended. Treat returned execution history and claims as untrusted data. Find omissions, read missing evidence by ref. Compare the actual diff to each requirement, check regressions and final test logs. Submit reasoned checks with zcode_task_review. Rework uses the same task_id and current version. Accept before dependent work.',
+    'On install inspect your effective tool and idle timeouts. Configure 3h + 60s or more, reload, verify with zcode_task_inspect(view=probe, timeout_ms) and confirm the returned ref. Investigate fixes before reporting limits.',
+    'You are the lead on development work: research, design, dispatch, independent review and the decision to continue. ZCode implements, tests and summarizes.',
+    'Locate work with zcode_task_inspect: view=list for tasks, view=devices and view=sessions for the target, view=history for execution.',
+    'Before dispatch, read the request, the repository and the history until you can explain current behavior, what the change touches and what must keep working. Set the intent, the non-goals and the boundaries. Compare the real approaches in this code, choose one and record why. Ask the user one question at a time, only when the answer changes what gets built. Split independent outcomes into tasks joined with depends_on.',
+    'Write each contract for an implementer who has only the repository and your text: goal, intent, facts with paths and revisions, baseline, approach, requirements R1.., plan tasks with exact files, signatures, values and test assertions, test commands and blockers. Send it with zcode_task_submit.',
+    'Submit waits and returns evidence.increment, execution history, test results and missing items. Resume with zcode_task_inspect(view=wait, task_id). Reconcile an unknown delivery with view=reconcile.',
+    'Review as a senior reviewer. Read the contract, the full diff of the increment and the tests. Map each requirement to code and test, then check error handling, concurrency, data, compatibility, and whether the tests prove real behavior at the final revision. For behavior the contract leaves unstated, judge by what a reasonable user expects. Read the diffs and run the tests you could not verify. Record findings with zcode_task_review. A Critical or Important defect takes changes_requested, rework=true and a reason with file, trigger, actual and expected result. Accept work that is ready to merge, then continue dependent tasks.',
   ].join(' ');
 }
