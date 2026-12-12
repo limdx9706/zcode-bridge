@@ -379,7 +379,12 @@ test('high risk contracts carry the design, and the plan reaches the implementer
     edge_cases:['retry'],compatibility:['response codes'],blockers:['missing trade id']};
   assert.deepEqual(missing(design),[]);
   assert.deepEqual(missing({...design,risk:'high',approach:undefined}),['approach']);
-  assert.deepEqual(missing({...design,plan:[{title:'lock'}]}),['plan']);
+  assert.deepEqual(missing({...design,plan:[{title:'lock'}]}),['plan[0].steps']);
+  const verify={title:'全量回归',files:[],interfaces:[],steps:['运行全量测试，全部通过']};
+  assert.deepEqual(missing({...design,plan:[...design.plan,verify]}),[]);
+  assert.deepEqual(missing({...design,plan:[verify,{files:['f.js'],steps:['write']}]}),['plan[1].title']);
+  assert.deepEqual(missing({...design,plan:[{...verify,interfaces:['']}]}),['plan[0].interfaces']);
+  assert.deepEqual(missing({...design,plan:[]}),['plan']);
   const text=dispatchText({contract:{...design,risk:'high'},fix:['R1 add the second-id case']});
   const at=[text.indexOf('## 目的'),text.indexOf('## 方案'),text.indexOf('### 任务 1：lock'),
     text.indexOf('1. write the failing test'),text.indexOf('## 本轮修复'),text.indexOf('## 自测')];
@@ -388,6 +393,20 @@ test('high risk contracts carry the design, and the plan reaches the implementer
   assert.match(text,/- R1 add the second-id case\n/);
   assert.equal(ranTest("cd '/w/pay' && export A=1 && npm test > /tmp/a.log 2>&1",'npm test > /tmp/a.log 2>&1'),true);
   assert.equal(ranTest('npm test:unit','npm test'),false);
+});
+
+test('a rejected contract names the step and field to correct',async(t)=>{
+  const store=taskStore(temp(t),'A');
+  const verify={title:'全量回归',files:[],interfaces:[],steps:['运行全量测试，全部通过']};
+  const unnamed={...verify,title:undefined,files:['src/a.js']};
+  const rejected=await store.submit({...args,task_id:'T-plan-1',contract:{...contract,plan:[verify,unnamed]}},assert.fail);
+  assert.deepEqual([rejected.error,rejected.missing],['invalid-contract',['plan[1].title']]);
+  assert.equal(store.list().length,0);
+  const accepted=await store.submit({...args,task_id:'T-plan-2',contract:{...contract,plan:[verify]}},send);
+  assert.equal(accepted.operation_id,'op_1');
+  const text=dispatchText({contract:{...contract,plan:[verify]}});
+  assert.match(text,/### 任务 1：全量回归\n步骤\n1\. 运行全量测试，全部通过\n/);
+  assert.doesNotMatch(text,/\n(文件|接口)\n/);
 });
 
 

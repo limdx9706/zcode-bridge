@@ -40,6 +40,8 @@
 
 workspace 与会话返回的路径一致。repository 在 Git 根目录与会话根目录不同时填写。dirty 可以用文字列出已有修改。资金、权限、持久化数据、并发和部署属于高风险，写 `risk: "high"`，并提供 intent、non_goals、approach、plan、edge_cases、compatibility 和 blockers。
 
+plan 的每个任务有 title、files、interfaces 和 steps。files、interfaces 可以是一段文字或列表，空列表按省略处理。校验不通过时返回 `invalid-contract`，`missing` 列出要改的位置，下标从 0 开始，例如 `plan[2].title`。
+
 ## ZCode 收到的内容
 
 Bridge 把任务书渲染成一份给实现者的计划：标题、工作目录与起点提交、背景与现状、目的、范围与非目标、方案、行为要求（R1、R2…）、异常与边界、兼容要求、需要停下说明的情况、实施计划（任务、文件、接口、步骤）、自测命令和总结要求。checks 供主 Agent 验收使用。代码变化、执行记录和测试结果由 Bridge 采集。

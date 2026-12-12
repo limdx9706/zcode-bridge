@@ -21,7 +21,7 @@
 
 ## plan 的写法
 
-每个任务有 title、files、interfaces 和 steps，以一个可以测试的结果收尾。
+每个任务有 title、files、interfaces 和 steps，以一个可以测试的结果收尾。只做验证的任务没有接口约定，interfaces 写空列表或省略。
 
 - files：确切路径，标明新建、修改或测试。
 - interfaces：后续任务要用到的签名、名字和取值。
@@ -36,4 +36,6 @@
 ## 发送前自查
 
 对照设计读一遍任务书：每条要求有任务和测试，名字在各任务间一致，测试证明真实行为，边界写清楚了。补上缺的部分再派发。
+
+派发被 invalid-contract 退回时，回执的 missing 指到要改的位置，例如 plan[2].title 是计划第 3 个任务缺标题。改完这一处后原样重发。
 
