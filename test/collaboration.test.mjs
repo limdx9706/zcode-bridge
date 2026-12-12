@@ -166,3 +166,33 @@ test('compact queue survives reopen and concurrent drain retains command and pol
   assert.equal(seen[0].auto_approve,false);
   assert.equal(other.get('T1').status,'running');
 });
+
+test('capture and persist evidence before native compaction, replay after history eviction',async t=>{
+  const root=temp(t);
+  const store=taskStore(root,'device');
+  await store.submit({...args,auto_compact:true},send);
+  const task=store.get('T1');
+  const messages=[
+    {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'input-1'}}}},
+    {info:{id:'a',role:'assistant',parentID:'u'},parts:[{type:'tool',tool:'Bash',state:{
+      status:'completed',input:{command:verificationCommands(task)[0]},
+      output:'b'.repeat(40)+'\n 1 file changed\nBRIDGE_EXIT_'+task.command_id+'=0'
+    }}]}
+  ];
+  let count=0;
+  const inspect=()=>handleTask(store,'zcode_task_inspect',{view:'evidence',task_id:'T1'},{
+    getRun:()=>({state:'completed'}),history:async()=>({messages}),
+    compact:async(t,id)=>{
+      count++;
+      assert.equal(taskStore(root,'device').get('T1').frozen.head,'b'.repeat(40));
+      assert.notEqual(id,t.command_id);
+      messages.length=0;
+      return 'accepted';
+    }
+  });
+  const a=await inspect(),b=await inspect();
+  assert.equal(count,1);
+  assert.equal(a.compaction.state,'accepted');
+  assert.equal(b.review_id,a.review_id);
+  assert.equal(b.evidence.history.length,1);
+});

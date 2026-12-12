@@ -974,6 +974,33 @@ const handleOperationWait = async (body, abortSignal = null) => {
   return [200,target?tasksFor({target,ref:entry.target}).settle(operationId,hubEngine.get(operationId),outcome):outcome];
 };
 
+const taskServices=ctx=>({
+        getRun:id=>hubEngine.get(id),
+        send:async a=>(await handleSend(a.session_id,a,'codex',ctx,true))[1],
+        compact:(t,id)=>codexCall(ctx,env=>service.compactTask(env,t,id)),
+        history:async (id,t)=>codexCall(ctx,env=>service.taskHistory(env,t))
+      });
+
+// Local ledger check only. The existing execution sweeper owns upstream monitoring.
+let sweepingEvidence=false;
+async function collectSettled(){
+  if(sweepingEvidence)return;
+  sweepingEvidence=true;
+  try{
+    for(const target of targetStore.list()){
+      const store=tasksFor({target,ref:target.ref});
+      for(const t of store.list()){
+        if(t.status!=='running'||!t.operation_id)continue;
+        const run=hubEngine.get(t.operation_id);
+        if(!['completed','failed','cancelled'].includes(run?.state??run?.status))continue;
+        const ctx=contextFor(target.ref);
+        await handleTask(store,'zcode_task_inspect',{task_id:t.task_id,view:'evidence'},taskServices(ctx));
+      }
+    }
+  }finally{sweepingEvidence=false}
+}
+setInterval(()=>collectSettled().catch(e=>console.warn('[task-evidence]',e.code??'unavailable')),10000).unref();
+
 // ---------- HTTP ----------
 const errorCode = error => error?.code || error?.reason || error?.message || 'unknown';
 const sameSecret = (given, expected) => given.length === expected.length && timingSafeEqual(Buffer.from(given), Buffer.from(expected));
@@ -1226,12 +1253,7 @@ const server = http.createServer(async (req, res) => {
       if(role!=='codex')return send(res,403,{ok:false,error:'forbidden'});
       validateTool(taskName,body);
       const ctx=await resolveContext(url,body);
-      const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},{
-        getRun:id=>hubEngine.get(id),
-        send:async a=>(await handleSend(a.session_id,a,role,ctx,true))[1],
-        compact:(t,id)=>codexCall(ctx,env=>service.compactTask(env,t,id)),
-        history:async (id,t)=>codexCall(ctx,env=>service.taskHistory(env,t))
-      });
+      const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},taskServices(ctx));
       return send(res,200,result);
     }
     if (route === 'GET /v1/status') {
