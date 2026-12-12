@@ -52,9 +52,11 @@ Bridge 把任务书渲染成一份给实现者的计划：标题、工作目录�
 
 ## 等待与维护
 
-默认 `wait=true`，一次调用挂到任务结束；`timeout_ms` 留空时预算为 ZCODE_WAIT_MAX_MS（默认 10800000 毫秒）。同一任务上一次等待用满预算后，宿主已配置长等待时，续等一律用全额预算。等待结束后同一回执包含代码变化、执行摘要、测试结果、缺项和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。
+默认 `wait=true`，一次调用挂到任务结束；`timeout_ms` 留空时预算为 ZCODE_WAIT_MAX_MS（默认 10800000 毫秒）。同一任务上一次等待用满预算后，宿主已配置长等待时，续等一律用全额预算。等待结束后同一回执包含代码变化、执行摘要、测试结果、缺项和 review_id。缺项通过 inspect 的 evidence、execution、history 视图调查。fix.tests 是在最终版本上运行的测试命令，需要新增的测试用例写在 fix.requirements。
 
-MCP 进程从本机可访问且起点提交匹配的仓库读取本轮变化，结果在 `evidence.increment`。已有改动单列，新文件按名称列出，预览优先展示代码，每次最多六个文件，每个文件 1200 字符。测试命令把输出写到绝对路径的日志文件时，Bridge 读取日志末尾的汇总判断结果，摘要见 `evidence.test_reports`；测试之后又改过源码的日志标为 stale。重启或仓库不可达时由主 Agent 补查。
+发送在请求写到桌面之前失败时，回执给出原因，任务记为 blocked；换会话重新派发时沿用 task_id、带上当前 version。请求可能已经到达桌面时，回执为 send-unconfirmed 并带 reconcile {view, session_id, command_id, device}，按它对账。任务按设备保存，查另一台设备上的任务时带上它的 device。
+
+MCP 进程从本机可访问且起点提交匹配的仓库读取本轮变化，结果在 `evidence.increment`。已有改动单列，新文件按名称列出，预览优先展示代码，每次最多六个文件，每个文件 1200 字符。测试命令把输出写到绝对路径的日志文件时，Bridge 读取日志末尾的汇总判断结果，摘要见 `evidence.test_reports`；测试之后又改过源码的日志标为 stale。所选设备是本进程所在的机器时才读取，判断依据是设备由自己主机上报的名字。其他设备上的任务，increment 为 inspect_repository，由主 Agent 补查。MCP 进程重启或仓库不可达时同样由主 Agent 补查。
 
 等待模式默认 `auto_compact=true`，可单次关闭。确认任务归属并保存本轮记录后发起原生压缩，accepted 表示已受理。压缩期间下一任务先登记为 queued，以 task_id 续等，实际投递后关联 operation_id。后台派单用 `wait=false`，需要压缩时显式传 `auto_compact=true`。Hub 常驻跟踪，纯 Direct 在本机 Bridge 进程存活期间跟踪，进程重启后以原设备和任务编号恢复。
 
