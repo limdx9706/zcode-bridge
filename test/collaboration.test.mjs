@@ -796,6 +796,14 @@ test('named criteria, batch results and automatic review survive a client restar
   assert.equal(search.total,1);
   const refs=pack.evidence.history.map(x=>x.ref);
   const batch=await call('inspect',{view:'execution',refs});
+  const limited=await call('inspect',{view:'execution',refs,limit:5});
+  assert.deepEqual(limited.outputs.map(o=>o.output),batch.outputs.map(o=>o.output.slice(0,5)));
+  const first=limited.outputs[0];
+  assert.equal(first.next_offset,5);
+  const rest=await call('inspect',{view:'execution',ref:first.ref,offset:first.next_offset});
+  assert.equal(first.output+rest.event.output,batch.outputs[0].output);
+  assert.match((await call('inspect',{view:'execution',refs,offset:2})).message,/offset/);
+  assert.match((await call('inspect',{view:'execution',refs,limit:0})).message,/limit/);
   assert.equal((await call('inspect',{view:'execution',refs:['foreign']})).error,'evidence-not-found');
   const thin=client.observe(batch,{view:'execution'},'compact');
   assert.equal(thin.device,undefined);
