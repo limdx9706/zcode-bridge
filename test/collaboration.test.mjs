@@ -515,6 +515,34 @@ test('remote review retains edit locations and identifies ordinary test output i
   state.exitCode=1;
   assert.ok(evidenceFor(task,history).failed['npm test']);
 });
+test('a write outside the project preserves tool results and local reports, including failures', () => {
+  const task = { task_id:'T', command_id:'x', workspace, contract: { ...contract,
+    tests: ['npm test', 'npm run build'], baseline: { ...contract.baseline, repository: workspace + '/app' },
+  }, attested: { 'npm run build': {ref:'log_123456789abc', result:'passed'} } };
+  const shell = (command, output = '') => ({type:'tool', tool:'Bash',
+    state:{status:'completed', input:{command}, output}});
+  const result = (after, output = '# fail 0') => evidenceFor(task, {messages:[
+    {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'x'}}}},
+    {info:{id:'a',role:'assistant',parentID:'u'}, parts:[
+      shell('npm test', output), shell('npm run build'), after,
+    ]},
+  ]});
+  const memory = shell("mv /tmp/a.log /tmp/b.log && cat > /home/user/.zcode/memory/run.md <<'END'\nnotes\nEND\ngit status --short");
+  assert.deepEqual(result(memory).missing, []);
+  assert.ok(result(memory, '# fail 1').failed['npm test']);
+  assert.deepEqual(result(shell('echo ok >> "/home/user/My Notes/log.txt"')).missing, []);
+  assert.deepEqual(result({type:'tool',tool:'Write',state:{input:{file_path:'/home/user/.cache/diag.js'}}}).missing, []);
+  for (const cmd of [
+    'echo changed > ' + workspace + '/app/src/fee.js',
+    'echo ok > /home/user/log && echo changed > src/fee.js',
+    'echo changed > "$target"',
+    'echo ok > /home/user/log && git restore src/fee.js',
+  ]) assert.deepEqual(result(shell(cmd)).missing, ['test:npm test','test:npm run build'], cmd);
+  task.contract.baseline = {workspace:'C:\\work\\app'};
+  task.workspace = task.contract.baseline.workspace;
+  assert.deepEqual(result(shell('echo ok > "D:\\notes\\report.log"')).missing, []);
+  assert.equal(result(shell('echo changed > "c:\\WORK\\app\\src\\fee.js"')).missing.length, 2);
+});
 import {evidenceFor, ranTest} from '../lib/collaboration/evidence.mjs';
 import {dispatchText, missing} from '../lib/collaboration/contract.mjs';
 
