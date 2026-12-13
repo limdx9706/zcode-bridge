@@ -1,0 +1,142 @@
+{
+  "checked_at": "2026-12-08T17:30:48.061977+08:00",
+  "scope": "Source and citation review; upstream runtime and real harness tests not executed",
+  "passed": true,
+  "absolute_local_citations": 30,
+  "checks": [
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/README.md:324",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/src/config.ts:15",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/src/terminal-manager.ts:78",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/src/tools/improved-process-tools.ts:346",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/src/tools/improved-process-tools.ts:455",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/src/terminal-manager.ts:409",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/src/server.ts:925",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/plugins/claude/skills/terminal/SKILL.md:72",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/test/test-process-wait-config.js:107",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/client.py:325",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/client.py:444",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/client.py:485",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/client.py:140",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/client.py:249",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/extension.py:253",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_slim/fastmcp/client/client.py:140",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/creation.py:100",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/tests/tasks/client/test_transparent_tasks.py:47",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/tests/tasks/client/test_transparent_tasks.py:130",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/fastmcp_tasks/fastmcp_tasks/models.py:1",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/mcp/server.mjs:7",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/mcp/tools.mjs:56",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/lib/terminal.mjs:93",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/hub/server.mjs:479",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/lib/session-service.mjs:297",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/hub/subscription-broker.mjs:28",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/zcode-remote-bridge/lib/session-service.mjs:140",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP/test/test-process-wait-config.js:107",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/tests/tasks/client/test_transparent_tasks.py:47",
+      "pass": true
+    },
+    {
+      "target": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp/tests/tasks/server/test_task_capabilities.py:16",
+      "pass": true
+    },
+    {
+      "repository": "wonderwhy-er/DesktopCommanderMCP",
+      "pinned_commit_matches": true,
+      "pass": true
+    },
+    {
+      "repository": "PrefectHQ/fastmcp",
+      "pinned_commit_matches": true,
+      "pass": true
+    },
+    {
+      "check": "preexisting_modified_plan_preserved",
+      "pass": true
+    }
+  ]
+}

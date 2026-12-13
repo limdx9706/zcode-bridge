@@ -1,0 +1,51 @@
+{
+  "name": "zcode-bridge",
+  "version": "0.17.4",
+  "description": "ZCode desktop conversations as a portable CLI and stdio MCP server, with direct relay and shared hub transports.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": { "type": "git", "url": "git+https://github.com/limdx9706/zcode-bridge.git" },
+  "bugs": { "url": "https://github.com/limdx9706/zcode-bridge/issues" },
+  "homepage": "https://github.com/limdx9706/zcode-bridge#readme",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "zcode-bridge": "bin/zcode-remote.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "mcp",
+    "skills",
+    "docs/TASK-CONTRACT.md",
+    "docs/REVIEW-PROTOCOL.md",
+    "docs/COLLABORATION-ROADMAP.md",
+    "docs/AGENT-COMPATIBILITY.md",
+    "docs/CONTEXT-OPTIMIZATION.md",
+    "vendor",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "keywords": [
+    "zcode",
+    "mcp",
+    "skills",
+    "docs/TASK-CONTRACT.md",
+    "docs/REVIEW-PROTOCOL.md",
+    "docs/COLLABORATION-ROADMAP.md",
+    "docs/AGENT-COMPATIBILITY.md",
+    "docs/CONTEXT-OPTIMIZATION.md",
+    "cli",
+    "codex",
+    "claude-code"
+  ],
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

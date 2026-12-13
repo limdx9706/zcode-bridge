@@ -1,0 +1,33 @@
+{
+  "observed_at": "2026-12-08T17:28:26.698110+08:00",
+  "method": "GitHub REST repository metadata plus local shallow clone; code inspected without installing or running upstream servers",
+  "repositories": [
+    {
+      "repository": "wonderwhy-er/DesktopCommanderMCP",
+      "url": "https://github.com/wonderwhy-er/DesktopCommanderMCP",
+      "stars": 10574,
+      "forks": 1329,
+      "pushed_at": "2026-12-04T22:53:28Z",
+      "license": "MIT",
+      "local_path": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/DesktopCommanderMCP",
+      "commit": "d8a8b1198ce7de0928b6865e92a7c0ea37ba4f6b",
+      "worktree_clean": true
+    },
+    {
+      "repository": "PrefectHQ/fastmcp",
+      "url": "https://github.com/PrefectHQ/fastmcp",
+      "stars": 28902,
+      "forks": 2705,
+      "pushed_at": "2026-12-08T09:18:54Z",
+      "license": "Apache-2.0",
+      "local_path": "/Users/lidongxin/Desktop/杂事/mcp-wait-references/fastmcp",
+      "commit": "789e5b88daa368c92b588b12b8d80b724aa9705d",
+      "worktree_clean": true
+    }
+  ],
+  "bridge_base_commit": "3110d7c2609f1074a218efdc77dbb09285453edd",
+  "existing_modified_plan_sha256": "29cb720bc055f9174fbd48aaf3ea1aec54701fbd6d292f3289fcdcdbaa453106",
+  "community_positive_feedback": "https://www.reddit.com/r/ClaudeAI/comments/1o5s3e8/has_anyone_here_hooked_up_claude_desktop_with_a/",
+  "client_timeout_issue": "https://github.com/wonderwhy-er/DesktopCommanderMCP/issues/447",
+  "current_tasks_spec": "https://modelcontextprotocol.io/extensions/tasks/overview"
+}

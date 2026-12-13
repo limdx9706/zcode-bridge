@@ -1,0 +1,1 @@
+import"./chunk-WKBPLHUA-BiBvlFVc.js";import{a as e,i as t,n,r,t as i}from"./chunk-XBI2PYTU-Czx-pq9V.js";export{i as createMinimalDocxPackage,n as getPart,r as packageToArrayBuffer,t as parseDocx,e as withPart};

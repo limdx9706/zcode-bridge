@@ -1,0 +1,54 @@
+# zcode-bridge
+
+A portable CLI and stdio MCP server for existing ZCode desktop conversations. Use the official relay directly, or share one connection through a self-hosted hub. Requires Node.js 22+, desktop Web Remote Control, and Chrome for sign-in.
+
+## Install from the source package
+
+```sh
+git clone https://github.com/limdx9706/zcode-bridge.git
+cd zcode-bridge
+npm pack && npm install --global ./zcode-bridge-*.tgz
+zcode-bridge login --link '<official desktop remote-control URL>'
+zcode-bridge mcp-config --transport direct
+```
+
+### For AI agents
+
+Identify the host version, effective config and overrides. Check local help, official documentation, source and issues for tool deadlines, idle timeouts and reliable async wake. Back up the config and preserve longer budgets. For example, with a paired Hub:
+
+```sh
+zcode-bridge setup --client codex --transport hub --dry-run
+zcode-bridge setup --client codex --transport hub
+zcode-bridge doctor --client codex --transport hub
+```
+
+Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, configure the host for at least 10860 seconds and declare the effective limit via ZCODE_CLIENT_TIMEOUT_MS. Reload, check status and tools, then call zcode_task_inspect(view=probe, timeout_ms=1000) and confirm the returned ref with view=probe. Record the observed duration separately from the configured three-hour budget. Diagnose and repair constraints before reporting limitations.
+
+## Review workflow
+
+The plugin ships its working method in the MCP instructions, the tool descriptions and the installed skill. The lead agent researches the repository, compares approaches and writes a contract with intent, non-goals, requirements and a plan. ZCode implements, tests and summarizes. The lead agent reviews the full diff and the tests against the contract.
+
+1. Use `zcode_task_inspect` with view=list to recover work, with view=devices and view=sessions to find the target.
+2. Call `zcode_task_submit` once per stage with the contract. The optional model and effort select the model and the thinking level of the run, with values from view=models. The optional goal=true runs it as a native Goal, with the model and thinking level of the session.
+3. Submit holds the call until the result and returns evidence.increment, execution history, test results and missing items. That call is the whole wait: leave timeout_ms unset. Use wait=false for background work and resume with zcode_task_inspect(view=wait, task_id) in one call. Automatic compaction follows evidence capture.
+4. Review the increment and the tests. Submit each check by its id with its result and reason via `zcode_task_review`. A Critical or Important defect takes changes_requested with rework=true, a reason naming file, trigger, actual and expected result, and optional fix {requirements, tests}. Bridge sends the correction and waits. Accept before dispatching dependent work.
+
+The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).
+
+### Upgrading the hub
+
+A protocol-compatible desktop upgrade (e.g. 4.1.x → 4.2.x) needs no hub change — the hub reconnects automatically once the desktop is back (watch `upstream.lastLostAt/lastError/reconnectAttempts/nextRetryAt` on `/v1/status`). When a protocol upgrade is required:
+
+```sh
+node bin/zcode-remote.mjs upgrade --check          # read-only: local repo / hub / desktop versions + compatibility + deployable update?
+node bin/zcode-remote.mjs upgrade --dry-run        # read-only preview: rsync -azn lists files that would change (works for equal/downgraded versions too; nothing is deployed)
+node bin/zcode-remote.mjs upgrade --yes            # deploy: target verification → SSH identity binding → rsync sync → deploy/deploy.sh → health check → release-cleanup
+```
+
+The sync list matches the manual command in [docs/LOCAL-OPERATIONS.md](docs/LOCAL-OPERATIONS.md) (`lib vendor hub deploy bin mcp web .dockerignore README.md`, excluding `hub/.env`, `hub/*.token`, `hub/codex-token`, `hub/phone-token`, `data/`); `--ssh` / `--remote-dir` override the target (defaults `tencent`, `/opt/zcode-bridge`). MCP entry: `zcode_hub_update(action: check)` is read-only and always available (`dry_run: true` attaches the would-change list); `action: deploy` requires `ZCODE_ALLOW_HUB_DEPLOY=1` (set only after explicit user authorization).
+
+Deploy safety (0.8.4): before any rsync (previews included) a read-only **SSH identity binding (preflight)** runs — the remote reads the management token of the deployment directory (`hub/admin.token`, or `ZCODE_HUB_ADMIN_TOKEN` in `hub/.env`) and returns only its SHA-256 fingerprint, which is compared against the fingerprint of the locally paired hub token. On mismatch, missing remote file, SSH failure, or option-injection-shaped arguments it fails with `upgrade-incorrect-hub` — zero rsync, zero deploy (the token itself never enters argv or logs). After deploying, the server's `release-cleanup.sh` runs automatically (only if present; any cleanup failure is reported in `cleanup` without changing the successful deploy result).
+
+All commands support `--help`; use `help <command>` for details. The stdio server writes only JSON-RPC to stdout and releases connections on EOF. `npm test` runs offline/mock checks; `npm pack` builds a distributable client package. No runtime npm dependencies. Hub deployment sources and its phone UI remain in the source repository, outside the npm client archive.
+
+AGPL-3.0-only; third-party license details are retained in [NOTICE](NOTICE) and vendor manifests.

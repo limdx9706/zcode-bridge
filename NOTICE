@@ -1,0 +1,14 @@
+zcode-bridge
+
+Original bridge code is licensed under AGPL-3.0-only (see LICENSE).
+
+The vendored remote-control adapter is from try2love/codex-mobile-bridge,
+commit 4fff15109d6a67d88e42c9577a76db5f843e0ea8 (2026-11-27), AGPL-3.0.
+See vendor/codex-mobile-bridge/SOURCE.txt and LICENSE.
+
+The bundled original ZCode protocol sources retain their Apache-2.0 license
+and zod retains its MIT license. Source attribution, versions and file hashes:
+vendor/codex-mobile-bridge/zcode-official/vendor/manifest.json
+vendor/codex-mobile-bridge/zcode-official/vendor/NOTICE.md
+vendor/codex-mobile-bridge/zcode-official/vendor/LICENSE.ZCode
+vendor/codex-mobile-bridge/zcode-official/vendor/LICENSE.zod
