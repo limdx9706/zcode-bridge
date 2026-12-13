@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,11 +37,9 @@ function mcpClient(child, timeoutMs = 45_000) {
   });
 }
 
-test('a log read on the lead machine settles the test for a review from a later process', { timeout: 120_000 }, async t => {
+test('review after a fresh MCP process reads the attempt from Hub', { timeout: 120_000 }, async t => {
   const stack = await startControlledStack({});
-  const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-attest-'));
-  const log = path.join(home, 'run.log');
-  const command = 'node --test > ' + log + ' 2>&1';
+  const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-review-'));
   const children = [];
   const start = () => {
     const child = spawn(process.execPath, [BIN, 'mcp', '--transport', 'hub'], {
@@ -63,35 +61,16 @@ test('a log read on the lead machine settles the test for a review from a later 
     assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)}`);
     return JSON.parse(row.result.content[0].text);
   };
-  const status = await fetch(stack.baseUrl + '/v1/status', { headers: { authorization: `Bearer ${stack.tokens.codex}` } }).then(r => r.json());
-  assert.equal(status.capabilities.taskAttest, true);
-  const refused = await fetch(stack.baseUrl + '/v1/tasks/attest', { method: 'POST',
-    headers: { authorization: `Bearer ${stack.tokens.admin}`, 'content-type': 'application/json' }, body: '{}' });
-  assert.equal(refused.status, 403);
-
-  // The implementer runs the test while the turn is open.
-  stack.state.replyDelayMs = 1500;
-  const first = tool(start());
-  const sent = first('zcode_task_submit', { session_id: 'sess_fixture-a', task_id: 'ATTEST1', contract: {
-    goal: 'QA_170', facts: 'fixture', requirements: 'verify', scope: 'workspace', tests: [command],
-    baseline: { workspace: '/tmp/fixture-workspace', head: 'ffffff1', branch: 'main', dirty: false },
-    checks: [{ id: 'A01', title: 'verify' }] } });
-  for (let i = 0; i < 100 && !stack.state.commands.some(e => e?.type === 'sendText'); i++)
-    await new Promise(resolve => setTimeout(resolve, 20));
-  await writeFile(log, '# tests 3\n# pass 3\n# fail 0\n');
-  const receipt = await sent;
-  assert.equal(receipt.ok, true, JSON.stringify(receipt).slice(0, 400));
-  assert.equal(receipt.review_status, 'ready_for_review', JSON.stringify(receipt.evidence).slice(0, 400));
-  assert.deepEqual(receipt.evidence.missing, []);
-  assert.match(receipt.evidence.refs[command], /^log_/);
-  assert.equal(receipt.evidence.test_reports[0].result, 'passed');
-
-  // A process that starts after the dispatch reads the record and accepts.
-  const later = tool(start());
-  const pack = await later('zcode_task_inspect', { task_id: 'ATTEST1', view: 'evidence' });
-  assert.equal(pack.review_id, receipt.review_id);
-  assert.equal(pack.evidence.refs[command], receipt.evidence.refs[command]);
-  const end = await later('zcode_task_review', { task_id: 'ATTEST1', review_id: pack.review_id, decision: 'accepted',
-    checks: [{ id: 'A01', result: 'pass', reason: '3 tests passed in the log of the run', evidence: [pack.evidence.refs[command]] }] });
-  assert.equal(end.status, 'accepted', JSON.stringify(end).slice(0, 400));
+  const first=tool(start());
+  const task_id='REVIEW1';
+  const receipt=await first('zcode_task_submit',{session_id:'sess_fixture-a',task_id,
+    contract:{task:'QA_170',self_test:'verify',acceptance:'review delivery',baseline:{workspace:'/tmp/fixture-workspace'}}});
+  assert.equal(receipt.review_status,'ready_for_review',JSON.stringify(receipt).slice(0,400));
+  const later=tool(start());
+  const decision={task_id,decision:'accepted',review:'Verified delivery and reply.'};
+  assert.equal((await later('zcode_task_review',decision)).error,'read-evidence-first');
+  const pack=await later('zcode_task_inspect',{task_id,view:'evidence'});
+  assert.equal(pack.review_id,receipt.review_id);
+  const end=await later('zcode_task_review',decision);
+  assert.equal(end.status,'accepted',JSON.stringify(end).slice(0,400));
 });

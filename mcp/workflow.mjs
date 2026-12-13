@@ -1,5 +1,4 @@
 import { startIncrement, finishIncrement, runsHere } from './increment.mjs';
-import { readTestReports } from './test-reports.mjs';
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 
 // One record per task and session for the life of this MCP process: the
@@ -60,18 +59,6 @@ function markSpent(bridge, operation) {
 // engine stopped following the task.
 export const timing = { lostPollMs: 10_000 };
 
-// The task service holds what was read here from then on. A store busy with
-// another write, or changed by one, answers on a second call.
-async function attest(bridge, body) {
-  let result = await bridge.attest(body);
-  if (['task-stale', 'task-store-busy'].includes(result?.error)) result = await bridge.attest(body);
-  return result;
-}
-
-// Adds what only this process can see: the Git increment of the local
-// repository, and the test logs the task's commands wrote. A log that settles
-// a test joins the record of the task, so the receipt and the review read one
-// record from any process.
 export async function completeEvidence(bridge, pack, args = {}) {
   const finished = ['evidence_incomplete', 'ready_for_review'].includes(pack.status);
   const stopped = ['blocked', 'interrupted'].includes(pack.status);
@@ -94,52 +81,7 @@ export async function completeEvidence(bridge, pack, args = {}) {
   const increment = await finishIncrement(tracked ? entry.start : null);
   if (tracked && increment.to) entry.baseline.head = increment.to;
 
-  const pending = (pack.evidence?.missing ?? [])
-    .filter((issue) => issue.startsWith('test:'))
-    .map((issue) => issue.slice(5));
-  const reports = Number.isFinite(pack.attempted_at)
-    ? await readTestReports({ pending, increment, attempted_at: pack.attempted_at })
-    : [];
-  const settles = (r) => r.result === 'failed' || (r.result === 'passed' && !r.stale);
   const evidence = { ...pack.evidence, increment };
-  if (finished && reports.some(settles)) {
-    const device = args.device ?? pack.device;
-    const recorded = await attest(bridge, {
-      task_id: args.task_id ?? pack.task_id,
-      operation_id: args.operation_id ?? pack.operation_id,
-      ...(device ? { device } : {}),
-      reports: reports.filter(settles),
-    });
-    if (!recorded?.ok)
-      return {
-        ...pack,
-        ok: false,
-        error: recorded?.error ?? 'attest-failed',
-        ...(recorded?.message ? { message: recorded.message } : {}),
-        ...(recorded?.requiredHubVersion ? { requiredHubVersion: recorded.requiredHubVersion } : {}),
-        next_action: recorded?.error === 'hub-upgrade-required' ? 'upgrade_hub' : 'inspect_evidence',
-      };
-    pack = recorded;
-    Object.assign(evidence, recorded.evidence, { increment });
-    // A log that is stale or unreadable is shown without its ref: only a
-    // report on record can be cited.
-    evidence.test_reports = [
-      ...(recorded.evidence.test_reports ?? []),
-      ...reports.filter((r) => !settles(r)).map(({ ref, ...report }) => report),
-    ];
-  } else if (reports.length && stopped) {
-    evidence.test_reports = reports;
-    const settled = new Set(reports.filter(settles).map((r) => 'test:' + r.command));
-    evidence.missing = (pack.evidence?.missing ?? []).filter((issue) => !settled.has(issue));
-    evidence.refs = { ...(pack.evidence?.refs ?? {}) };
-    evidence.failed = { ...(pack.evidence?.failed ?? {}) };
-    for (const report of reports) {
-      if (report.result === 'failed') evidence.failed[report.command] = report.ref;
-      else if (settles(report)) evidence.refs[report.command] = report.ref;
-    }
-  } else if (reports.length) {
-    evidence.test_reports = reports.map(({ ref, ...report }) => report);
-  }
   if (tracked) entry.review_id = pack.review_id;
   const ready = finished && evidence.missing.length === 0;
   return {
@@ -303,7 +245,7 @@ export async function workflow(bridge, name, args, report) {
       ...(complete.effort ? { effort: complete.effort } : {}),
       review_status: complete.status,
       review_id: complete.review_id,
-      checks: complete.checks,
+      acceptance: complete.acceptance,
       compaction: complete.compaction,
       version: complete.version,
       evidence: complete.evidence,

@@ -25,11 +25,11 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-import {taskRoutes,attestTool,attestRoute} from '../lib/collaboration/tools.mjs';
+import {taskRoutes} from '../lib/collaboration/tools.mjs';
 import {taskStore} from '../lib/collaboration/store.mjs';
 import {handleTask,driveQueue} from '../lib/collaboration/service.mjs';
 const tasksFor=ctx=>taskStore(DATA_DIR,['hub',ctx.ref,ctx.target.deviceMid,'codex']);
-const VERSION = '0.17.8';
+const VERSION = '0.18.0';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -426,8 +426,7 @@ const capabilities = () => ({ collaboration:true, interactions: true, deviceSele
   takeover: true, permissionInteractions: true,
   // R29-4：send-unconfirmed 对账（桌面命令台账直查 + 历史行/队列对账）
   reconcile: true,
-  // POST /v1/tasks/attest：把主 Agent 所在机器读到的测试日志结果记到任务记录上
-  taskAttest: true });
+});
 /** 带 device 的请求：所选设备尚未连接时后台预热首连（不阻塞回执；结果由后续调用的快照反映）。 */
 const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
@@ -1257,14 +1256,6 @@ const server = http.createServer(async (req, res) => {
       validateTool(taskName,body);
       const ctx=await resolveContext(url,body);
       const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},taskServices(ctx));
-      return send(res,200,result);
-    }
-    // Test logs are read where the repository is. Their results join the record
-    // of the attempt, so a review from any process cites them.
-    if(route==='POST '+attestRoute){
-      if(role!=='codex')return send(res,403,{ok:false,error:'forbidden'});
-      const ctx=await resolveContext(url,body);
-      const result=await handleTask(tasksFor(ctx),attestTool,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},taskServices(ctx));
       return send(res,200,result);
     }
     if (route === 'GET /v1/status') {

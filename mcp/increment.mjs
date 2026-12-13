@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { realpath } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import os from 'node:os';
 import { redact } from '../lib/presentation/receipts.mjs';
 
@@ -15,6 +16,17 @@ async function git(cwd, ...args) {
   return stdout;
 }
 const paths = (output) => output.split('\0').filter(Boolean);
+// Keep a bounded fingerprint of existing edits only in the dispatching process.
+async function mark(root, file) {
+  try {
+    const path = join(root,file);
+    const info = await lstat(path);
+    if (!info.isFile() || info.size > 1024 * 1024) return;
+    return info.mode + ':' + createHash('sha256').update(await readFile(path)).digest('hex');
+  } catch (e) {
+    if (e.code === 'ENOENT') return 'absent';
+  }
+}
 async function snapshot(root) {
   const head = (await git(root, 'rev-parse', 'HEAD')).trim();
   const dirty = paths(
@@ -40,7 +52,9 @@ export async function startIncrement(baseline) {
     const root = await realpath(dir);
     if ((await realpath((await git(root, 'rev-parse', '--show-toplevel')).trim())) !== root) return;
     const start = await snapshot(root);
-    if (!/^[0-9a-f]{7,64}$/.test(baseline.head) || !start.head.startsWith(baseline.head)) return;
+    if (baseline.head !== undefined && (!/^[0-9a-f]{7,64}$/.test(baseline.head) || !start.head.startsWith(baseline.head))) return;
+    start.marks = new Map();
+    for (const f of start.dirty.slice(0,100)) start.marks.set(f, await mark(root,f));
     return { root, ...start };
   } catch {
     return;
@@ -110,6 +124,11 @@ export async function finishIncrement(start) {
     const options = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color'];
     const changed = paths(await git(root, ...options, '--name-only', '-z', head, '--'));
     const files = [...new Set([...changed, ...end.fresh])].filter((f) => !dirty.includes(f));
+    const overlaps = [];
+    for (const file of dirty) {
+      const prior = start.marks.get(file);
+      if (prior === undefined || prior !== await mark(root,file)) overlaps.push(file);
+    }
     const rank = (f) => (/\.(md|rst|txt)$/i.test(f) ? 2 : /test|spec/i.test(f) ? 1 : 0);
     const previews = [];
     for (const file of files
@@ -122,12 +141,12 @@ export async function finishIncrement(start) {
     if ((await git(root, 'rev-parse', 'HEAD')).trim() !== end.head) return unavailable;
     // What the previews did not show in full still has to be read before review.
     const shown = new Set(previews.filter((p) => !p.more).map((p) => p.file));
-    const unread = files.filter((file) => !shown.has(file));
+    const unread = [...overlaps, ...files.filter((file) => !shown.has(file))];
     const review = unread.length ? {
       action: 'read_full_diff',
       files: unread.slice(0, 80),
       omitted: Math.max(0, unread.length - 80),
-      instruction: 'Read the full diff for these files from increment.from in increment.repository before review. Open untracked files directly. For omitted paths list the full increment with git diff --name-only and git ls-files --others --exclude-standard.',
+      instruction: 'Read the full diff for these files from increment.from in increment.repository before review. Inspect overlaps separately: they had prior edits and may contain mixed changes. Open untracked files directly. For omitted paths list the full increment with git diff --name-only and git ls-files --others --exclude-standard.',
     } : undefined;
     return redact({
       source: 'local-git',
@@ -137,6 +156,7 @@ export async function finishIncrement(start) {
       files: files.slice(0, 80),
       total: files.length,
       preexisting: dirty.slice(0, 30),
+      overlaps: overlaps.slice(0,80), overlap_count: overlaps.length,
       untracked: end.fresh.filter((f) => files.includes(f)).slice(0, 30),
       previews,
       ...(review && { review }),

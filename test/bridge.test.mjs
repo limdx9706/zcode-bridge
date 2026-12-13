@@ -667,29 +667,6 @@ test('旧 hub 兼容：新工具 404 与新参数（device / include_state）都
   assert.equal((await unsure.call('zcode_list_sessions', { limit: 1 })).error, 'hub-upgrade-required');
 });
 
-test('测试日志登记走 POST /v1/tasks/attest，带上所选设备；hub 没有 taskAttest 时报 hub-upgrade-required', async t => {
-  const seen = [];
-  const url = await hub(t, (req, res) => {
-    if (req.url === '/v1/status') return json(res, { ok: true, capabilities: { ...CAPABILITIES, collaboration: true, taskAttest: true } });
-    seen.push(req.url);
-    json(res, { ok: true, evidence: { refs: {} } });
-  });
-  const bridge = createBridge({ env: {}, config: config({ url }, 'token') });
-  const report = { ref: 'log_0123456789ab', command: 'npm test', result: 'passed', summary: ['# fail 0'], written_at: 1 };
-  const sent = await bridge.attest({ task_id: 'T1', operation_id: 'op_1', device: 'dev-1', reports: [report] });
-  assert.equal(sent.ok, true);
-  assert.deepEqual(seen, ['/v1/tasks/attest']);
-  // A hub from before the route names the version that has it.
-  const older = await hub(t, (req, res) => req.url === '/v1/status' ? json(res, { ok: true, capabilities: CAPABILITIES }) : json(res, { ok: true }));
-  const old = createBridge({ env: {}, config: config({ url: older }, 'token') });
-  const refused = await old.attest({ task_id: 'T1', operation_id: 'op_1', reports: [report] });
-  assert.equal(refused.error, 'hub-upgrade-required');
-  assert.equal(refused.requiredHubVersion, '0.17.3');
-  assert.match(refused.message, /测试日志登记/);
-  // The route is not a tool: the model cannot record a report itself.
-  assert.equal((await bridge.call('zcode_task_attest', { task_id: 'T1' })).error, 'unknown-tool');
-});
-
 test('模型发现与原生创建使用准确模型ID；创建不确认时保留预期会话ID', async () => {
   const calls = [];
   const id = 'ef8073d0-0c9e-4e12-a183-5eb82f33a2fe';

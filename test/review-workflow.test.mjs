@@ -73,7 +73,7 @@ test('MCP reviews a real Git increment, waits for a correction and accepts its t
               state: {
                 status: 'completed',
                 input: { command: "cd '" + cwd + "' && " + command },
-                output: '',
+                output: run.stdout + run.stderr, exitCode: run.status,
               },
             },
           ],
@@ -91,10 +91,9 @@ test('MCP reviews a real Git increment, waits for a correction and accepts its t
       : name === 'zcode_list_devices'
         ? { ok: true, devices: [{ device_ref: 'dev-local', display_name: hostname(), is_default: true }] }
         : handleTask(store, name, args, services);
-  const attest = (args) => handleTask(store, 'zcode_task_attest', args, services);
   // One handler stands for one MCP process, with its own bridge and ledger.
   const started = () =>
-    createRpcHandler({ call: route, attest, receipts: createReceipts({ dir: join(root, 'recall') }) });
+    createRpcHandler({ call: route, receipts: createReceipts({ dir: join(root, 'recall') }) });
   const callWith = (client) => async (name, data) => {
     const reply = await client({
       jsonrpc: '2.0',
@@ -113,56 +112,27 @@ test('MCP reviews a real Git increment, waits for a correction and accepts its t
     session_id: 'sess_fixture-0001',
     contract: {
       baseline,
-      goal: '修复退款重复入账',
-      intent: '每笔支付只冲回一次',
-      facts: 'allow(count) 在第二笔退款时仍返回 true',
-      scope: 'refund.mjs',
-      requirements: ['count 为 1 时返回 false'],
-      tests: [command],
-      checks: [{ id: 'once', title: '独立核验' }],
+      task:'count 为 1 时返回 false',self_test:command,acceptance:'独立核验',
     },
   });
   assert.equal(first.compaction.state, 'accepted');
-  assert.ok(first.evidence.failed[command], JSON.stringify(first.evidence).slice(0, 700));
-  assert.equal(first.evidence.test_reports[0].result, 'failed');
-  assert.deepEqual(first.evidence.increment.files, ['refund.mjs']);
-  // The implementer received the design and the test. The review stays with the lead.
-  assert.ok(sent[0].includes('## 行为要求\nR1. count 为 1 时返回 false\n'), sent[0]);
-  assert.ok(sent[0].includes('    ' + command + '\n'), sent[0]);
-  assert.equal(sent[0].includes('独立核验'), false);
-
+  assert.equal(first.evidence.history[0].exit,1);
+  assert.equal(first.acceptance,'独立核验');
+  assert.ok(sent[0].includes(command) && sent[0].includes('count 为 1') && !sent[0].includes(first.acceptance));
   const next = await call('review', {
-    decision: 'changes_requested',
-    review_id: first.review_id,
-    rework: true,
-    checks: [{ id: 'once', result: 'fail', reason: 'allow(1) 返回 true，预期 false' }],
+    decision:'changes_requested', rework:true,review:'allow(1) 返回 true',fix:'第二笔退款应返回 false',
   });
   assert.equal(sent.length, 2);
-  assert.ok(sent[1].includes('## 修复要求（历次累计，逐条有效）\n- allow(1) 返回 true，预期 false\n'), sent[1]);
+  assert.match(sent[1],/第二笔退款/);
   assert.equal(next.evidence.increment.from, first.evidence.increment.to);
   assert.match(next.evidence.increment.previews[0].text, /count===0/);
-  assert.equal(next.evidence.test_reports[0].result, 'passed');
-  assert.equal(next.review_status, 'ready_for_review');
-
-  // The lead restarts before it accepts. A process that never saw the dispatch
-  // reads the record and cites the ref the receipt lists for the test.
+  assert.equal(next.evidence.history[0].exit,0);
+  assert.equal(next.review_status,'ready_for_review');
   const restarted = callWith(started());
   const pack = await restarted('inspect', { view: 'evidence' });
   assert.equal(pack.review_id, next.review_id);
-  assert.match(pack.evidence.refs[command], /^log_/);
-  assert.deepEqual(pack.evidence.missing, []);
-  const end = await restarted('review', {
-    decision: 'accepted',
-    review_id: pack.review_id,
-    checks: [
-      {
-        id: 'once',
-        result: 'pass',
-        reason: 'allow(1) 返回 false，refund.test.mjs 断言通过',
-        evidence: [pack.evidence.refs[command]],
-      },
-    ],
-  });
+  assert.equal(pack.evidence.history[0].exit,0);
+  const end=await restarted('review',{decision:'accepted',review:'allow(1) 返回 false，退款测试通过'});
   assert.equal(end.status, 'accepted');
   assert.match(readFileSync(log, 'utf8'), /# fail 0/);
 });

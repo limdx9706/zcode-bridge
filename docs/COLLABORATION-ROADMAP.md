@@ -1,6 +1,6 @@
 # ZCode Bridge 研发协作
 
-0.16.0 提供独立的 [Bridge Spec](TASK-CONTRACT.md)、[交付审查](REVIEW-PROTOCOL.md)、[精简回执](CONTEXT-OPTIMIZATION.md)和[客户端接入](AGENT-COMPATIBILITY.md)。实现位于 lib/collaboration、lib/presentation、mcp/profiles.mjs 与 skills/zcode-bridge。
+Bridge 提供独立的 [Bridge Spec](TASK-CONTRACT.md)、[交付审查](REVIEW-PROTOCOL.md)、[精简回执](CONTEXT-OPTIMIZATION.md)和[客户端接入](AGENT-COMPATIBILITY.md)。实现位于 lib/collaboration、lib/presentation、mcp/profiles.mjs 与 skills/zcode-bridge。
 
 |阶段|交付与验证|
 |---|---|
@@ -8,7 +8,7 @@
 |P1 回执|历史定位、按需恢复、支付历史回放|
 |P2 方法|任务独立可执行，主 Agent 独立调研与复核|
 |P3 身份|任务与尝试分离，持久化、幂等投递和重启恢复|
-|P4 验收|版本检查、失败与缺证据拦截、返工和依赖放行|
+|P4 验收|执行归属、版本检查、独立审查、返工和依赖放行|
 |P5 适配|跨客户端安装与诊断，按真实版本核对配置|
 |P6 行为验收|在无项目记忆的新客户端用一句退款需求验证调研、派单、等待、识别缺陷、返工、恢复与最终验收|
 

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {workflow, completeEvidence, hold, timing} from '../mcp/workflow.mjs';
 import { taskStore } from '../lib/collaboration/store.mjs';
 import { handleTask } from '../lib/collaboration/service.mjs';
-import {logPath as logPathOf} from '../mcp/test-reports.mjs';
 import {runsHere} from '../mcp/increment.mjs';
 import {waitMaxBudgetMs} from '../lib/execution-wait.mjs';
 import os from 'node:os';
@@ -69,6 +68,7 @@ test('local increments separate existing edits and include source after large do
     if(name==='zcode_wait')return {ok:true,status:'completed'};
     if(name==='zcode_list_devices')return localDevices();
     if(name==='zcode_task_inspect')return {ok:true,evidence:{}};
+    if(name==='zcode_task_submit')write('existing','mixed');
     write('a.md','a'.repeat(9000));write('query.sql',name.repeat(140));
     git('add','a.md','query.sql');git('commit','-qm',name);
     return {task_id:'t',session_id:'sess_local',device:'dev-local',ok:true,operation_id:name};
@@ -80,7 +80,8 @@ test('local increments separate existing edits and include source after large do
   const second=await run('review',{rework:true});
   assert.equal(second.from,first.to);
   assert.deepEqual(second.files,['query.sql']);
-  assert.deepEqual(first.review.files,['a.md','query.sql']);
+  assert.deepEqual(first.overlaps,['existing']);
+  assert.deepEqual(first.review.files,['existing','a.md','query.sql']);
   assert.deepEqual(second.review.files,['query.sql']);
   assert.equal(second.previews[0].text.length,1200);
 });
@@ -101,96 +102,6 @@ test('review waits on the correction and identifies repository unavailable to MC
   assert.deepEqual(r.evidence.edited_paths,['src/x.js']);
 });
 
-// A task whose one test wrote its output to a log. Like desktop events, the
-// event carries neither an exit code nor the output. attest is the route to
-// the record of the task.
-async function loggedTask(root, command, extra = {}) {
-  const store = taskStore(root, 'device');
-  await store.submit(
-    { task_id: 't', session_id: 'sess_fixture-logs', ...extra, contract: {
-      goal: 'fix', facts: ['repro'], scope: 'lib', requirements: ['work'],
-      baseline: { workspace: root, branch: 'main', head: 'abcdef1', dirty: false },
-      tests: [command], checks: [{ id: 'A01', title: 'works' }], ...extra.contract } },
-    async () => ({ operation_id: 'op', inputId: 'cmd-1' }),
-  );
-  const messages = [
-    { info: { id: 'u', role: 'user', metadata: { inputIntent: { sourceCommandId: 'cmd-1' } } } },
-    { info: { id: 'a', role: 'assistant', parentID: 'u' },
-      parts: [{ type: 'tool', tool: 'Bash', state: { status: 'completed', input: { command } } }] },
-  ];
-  const services = { getRun: () => ({ state: 'completed' }), history: async () => ({ messages }) };
-  return { store, services, bridge: { attest: (args) => handleTask(store, 'zcode_task_attest', args, services) } };
-}
-
-test('a Vite build that prints its time in minutes is read as passed from its log',async t=>{
-  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'vite-'));
-  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
-  const log=path.join(cwd,'build.log'), command='npm run build > '+log+' 2>&1';
-  const {store,services,bridge}=await loggedTask(cwd,command);
-  fs.writeFileSync(log,'✓ 5497 modules transformed.\n✓ built in 1m\nEXIT=0\n');
-  const first=await handleTask(store,'zcode_task_inspect',{task_id:'t',view:'evidence'},services);
-  assert.equal(first.status,'evidence_incomplete');
-  const result=await completeEvidence(bridge,first,{operation_id:'op'});
-  assert.equal(result.status,'ready_for_review');
-  assert.deepEqual(result.evidence.missing,[]);
-  assert.match(result.evidence.refs[command],/^log_/);
-  assert.equal(result.evidence.test_reports[0].result,'passed');
-  assert.equal(store.get('t').attested[command].ref,result.evidence.refs[command]);
-  assert.notEqual(result.review_id,first.review_id);
-  // A hub without the route names the version it needs.
-  const old=await completeEvidence({attest:async()=>({ok:false,error:'hub-upgrade-required',requiredHubVersion:'0.17.3',
-    message:'hub 版本过旧，不支持 测试日志登记；升级 hub 后重试'})},first,{operation_id:'op'});
-  assert.equal(old.error,'hub-upgrade-required');
-  assert.equal(old.requiredHubVersion,'0.17.3');
-  assert.equal(old.next_action,'upgrade_hub');
-  assert.equal(old.task_id,'t');
-});
-
-test('a redirected test is read from its log, a later source edit makes it stale, the record settles the review',async t=>{
-  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'logs-'));
-  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
-  const git=(...args)=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.org',...args],{cwd,encoding:'utf8'}).trim();
-  const write=(f,s)=>fs.writeFileSync(path.join(cwd,f),s);
-  const log=path.join(cwd,'full.log'), command='mvn -o test > '+log+' 2>&1';
-  git('init','-q');
-  write('service.js','old');
-  git('add','.');git('commit','-qm','start');
-  const baseline={workspace:cwd,branch:git('branch','--show-current'),head:git('rev-parse','HEAD'),dirty:false};
-  const {store,services,bridge:record}=await loggedTask(cwd,command,{contract:{baseline}});
-  const started=store.get('t').created_at;
-  const pack=()=>handleTask(store,'zcode_task_inspect',{task_id:'t',view:'evidence'},services);
-  const writeLog=(body,at)=>{fs.writeFileSync(log,body);fs.utimesSync(log,at,at)};
-  const bridge={...record,async call(name,args){
-    if(name==='zcode_list_devices')return localDevices();
-    if(name==='zcode_task_submit')return {ok:true,task_id:'t',session_id:'sess_fixture-logs',device:'dev-local',operation_id:'op',status:'running'};
-    if(name==='zcode_wait')return {ok:true,status:'completed'};
-    // The test wrote its log, then the implementer changed the source.
-    writeLog('[INFO] Tests run: 94, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n',new Date(started+1000));
-    write('service.js','new');
-    git('add','service.js');git('commit','-qm','work');
-    const laterEdit=new Date(started+6000);
-    fs.utimesSync(path.join(cwd,'service.js'),laterEdit,laterEdit);
-    return pack();
-  }};
-  const first=await workflow(bridge,'zcode_task_submit',{task_id:'t',contract:{baseline}},{ready:true});
-  assert.deepEqual(first.evidence.increment.files,['service.js','full.log']);
-  assert.equal(first.evidence.test_reports[0].stale,true);
-  assert.deepEqual(first.evidence.missing,['test:'+command]);
-  // A newer log describes the current source.
-  writeLog('[INFO] Tests run: 94, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n',new Date(started+20000));
-  const fresh=await completeEvidence(bridge,await pack(),{operation_id:'op'});
-  assert.equal(fresh.status,'ready_for_review');
-  assert.deepEqual(fresh.evidence.missing,[]);
-  const ref=fresh.evidence.refs[command];
-  assert.match(ref,/^log_/);
-  assert.deepEqual(fresh.evidence.test_reports[0].summary.slice(-1),['[INFO] BUILD SUCCESS']);
-  assert.equal(store.get('t').attested[command].ref,ref);
-  // The review cites the ref the receipt lists, from any process.
-  const accepted=await handleTask(store,'zcode_task_review',{task_id:'t',review_id:fresh.review_id,decision:'accepted',
-    checks:[{id:'A01',result:'pass',reason:'read the diff',evidence:[ref]}]},services);
-  assert.equal(accepted.status,'accepted');
-  assert.equal(logPathOf(command),log);
-});
 test('runsHere knows a device by the names its own host gave it',async()=>{
   const host=os.hostname();
   const hub=devices=>({selectedTransport:()=>'hub',async call(){return {ok:true,devices}}});

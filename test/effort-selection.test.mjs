@@ -65,16 +65,14 @@ test('a dispatch carries the thinking level it names, with its model or for the 
   assert.ok(current, JSON.stringify(catalog).slice(0, 300));
   const sends = () => stack.state.commands.filter((row) => row?.type === 'sendText');
   const session_id = 'sess_fixture-a';
-  const contract = { goal: 'QA_174', facts: 'fixture', requirements: 'verify', scope: 'workspace', tests: 'npm test',
-    baseline: { workspace: '/tmp/fixture-workspace', head: 'ffffff1', branch: 'main', dirty: false }, checks: [{ id: 'A01', title: 'verify' }] };
+  const contract={task:'QA_174',self_test:'verify',acceptance:'model selection',baseline:{workspace:'/tmp/fixture-workspace'}};
   const first = await tool('zcode_task_submit', { session_id, task_id: 'EFFORT1', model: model.id, effort: model.efforts[0], contract });
   assert.equal(first.ok, true, JSON.stringify(first).slice(0, 300));
   assert.deepEqual([first.model, first.effort], [model.id, model.efforts[0]]);
   assert.deepEqual(sends().at(-1).payload.modelSelection,
     { providerId: model.provider, modelId: model.model, options: { reasoningLevel: model.efforts[0] } });
-  const waived = await tool('zcode_task_review', { task_id: 'EFFORT1', review_id: first.review_id, decision: 'accepted',
-    checks: [{ id: 'A01', result: 'skip', reason: 'fixture has no repo', authorization: 'fixture owner explicitly waives A01' }] });
-  assert.equal(waived.status, 'accepted', JSON.stringify(waived).slice(0, 300));
+  const accepted=await tool('zcode_task_review',{task_id:'EFFORT1',decision:'accepted',review:'Verified model selection.'});
+  assert.equal(accepted.status,'accepted',JSON.stringify(accepted).slice(0,300));
   const second = await tool('zcode_task_submit', { session_id, task_id: 'EFFORT2', effort: current.efforts[0], contract });
   assert.equal(second.ok, true, JSON.stringify(second).slice(0, 300));
   assert.equal(second.effort, current.efforts[0]);

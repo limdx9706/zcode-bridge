@@ -49,9 +49,9 @@ zcode-bridge doctor --client codex --transport hub
 | 工具 | 用法 |
 |---|---|
 | `zcode_task_inspect` | 用 view 选择 status、devices、sessions、models、history、goal、list、wait、probe、contract、evidence、execution、reconcile、recall 或 metrics |
-| `zcode_task_submit` | 唯一派发入口，传 task_id、session_id 和 contract（goal、intent、facts、baseline、approach、requirements、plan、tests、checks）。可选 model 和 effort 选择本次执行的模型与思考档位，值取 view=models；可选 goal=true 使用原生目标，渲染后最多 4000 字符，模型与档位沿用会话 |
+| `zcode_task_submit` | 唯一派发入口，传 task_id、session_id 和 contract（baseline、task、self_test、acceptance）。可选 model 和 effort 选择本次执行的模型与思考档位，值取 view=models；可选 goal=true 使用原生目标，渲染后最多 4000 字符，模型与档位沿用会话 |
 | `zcode_resolve_interaction` | 处理 input_required，再续等同一句柄 |
-| `zcode_task_review` | 按验收项的 id 提交判断和理由，Bridge 自动关联版本、测试和已打开的执行记录。changes_requested 加 rework=true 直接派发修复并等待 |
+| `zcode_task_review` | 用 review 写明独立审查结论，Bridge 自动绑定本轮执行。changes_requested 加 fix 和 rework=true 直接派发修复并等待 |
 | `zcode_stop_session` | 停止指定会话的前台执行 |
 
 选择设备用 device_ref，多窗口时指定完整 device_sid。用 list 恢复任务，用 history 查会话。投递回执不确定时用回执里的 reconcile 参数（session_id 与 command_id）对账。完成后直接审查回执中的 evidence，再用 execution 和 ref 取具体输出。验收通过才推进依赖阶段。主 Agent 核对 evidence.increment、本轮执行和测试，按[验收协议](docs/REVIEW-PROTOCOL.md)补查。缺陷明确时用 changes_requested 和 rework=true 直接派发修复并等待。

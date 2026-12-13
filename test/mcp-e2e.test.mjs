@@ -66,8 +66,7 @@ test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
   assert.ok(tools.includes('zcode_task_submit'));
   const stage={session_id:'sess_fixture-a',task_id:'E2E1',contract:{
-    goal:'QA_060',facts:'fixture',requirements:'verify',tests:'npm test',scope:'workspace',
-    baseline:{workspace:'/tmp/fixture-workspace',head:'ffffff1',branch:'main',dirty:false},checks:[{id:'A01',title:'verify'}]}};
+    task:'QA_060',self_test:'verify',acceptance:'review response',baseline:{workspace:'/tmp/fixture-workspace'}}};
   const invoke = async (name, args) => {
     const row = await call('tools/call', { name, arguments: args });
     assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)} ${stderr.slice(-300)}`);
@@ -98,12 +97,11 @@ test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
 
   const inspection=await invoke('zcode_task_inspect',{task_id:'E2E1',view:'evidence'});
-  assert.equal(inspection.status,'evidence_incomplete');
+  assert.equal(inspection.status,'ready_for_review');
   const blocked=await call('tools/call',{name:'zcode_task_submit',arguments:{...stage,task_id:'E2E2'}});
   assert.equal(JSON.parse(blocked.result.content[0].text).error,'review-required');
-  const waiver=await invoke('zcode_task_review',{task_id:'E2E1',review_id:inspection.review_id,
-    decision:'accepted',checks:[{id:'A01',result:'skip',reason:'fixture has no repo',authorization:'fixture owner explicitly waives A01'}]});
-  assert.deepEqual(waiver.unverified,['A01']);
+  const accepted=await invoke('zcode_task_review',{task_id:'E2E1',decision:'accepted',review:'Verified the reply and single delivery.'});
+  assert.equal(accepted.status,'accepted');
   // R29-4：对账工具走同一真实 stdio MCP → hub /reconcile 路由 → 服务只读对账
   const recRow = await call('tools/call', { name: 'zcode_task_inspect', arguments: {view:'reconcile', session_id: 'sess_fixture-a', command_id: '3f1c2a4e-5b6d-4a8c-9e0f-1a2b3c4d5e6f' } });
   assert.ok(recRow.result, `zcode_reconcile_send 无 result：${JSON.stringify(recRow).slice(0, 300)}`);
