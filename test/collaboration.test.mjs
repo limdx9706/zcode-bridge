@@ -556,7 +556,21 @@ test('a write outside the project preserves tool results and local reports, incl
   assert.deepEqual(result(shell('echo ok > "D:\\notes\\report.log"')).missing, []);
   assert.equal(result(shell('echo changed > "c:\\WORK\\app\\src\\fee.js"')).missing.length, 2);
 });
-import {evidenceFor, ranTest} from '../lib/collaboration/evidence.mjs';
+test('lint summaries with zero problems read as passed and counted problems as failed', () => {
+  const passed = ['0 problems, 0 errors, 0 warnings', '✖ 0 problems', 'Found 0 errors.', '35 passed, 0 failed'];
+  const failed = ['✖ 2 problems (2 errors, 0 warnings)', 'Found 3 errors.'];
+  for (const line of passed) {
+    assert.equal(FAILED_TEST.test(line), false, line);
+    assert.ok(PASSED_TEST.test(line), line);
+  }
+  for (const line of failed) {
+    assert.equal(PASSED_TEST.test(line), false, line);
+    assert.ok(FAILED_TEST.test(line), line);
+  }
+  assert.equal(PASSED_TEST.test('eslint ok'), false);
+  assert.equal(FAILED_TEST.test('eslint ok'), false);
+});
+import {evidenceFor, ranTest, FAILED_TEST, PASSED_TEST} from '../lib/collaboration/evidence.mjs';
 test('only commands that change the project invalidate earlier test results', () => {
   const task = { task_id:'T', command_id:'x', workspace, contract: { ...contract,
     tests: ['npm test', 'npm run build'], baseline: { ...contract.baseline, repository: workspace + '/app' },
