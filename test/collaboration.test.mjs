@@ -557,6 +557,66 @@ test('a write outside the project preserves tool results and local reports, incl
   assert.equal(result(shell('echo changed > "c:\\WORK\\app\\src\\fee.js"')).missing.length, 2);
 });
 import {evidenceFor, ranTest} from '../lib/collaboration/evidence.mjs';
+test('only commands that change the project invalidate earlier test results', () => {
+  const task = { task_id:'T', command_id:'x', workspace, contract: { ...contract,
+    tests: ['npm test', 'npm run build'], baseline: { ...contract.baseline, repository: workspace + '/app' },
+  } };
+  const missing = (after) => evidenceFor(task, {messages:[
+    {info:{id:'u',role:'user',metadata:{inputIntent:{sourceCommandId:'x'}}}},
+    {info:{id:'a',role:'assistant',parentID:'u'}, parts:[
+      {type:'tool',tool:'Bash',state:{status:'completed',input:{command:'npm test'},output:'# fail 0'}},
+      {type:'tool',tool:'Bash',state:{status:'completed',input:{command:'npm run build'},output:'BUILD SUCCESSFUL'}},
+      {type:'tool',tool:'Bash',state:{status:'completed',input:{command:after},output:''}},
+    ]},
+  ]}).missing;
+  const app = 'cd ' + workspace + '/app && ';
+  const kept = [
+    'cat /tmp/city-admin-front-10c6c-eslint.log',
+    app + 'git status --short && git log -2 --oneline && git diff -w --exit-code f82e4431 -- src/fee.js',
+    app + "sed -n 9,22p README.md && python3 - <<'PY'\nimport re\nif len(re.findall('x', s)) > 0:\n    print('eslint --fix prettier --write')\nPY",
+    app + "awk '$3 > 5' src/fee.js",
+    'echo eslint=0; cat notes.md | grep -c prettier',
+    app + 'cat x | tee /tmp/out.log',
+    app + 'sed -n 1,5p src/fee.js',
+    app + 'git stash list | head -3',
+    app + 'git add src/fee.js && git commit -m "fix: lint" && git stash show -p',
+    app + 'npx eslint --no-color --format compact src/fee.js > /tmp/eslint.log 2>&1',
+    app + 'npx prettier --check src',
+    app + 'python3 /tmp/build.js && ls -l /tmp/out',
+    'echo x > "/home/user/My Notes/log.txt"',
+  ];
+  for (const cmd of kept) assert.deepEqual(missing(cmd), [], cmd);
+  const changed = [
+    app + 'npx eslint --fix src/fee.js',
+    app + 'npx -y prettier@3.2 --write src',
+    app + './node_modules/.bin/prettier --write src',
+    app + 'yarn prettier --write src',
+    app + 'gofmt -w src/main.go',
+    app + 'rustfmt src/lib.rs',
+    app + 'black src',
+    app + 'dart format lib',
+    app + 'cat x | tee src/out.js',
+    app + "sed -i 's/a/b/' src/fee.js",
+    app + 'perl -pi -e s/a/b/ src/fee.js',
+    app + "find src -name '*.js' -exec sed -i s/a/b/ {} +",
+    app + 'npm install',
+    app + 'pnpm add left-pad',
+    app + 'pip install -r requirements.txt',
+    app + 'uv pip install requests',
+    app + 'go get ./...',
+    app + 'git checkout -- src/fee.js',
+    app + 'git switch other',
+    app + 'git stash',
+    app + 'git stash pop',
+    app + 'git commit --amend',
+    app + 'git -C ' + workspace + '/app restore src/fee.js',
+    app + 'node tool.js --write',
+    app + 'python3 tool.py --fix',
+    'sudo sed -i s/a/b/ src/fee.js',
+    app + 'echo x > "src/my file.js"',
+  ];
+  for (const cmd of changed) assert.deepEqual(missing(cmd), ['test:npm test','test:npm run build'], cmd);
+});
 import {dispatchText, missing} from '../lib/collaboration/contract.mjs';
 
 test('high risk contracts carry the design, and the plan reaches the implementer whole',()=>{
