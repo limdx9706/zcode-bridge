@@ -531,12 +531,25 @@ test('a write outside the project preserves tool results and local reports, incl
   assert.deepEqual(result(memory).missing, []);
   assert.ok(result(memory, '# fail 1').failed['npm test']);
   assert.deepEqual(result(shell('echo ok >> "/home/user/My Notes/log.txt"')).missing, []);
+  const scripts = workspace + '/browser scripts';
+  const generate = 'cd "' + scripts + '" && cat >> helper.js';
+  assert.deepEqual(result(shell(generate + " <<'END'\nconst x = 1\nEND")).missing, []);
+  assert.deepEqual(result(shell('git stash list | head -3')).missing, []);
+  assert.deepEqual(result(shell('git stash show -p')).missing, []);
+  assert.deepEqual(result(shell('echo log > "' + scripts + '/result.log"')).missing, []);
+  assert.deepEqual(result(shell('cd ' + workspace + '/browser && cat > script.js')).missing, []);
   assert.deepEqual(result({type:'tool',tool:'Write',state:{input:{file_path:'/home/user/.cache/diag.js'}}}).missing, []);
   for (const cmd of [
     'echo changed > ' + workspace + '/app/src/fee.js',
     'echo ok > /home/user/log && echo changed > src/fee.js',
     'echo changed > "$target"',
     'echo ok > /home/user/log && git restore src/fee.js',
+    'cd ' + workspace + '/app && cat > src/fee.js',
+    'cd "' + scripts + '" && cat > ../app/src/fee.js',
+    generate + ' && cd ../app && cat > src/fee.js',
+    'cd "$target" && cat > result.js',
+    'git stash pop',
+    'git stash list && git stash apply',
   ]) assert.deepEqual(result(shell(cmd)).missing, ['test:npm test','test:npm run build'], cmd);
   task.contract.baseline = {workspace:'C:\\work\\app'};
   task.workspace = task.contract.baseline.workspace;
