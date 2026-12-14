@@ -28,7 +28,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
   if(!['strict','guided','off'].includes(policy))throw Error('invalid policy');
   let host={};
   const probes=new Map();
-  const check=()=>readiness(host,'0.18.1',bridge.selectedTransport?.());
+  const check=()=>readiness(host,'0.18.2',bridge.selectedTransport?.());
   let tasksNegotiated = false;
   let tasksAdapter = null;
   const ensureAdapter = () => (tasksAdapter ??= createTasksAdapter({
@@ -55,7 +55,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
     if (method === 'initialize') {
       host=params?.clientInfo??{};
       result = { protocolVersion: SUPPORTED.includes(params?.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
-        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.18.1' },
+        capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.18.2' },
         // 跨工具工作流（send→wait→不轮询）。Codex 会注入到每个工具的 description；其他客户端按协议读取。
         instructions: instructions(profile) };
       // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions
@@ -148,7 +148,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
           await bridge.call(name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);
         if(name==='zcode_task_inspect'&&args.view==='evidence'&&raw?.ok&&raw.task_id)
           raw=await completeEvidence(bridge,raw,args);
-        if(name==='zcode_status')raw={...raw,readiness:check().report(),version:'0.18.1',profile,policy,transport:bridge.selectedTransport?.()??raw.transport,tasksNegotiated};
+        if(name==='zcode_status')raw={...raw,readiness:check().report(),version:'0.18.2',profile,policy,transport:bridge.selectedTransport?.()??raw.transport,tasksNegotiated};
         if(paged)raw=historyPage(raw,{...selectors,limit:args.limit});
         raw=reviews.observe(raw,args,detail);
         const action=nextAction(raw);
