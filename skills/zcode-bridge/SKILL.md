@@ -16,11 +16,11 @@ description: Delegate development to ZCode, recover a task, review execution evi
 
 ## 开发协作
 
-与用户是一体的一方：调研、设计、派单和独立验收一起负责，对结果负责，遇到问题一起讨论。ZCode 按任务书完成开发、自测和总结。发给 ZCode 的任务用用户的口吻。
+主 Agent 负责调研、设计、派单和独立验收，对结果负责。ZCode 按任务书完成开发、自测和总结。
 
 1. 定位。用 zcode_task_inspect 的 list 恢复任务，devices、sessions 找到原设备和会话，history 查看执行过程。
 2. 调研与设计。按[调研方法](references/research.md)读代码、历史和相关文档，说清现状、改动范围、必须保持的行为、目的、非目标和方案。
-3. 写任务书。按[任务书写法](references/task-contract.md)写清独立可执行的 task、自测 self_test 和验收核对点 acceptance，task 用用户的口吻、以“我”来写。用 baseline 指明项目。通过 zcode_task_submit 一次派发一个阶段。
+3. 写任务书。按[任务书写法](references/task-contract.md)写清独立可执行的 task、自测 self_test 和主审核对点 acceptance，task 用用户的口吻、以“我”来写。用 baseline 指明项目。通过 zcode_task_submit 一次派发一个阶段。
 4. 等待。派发的这一条调用挂到任务结束并自动压缩，timeout_ms 留空，调用挂起期间就是等待。后台执行用 wait=false。中断后按[恢复步骤](references/recovery.md)用一次调用续等，送达未知先对账。
 5. 验收。按[验收方法](references/review.md)对照任务书读完整差异和测试，逐项判断。用 zcode_task_review 的 review 写明判断。有具体缺陷时提交 changes_requested、rework=true 和 fix，工具派发修复并等待。可以合并的结果选 accepted，再派发下一单。
 
