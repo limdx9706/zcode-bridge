@@ -42,7 +42,7 @@ zcode-bridge doctor --client codex --transport hub
 
 ## 研发协作
 
-默认配置 `collaboration` 提供 5 个工具和一套随插件安装的工作方法。主 Agent 调研代码、历史和边界，比较方案，写出含目的、非目标、行为要求和实施计划的任务书。ZCode 按计划开发、自测和总结，主 Agent 对照任务书审查完整差异和测试后决定是否通过。
+默认配置 `collaboration` 提供 5 个工具和一套随插件安装的工作方法。主 Agent 调研代码、历史和边界，比较方案，写出含目的、非目标、行为要求和实施计划的任务书。ZCode 按计划开发、自测和总结，主 Agent 对照任务书审查完整差异、测试断言和实际输出，按疑点追查执行记录。换阶段和交付前从原始分工反查各项行为是否落实。
 
 派单的这一条调用挂到任务结束并返回审查材料，`timeout_ms` 留空，调用挂起期间就是等待。后台派单用 `wait=false`。续等用 `zcode_task_inspect(view=wait, task_id=...)`，同样一次挂到结束。等待模式下保存本轮记录后自动请求压缩，测试失败也触发，同会话后续任务在压缩期间排队。单次可传 `auto_compact=false`。全局默认值用 `ZCODE_WAIT_DEFAULT` 和 `ZCODE_AUTO_COMPACT` 设置为 true 或 false。
 

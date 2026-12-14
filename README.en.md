@@ -31,7 +31,7 @@ The plugin ships its working method in the MCP instructions, the tool descriptio
 1. Use `zcode_task_inspect` with view=list to recover work, with view=devices and view=sessions to find the target.
 2. Call `zcode_task_submit` once per stage with contract fields baseline, task, self_test and acceptance. The optional model and effort select the model and the thinking level of the run, with values from view=models. The optional goal=true runs it as a native Goal, with the model and thinking level of the session.
 3. Submit holds the call until the result and returns evidence.increment, execution history, output excerpts and gaps. That call is the whole wait: leave timeout_ms unset. Use wait=false for background work and resume with zcode_task_inspect(view=wait, task_id) in one call. Automatic compaction follows evidence capture.
-4. Read the full changes, inspect the execution history and verify the tests against the delivered behavior. Record the judgment in review via zcode_task_review. Choose accepted to proceed or changes_requested with a concrete fix and rework=true to send the correction and wait.
+4. Verify changes, assertions and outputs, tracing execution for concrete questions. At handoff check every original outcome against the final implementation. Record the judgment in review via zcode_task_review. Choose accepted to proceed or changes_requested with a concrete fix and rework=true to send the correction and wait.
 
 The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).
 
