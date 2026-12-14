@@ -35,6 +35,16 @@ The plugin ships its working method in the MCP instructions, the tool descriptio
 
 The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).
 
+### Releasing a version
+
+The version string lives in `package.json`, `package-lock.json`, `bin/zcode-remote.mjs`, `hub/server.mjs`, `mcp/server.mjs` and `test/setup.test.mjs`. After the change is on main, push a matching tag:
+
+```sh
+git tag v0.18.3 <commit> && git push origin refs/tags/v0.18.3
+```
+
+GitHub Actions (`.github/workflows/npm-publish.yml`) checks that the tag matches the package version and belongs to main, runs the installation tests, and publishes through npm trusted publishing. Clients pick up the release on their next MCP launch through `npx zcode-bridge@latest`. Deploy the Hub separately with `zcode-bridge upgrade --yes`.
+
 ### Upgrading the hub
 
 A protocol-compatible desktop upgrade (e.g. 4.1.x → 4.2.x) needs no hub change — the hub reconnects automatically once the desktop is back (watch `upstream.lastLostAt/lastError/reconnectAttempts/nextRetryAt` on `/v1/status`). When a protocol upgrade is required:

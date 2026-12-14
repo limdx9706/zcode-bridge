@@ -124,6 +124,16 @@ node bin/zcode-remote.mjs upgrade --yes            # 部署：目标校验 → S
 - `sess_…` 是桌面对话 ID，可直接读取；独立 `zcode-executor` 的 `x_…` 是它自己的本地任务登记 ID。
 - 协议兼容性按桌面版本自动检测：`zcode_task_inspect` 的 status 与 devices 回执带 `compatibility`（supported / unverified / unsupported / unknown；表见 `lib/compat.mjs`，当前 4.1 与 4.2 为 supported）。非兼容时的处理流程：先 `node bin/zcode-remote.mjs upgrade --check` 看本地是否有可部署更新，再决定升级 hub 还是等协议包更新。跨平台 Chrome 路径分支经离线检查，真实桌面登录与对话验收在 Intel Mac / macOS 15 完成。
 
+## 版本发布
+
+版本号同时写在 `package.json`、`package-lock.json`、`bin/zcode-remote.mjs`、`hub/server.mjs`、`mcp/server.mjs` 和 `test/setup.test.mjs`。改动推送到 main 后，推送同版本标签即可发布：
+
+```sh
+git tag v0.18.3 <提交> && git push origin refs/tags/v0.18.3
+```
+
+GitHub Actions（`.github/workflows/npm-publish.yml`）会校验标签与版本号一致、该提交属于 main、运行安装测试，再通过 npm 可信发布自动上传。客户端下次启动 MCP 时由 `npx zcode-bridge@latest` 获取新版。Hub 用 `zcode-bridge upgrade --yes` 单独部署。
+
 ## 开发与许可证
 
 ```sh
