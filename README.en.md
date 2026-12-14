@@ -26,7 +26,7 @@ Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, 
 
 ## Review workflow
 
-The plugin ships its working method in the MCP instructions, the tool descriptions and the installed skill. The lead agent researches the repository, compares approaches and writes a contract with intent, non-goals, requirements and a plan. ZCode implements, tests and summarizes. The lead agent reviews the full diff and the tests against the contract.
+The plugin ships its working method in the MCP instructions, the tool descriptions and the installed skill. The agent works as one party with the user and discusses open problems together. It researches the repository, compares approaches and writes a contract with intent, non-goals, requirements and a plan, with the task text in the voice of the user. ZCode implements, tests and summarizes. The full diff and the tests are reviewed against the contract.
 
 1. Use `zcode_task_inspect` with view=list to recover work, with view=devices and view=sessions to find the target.
 2. Call `zcode_task_submit` once per stage with contract fields baseline, task, self_test and acceptance. The optional model and effort select the model and the thinking level of the run, with values from view=models. The optional goal=true runs it as a native Goal, with the model and thinking level of the session.
