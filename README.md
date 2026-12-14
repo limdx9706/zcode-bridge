@@ -14,15 +14,15 @@
 
 ## 安装与登录
 
-需要 Node.js 22 或更新版本、已开启 Web 远程控制的 ZCode 桌面端，以及 Chrome。源码在 [GitHub](https://github.com/limdx9706/zcode-bridge)（AGPL-3.0），没有运行时 npm 依赖：克隆后可直接运行 `node bin/zcode-remote.mjs`，也可打包安装：
+需要 Node.js 22 或更新版本、已开启 Web 远程控制的 ZCode 桌面端，以及 Chrome。源码在 [GitHub](https://github.com/limdx9706/zcode-bridge)（AGPL-3.0）。
 
 ```sh
-git clone https://github.com/limdx9706/zcode-bridge.git
-cd zcode-bridge
-npm pack && npm install --global ./zcode-bridge-*.tgz
+npm install --global zcode-bridge@latest
 zcode-bridge login --link '<从 ZCode 桌面端复制的官方远控链接>'
 zcode-bridge status --transport direct
 ```
+
+通过 npm 安装后，setup 和 mcp-config 生成 `npx -y zcode-bridge@latest mcp` 启动配置。每次启动 MCP 时由 npm 解析 latest，运行中的任务沿用启动版本。宿主需要能找到 Node.js 和 npx。更新全局 CLI 和 Skill 时重新执行安装与 setup。源码版配置直接运行当前检出版本。Hub 单独部署。
 
 login 会打开专用 Chrome profile 完成官方登录并保存登录态，不读取日常浏览器资料。macOS、Linux、Windows 有 Chrome 默认路径发现；自定义安装用 `--chrome <可执行文件路径>` 或 `ZCODE_CHROME`。远控链接变化时再次执行 `login --link '<新链接>'`。
 

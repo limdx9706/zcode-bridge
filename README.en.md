@@ -2,15 +2,15 @@
 
 A portable CLI and stdio MCP server for existing ZCode desktop conversations. Use the official relay directly, or share one connection through a self-hosted hub. Requires Node.js 22+, desktop Web Remote Control, and Chrome for sign-in.
 
-## Install from the source package
+## Install from npm
 
 ```sh
-git clone https://github.com/limdx9706/zcode-bridge.git
-cd zcode-bridge
-npm pack && npm install --global ./zcode-bridge-*.tgz
+npm install --global zcode-bridge@latest
 zcode-bridge login --link '<official desktop remote-control URL>'
 zcode-bridge mcp-config --transport direct
 ```
+
+After npm installation, setup and mcp-config use `npx -y zcode-bridge@latest mcp`. Each MCP launch resolves latest. Keep Node.js and npx on the host PATH. Repeat installation and setup to refresh the global CLI and Skill. Source checkouts launch their own code. Deploy the Hub separately.
 
 ### For AI agents
 

@@ -15,7 +15,25 @@ import { availableClients, selectClient, previewSetup, applySetup } from '../lib
 import { checkClient } from '../lib/integration/doctor.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.18.0';
+const VERSION = '0.18.1';
+// npm 安装使用发布通道，源码工作区直接启动当前检出版本。
+function mcpLaunch(args) {
+  const bin = fileURLToPath(import.meta.url);
+  const installed = path.basename(path.resolve(path.dirname(bin), '../..')) === 'node_modules';
+  const options = ['mcp', '--transport', args.transport || 'auto',
+    ...(args.profile ? ['--profile', args.profile] : []),
+    ...(args.policy ? ['--policy', args.policy] : []),
+    ...(args.device !== undefined ? ['--device', args.device] : [])];
+  if (!installed) return { command: process.execPath, args: [bin, ...options] };
+  const latest = ['-y', 'zcode-bridge@latest', ...options];
+  if (process.platform === 'win32') {
+    const npx = path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npx-cli.js');
+    if (!fs.existsSync(npx)) reject('npx-not-found', '请安装包含 npm 的 Node.js 22 或更新版本');
+    return { command: process.execPath, args: [npx, ...latest] };
+  }
+  return { command: 'npx', args: latest };
+}
+
 const HELP = {
   models: 'models [--device 设备ID] [--transport auto|direct|hub]\n列出所选桌面当前模型的 provider/model 标识与思考等级。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--device 设备ID] [--transport auto|direct|hub]\n在所选设备创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
@@ -205,9 +223,7 @@ async function main() {
   if (command === 'setup') {
     if (args.profile && !['full', 'collaboration', 'minimal', 'readonly'].includes(args.profile)) reject('invalid-arguments', 'invalid profile');
     if (args.policy && !['strict', 'guided', 'off'].includes(args.policy)) reject('invalid-arguments', 'invalid policy');
-    const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto',
-      ...(args.profile ? ['--profile', args.profile] : []), ...(args.policy ? ['--policy', args.policy] : []),
-      ...(args.device !== undefined ? ['--device', args.device] : [])];
+    const { command: launcher, args: cliArgs } = mcpLaunch(args);
     const env = { ZCODE_REMOTE_HOME: home() };
     const sourceDir = fileURLToPath(new URL('../skills/zcode-bridge', import.meta.url));
     let client = args.client;
@@ -220,7 +236,7 @@ async function main() {
       client = chosen.client;
     }
     if (!CLIENTS.includes(client)) reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一`);
-    const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env, sourceDir };
+    const fields = { client, command: launcher, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env, sourceDir };
     const outcome = args['dry-run'] ? previewSetup(fields) : applySetup(fields);
     emit({ ok: true, command, ...outcome, env });
     return;
@@ -229,9 +245,7 @@ async function main() {
     if (args.client && !CLIENTS.includes(args.client)) reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一`);
     if (args.profile && !['full', 'collaboration', 'minimal', 'readonly'].includes(args.profile)) reject('invalid-arguments', 'invalid profile');
     if (args.policy && !['strict', 'guided', 'off'].includes(args.policy)) reject('invalid-arguments', 'invalid policy');
-    const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto',
-      ...(args.profile ? ['--profile', args.profile] : []), ...(args.policy ? ['--policy', args.policy] : []),
-      ...(args.device !== undefined ? ['--device', args.device] : [])];
+    const { command: launcher, args: cliArgs } = mcpLaunch(args);
     const env = { ...process.env, ZCODE_REMOTE_HOME: home() };
     const sourceDir = fileURLToPath(new URL('../skills/zcode-bridge', import.meta.url));
     const targets = args.client ? [args.client]
@@ -242,7 +256,7 @@ async function main() {
       return;
     }
     const checks = [];
-    for (const client of targets) checks.push(await checkClient({ client, command: process.execPath, args: cliArgs,
+    for (const client of targets) checks.push(await checkClient({ client, command: launcher, args: cliArgs,
       timeoutMs: waitMaxBudgetMs()+60000, env, sourceDir, homeDir: os.homedir() }));
     const ok = checks.every(item => item.ok);
     emit({ ok, command, checks, ...(ok ? {} : { hint: '按 checks[].config.differences、skill.files[].status 与 mcp.error 定位偏差' }) });
@@ -260,9 +274,7 @@ async function main() {
     // R20-G：--device 是启动 args 的真实一部分；ZCODE_REMOTE_HOME 真实写入 env（保留用户其他 env 键）
     if(args.profile&&!['full','collaboration','minimal','readonly'].includes(args.profile))reject('invalid-arguments','invalid profile');
     if(args.policy&&!['strict','guided','off'].includes(args.policy))reject('invalid-arguments','invalid policy');
-    const cliArgs = [fileURLToPath(import.meta.url), 'mcp', '--transport', args.transport || 'auto',
-      ...(args.profile?['--profile',args.profile]:[]),...(args.policy?['--policy',args.policy]:[]),
-      ...(args.device !== undefined ? ['--device', args.device] : [])];
+    const { command: launcher, args: cliArgs } = mcpLaunch(args);
     const env = { ZCODE_REMOTE_HOME: home() };
     // P4：--client 指定客户端（可加 --apply 直接写入）；不带 --client 保持原有 --format 打印模式
     if (args.client !== undefined || args.apply) {
@@ -270,7 +282,7 @@ async function main() {
       if (!client || !CLIENTS.includes(client)) {
         reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一${args.apply ? '（--apply 需要指定客户端）' : ''}`);
       }
-      const fields = { client, command: process.execPath, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env };
+      const fields = { client, command: launcher, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env };
       if (args.apply) {
         const applied = applyMcpConfig(fields);
         // skill 随 --apply 一起装（cursor/gemini-cli 没有统一 skill 目录，只装 MCP）
@@ -286,10 +298,10 @@ async function main() {
     if (args.format === 'toml') {
       const quoted = value => JSON.stringify(value);
       const envLines = Object.entries(env).map(([key, value]) => `${key} = ${quoted(value)}`).join('\n');
-      process.stdout.write(`[mcp_servers.zcode_bridge]\ncommand = ${quoted(process.execPath)}\nargs = ${JSON.stringify(cliArgs)}\n[mcp_servers.zcode_bridge.env]\n${envLines}\n`);
+      process.stdout.write(`[mcp_servers.zcode_bridge]\ncommand = ${quoted(launcher)}\nargs = ${JSON.stringify(cliArgs)}\n[mcp_servers.zcode_bridge.env]\n${envLines}\n`);
     } else {
       if (args.format && args.format !== 'json') reject('invalid-arguments', 'format 必须为 json / toml');
-      emit({ mcpServers: { zcode_bridge: { command: process.execPath, args: cliArgs, env } } });
+      emit({ mcpServers: { zcode_bridge: { command: launcher, args: cliArgs, env } } });
     }
     return;
   }
