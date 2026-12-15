@@ -22,6 +22,8 @@ zcode-bridge setup --client codex --transport hub
 zcode-bridge doctor --client codex --transport hub
 ```
 
+Pair each Hub client separately and reload it. For clients sharing a token, pair each again once. A new task accepted with an explicit device sets that credential’s persistent default. Reads and rework preserve it. Existing tasks follow their original device. Specify the device for duplicate task IDs. Instance selection and device environment overrides take precedence.
+
 Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, configure the host for at least 10860 seconds and declare the effective limit via ZCODE_CLIENT_TIMEOUT_MS. Reload, check status and tools, then call zcode_task_inspect(view=probe, timeout_ms=1000) and confirm the returned ref with view=probe. Record the observed duration separately from the configured three-hour budget. Diagnose and repair constraints before reporting limitations.
 
 ## Review workflow

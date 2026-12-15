@@ -28,8 +28,13 @@ import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 import {taskRoutes} from '../lib/collaboration/tools.mjs';
 import {taskStore} from '../lib/collaboration/store.mjs';
 import {handleTask,driveQueue} from '../lib/collaboration/service.mjs';
-const tasksFor=ctx=>taskStore(DATA_DIR,['hub',ctx.ref,ctx.target.deviceMid,'codex']);
-const VERSION = '0.18.3';
+import { clientCredentials } from './client-credentials.mjs';
+const stores = new Map();
+function tasksFor({ref, target}) {
+  if (!stores.has(ref)) stores.set(ref, taskStore(DATA_DIR, ['hub', ref, target.deviceMid, 'codex']));
+  return stores.get(ref);
+}
+const VERSION = '0.18.4';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
@@ -64,6 +69,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 
 // ---------- 目标配对存储（DEV-04）：多套配对，身份 account::设备MID::窗口SID ----------
 // 展示名不参与身份；旧版单凭据 credentials.json 首次加载自动迁移为一个目标（默认）。
+const clients = clientCredentials(path.join(DATA_DIR, 'codex-clients.json'));
 const targetStore = createTargetStore({
   file: path.join(DATA_DIR, 'targets.json'),
   legacyFile: path.join(DATA_DIR, 'credentials.json'),
@@ -359,7 +365,7 @@ const routeDevice = async device => {
  * 其次 ?device=<标识>（R20-C 路由）；都没有 → 默认目标（默认 ref 仍在则按精确 ref，旧行为不变）。
  * ctx.deviceReceipt 附实际解析的设备身份（回执附带；未解析出设备的错误只带 requested_device）。
  */
-const resolveContext = async (url, body = {}) => {
+const resolveContext = async (url, body = {}, preferred = null) => {
   const ref = url.searchParams.get('target') || body?.target || null;
   if (ref) {
     const ctx = contextFor(ref);
@@ -369,7 +375,9 @@ const resolveContext = async (url, body = {}) => {
   const raw = url.searchParams.get('device') ?? (typeof body?.device === 'string' ? body.device : null);
   const device = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
   if (!device) {
-    const ctx = contextFor(null);
+    const matches = preferred ? targetStore.list().filter(t => receiptForTarget(t).device_ref === preferred) : [];
+    const target = preferred && (matches.length === 1 ? matches[0] : (await routeDevice(preferred)).target);
+    const ctx = contextFor(target?.ref);
     ctx.deviceReceipt = receiptForTarget(ctx.target);
     return ctx;
   }
@@ -432,11 +440,11 @@ const warmUpstream = ctx => {
   const snap = ctx.up.snapshot();
   if (!snap.connected && !snap.connecting) void ctx.up.connect().catch(() => { /* 结果由快照反映 */ });
 };
-const handleStatus = (ctx = null) => [200, {
+const handleStatus = (ctx = null, preferred = null) => [200, {
   ok: true, hub: { version: VERSION }, credentials: ctx ? credsSummaryOf(ctx.target) : credsSummary(), capabilities: capabilities(),
   ...(ctx ? { device: {
     ref: ctx.ref, deviceMid: ctx.target.deviceMid, deviceSid: ctx.target.deviceSid,
-    isDefault: ctx.ref === targetStore.defaultRef(),
+    isDefault: preferred ? receiptForTarget(ctx.target).device_ref === preferred : ctx.ref === targetStore.defaultRef(),
     // R20-C：实际所选设备的规范身份（selected；deviceReceipt 来自 ?device= 或默认目标）
     ...Object.fromEntries(Object.entries(ctx.deviceReceipt ?? {})
       .filter(([key]) => ['device_ref', 'device_mid', 'device_sid', 'display_name', 'name_source', 'alias', 'account_id'].includes(key))),
@@ -1010,6 +1018,8 @@ const roleFor = req => {
   const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
   if (token && sameSecret(token, ADMIN_TOKEN)) return 'admin';
   if (token && sameSecret(token, CODEX_TOKEN)) return 'codex';
+  req.clientKey = token && clients.identify(token);
+  if (req.clientKey) return 'codex';
   if (token && sameSecret(token, PHONE_TOKEN)) return 'phone';
   return null;
 };
@@ -1108,10 +1118,12 @@ const server = http.createServer(async (req, res) => {
     if (route === 'POST /v1/pair/redeem') {
       const body = await readBody(req);
       if (!pairingCodes.redeem(body.code)) return send(res, 401, { ok: false, error: 'pairing-code-invalid-or-expired' });
-      return send(res, 200, { ok: true, token: CODEX_TOKEN });
+      return send(res, 200, { ok: true, token: clients.issue() });
     }
     const role = roleFor(req);
     if (!role) return send(res, 401, { ok: false, error: 'unauthorized' });
+    const preferred = clients.device(req.clientKey);
+    const requestContext = (url, body) => resolveContext(url, body, preferred);
     const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : {};
 
     if (route === 'POST /v1/admin/pair-code' && role === 'admin') {
@@ -1156,7 +1168,7 @@ const server = http.createServer(async (req, res) => {
       fixtureOriginOverrides.set(fixtureSid, origin);
       return send(res, 200, { ok: true });
     }
-    if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: CODEX_TOKEN });
+    if (route === 'GET /v1/admin/codex-token' && role === 'admin') return send(res, 200, { token: clients.issue() });
     if (route === 'GET /v1/admin/phone-token' && role === 'admin') return send(res, 200, { token: PHONE_TOKEN });
     if (route === 'POST /v1/admin/task-archive' && role === 'admin') {
       // 批量任务归档（DEF-018，2026-12-07）：经目标上游的官方 action 通道转发桌面
@@ -1165,7 +1177,7 @@ const server = http.createServer(async (req, res) => {
       const tasks = Array.isArray(body?.tasks) ? body.tasks : null;
       if (!tasks || tasks.length === 0 || tasks.length > 200) return send(res, 400, { ok: false, error: 'invalid-tasks' });
       let ctx;
-      try { ctx = await resolveContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
+      try { ctx = await requestContext(url, body); } catch (error) { return send(res, 404, { ok: false, error: errorCode(error) }); }
       if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
       // 合法条目经 runTaskActions：逐条执行，超时类失败合并到一次读回对账（OBS-03）；回执保持入参顺序
       const plan = tasks.map(item => {
@@ -1189,7 +1201,7 @@ const server = http.createServer(async (req, res) => {
       if (!ids || ids.length === 0 || ids.length > 200 || ids.some(id => typeof id !== 'string' || !SESSION_ID.test(id))) {
         return send(res, 400, { ok: false, error: 'invalid-sessions' });
       }
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
       const workspaces = await taskWorkspaces(ctx, role);
       const archived = body?.archived === undefined ? true : Boolean(body.archived);
@@ -1210,7 +1222,7 @@ const server = http.createServer(async (req, res) => {
     if (route === 'POST /v1/sessions/pin') {
       const sessionId = typeof body?.session_id === 'string' ? body.session_id : null;
       if (!sessionId || !SESSION_ID.test(sessionId)) return send(res, 400, { ok: false, error: 'invalid-session' });
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       if (!(await ensureUpstream(ctx))) return send(res, 502, { ok: false, error: 'upstream-connect-failed' });
       const workspacePath = (await taskWorkspaces(ctx, role)).get(sessionId) ?? null;
       if (!workspacePath) return send(res, 404, { ok: false, error: 'session-not-found', session_id: sessionId });
@@ -1229,7 +1241,7 @@ const server = http.createServer(async (req, res) => {
       const fields = body2?.fields && typeof body2.fields === 'object' ? body2.fields : {};
       const ttlMs = Math.min(120_000, Math.max(1_000, Number(body2?.ttl_ms) || 30_000));
       try {
-        const result = await phoneCall(await resolveContext(url, body), async environment => {
+        const result = await phoneCall(await requestContext(url, body), async environment => {
           const { nativeRequest: request } = await import('../vendor/codex-mobile-bridge/renderer.mjs');
           if (action === 'snooze-command') {
             // snooze 是 sendConversationCommandV4 的命令类型（command.ts:342），不是服务方法。
@@ -1254,18 +1266,29 @@ const server = http.createServer(async (req, res) => {
     if(taskName){
       if(role!=='codex')return send(res,403,{ok:false,error:'forbidden'});
       validateTool(taskName,body);
-      const ctx=await resolveContext(url,body);
+      const explicit = body.device || url.searchParams.get('device') || url.searchParams.get('target');
+      if (body.task_id && !explicit) {
+        const matches = targetStore.list().filter(target => tasksFor({ref: target.ref, target}).has(body.task_id));
+        if (matches.length > 1) return send(res, 409, {ok:false, error:'task-device-ambiguous',
+          devices: matches.map(t => receiptForTarget(t).device_ref), next_action:'specify_device'});
+        if (matches.length) url.searchParams.set('target', matches[0].ref);
+      }
+      const ctx=await requestContext(url,body);
       const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},taskServices(ctx));
+      if (taskName === 'zcode_task_submit' && explicit && !url.searchParams.has('inherited')) {
+        try { clients.remember(req.clientKey, ctx.deviceReceipt.device_ref, result); }
+        catch { result.preference_error = 'device-preference-save-failed'; }
+      }
       return send(res,200,result);
     }
     if (route === 'GET /v1/status') {
       // 带 device 时返回所选设备上下文并预热首连（?target= 只查询，不触发连接）；不带时取默认目标上下文（无配对则维持无 device 的旧形状）
       const byDevice = url.searchParams.get('device');
-      const explicit = byDevice || url.searchParams.get('target');
+      const explicit = byDevice || url.searchParams.get('target') || preferred;
       let ctx = null;
-      try { ctx = explicit ? await resolveContext(url) : contextFor(); } catch (error) { if (explicit) throw error; }
+      try { ctx = explicit ? await requestContext(url) : contextFor(); } catch (error) { if (explicit) throw error; }
       if (byDevice && ctx) warmUpstream(ctx);
-      return send(res, ...handleStatus(ctx));
+      return send(res, ...handleStatus(ctx, preferred));
     }
     if (route === 'GET /v1/ws-ticket') {
       // ticket 绑定目标（DEV-04）：页面带 sid/mid 则必须是已登记目标；不带则取默认目标。
@@ -1295,6 +1318,7 @@ const server = http.createServer(async (req, res) => {
       let selected = null;
       const rawDevice = (url.searchParams.get('device') ?? '').trim();
       const { universe } = await deviceUniverse();
+      if (preferred) for (const group of universe) group.is_default = group.device_ref === preferred;
       if (rawDevice) {
         const { group } = resolveInUniverse({ universe, device: rawDevice }); // 歧义/未知 → 409/404
         selected = { deviceMid: group.device_mid, deviceSid: group.device_sid,
@@ -1345,20 +1369,20 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, device: publicDeviceRow(group), connections: group.connections, selected_sid: selectedSid });
     }
     if (route === 'GET /v1/sessions') {
-      const listCtx = await resolveContext(url);
+      const listCtx = await requestContext(url);
       const listResult = await handleListSessions(url.searchParams, role, listCtx);
       listResult[1] = withDeviceReceipt(listResult[1], listCtx); // R20-C：回执附实际设备
       return send(res, ...listResult);
     }
     if (route === 'GET /v1/models') {
-      const modelsCtx = await resolveContext(url);
+      const modelsCtx = await requestContext(url);
       const modelsBody = await callFor(role, modelsCtx)(environment => service.models(environment));
       return send(res, 200, withDeviceReceipt(modelsBody, modelsCtx));
     }
     if (route === 'POST /v1/sessions') {
       validateTool('zcode_create_session', body);
       if (!body.request_id) return send(res, 400, { ok: false, error: 'request-id-required' });
-      const createCtx = await resolveContext(url, body);
+      const createCtx = await requestContext(url, body);
       const createBody = await callFor(role, createCtx)(environment => service.create(environment, body));
       return send(res, 200, withDeviceReceipt(createBody, createCtx));
     }
@@ -1395,13 +1419,13 @@ const server = http.createServer(async (req, res) => {
     // R28-A：Hub 队列（手机页/REST 兼容入口）——只读列表与取消未派发项；
     // 按句柄登记的目标与角色隔离；admin 可跨角色，其他角色只能操作自己登记的条目。
     if (route === 'GET /v1/hub-queue') {
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       return send(res, 200, withDeviceReceipt(hubQueueList(ctx.ref, {
         session_id: url.searchParams.get('session_id') || null, role,
       }), ctx));
     }
     if (route === 'POST /v1/hub-queue/cancel') {
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       const outcome = hubQueueCancel(ctx.ref, { operation_id: body?.operation_id,
         session_id: body?.session_id ?? null, reason: body?.reason ?? null, role });
       observer.event('deferred-cancel', { role, operation: body?.operation_id ?? null, ok: outcome.ok });
@@ -1409,7 +1433,7 @@ const server = http.createServer(async (req, res) => {
     }
     // R29-0：失败项重新发送（同一 commandId 原样重发；角色/目标/会话隔离与取消一致）
     if (route === 'POST /v1/hub-queue/resend') {
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       const outcome = hubQueueResend(ctx.ref, { operation_id: body?.operation_id,
         session_id: body?.session_id ?? null, role });
       observer.event('deferred-resend', { role, operation: body?.operation_id ?? null, ok: outcome.ok });
@@ -1418,7 +1442,7 @@ const server = http.createServer(async (req, res) => {
     if (route === 'POST /v1/hub-queue/enqueue') {
       const sessionId = String(body?.session_id ?? '');
       if (!SESSION_ID.test(sessionId)) return send(res, 400, { ok: false, error: 'invalid-session-id' });
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       return send(res, ...(await handleSend(sessionId, { ...body, queue: true }, role, ctx)));
     }
     if (route === 'POST /v1/operations/wait') {
@@ -1446,7 +1470,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           // 旧句柄（无快照）：保留 target ref 精确比对
           try {
-            const waitCtx = await resolveContext(url, body);
+            const waitCtx = await requestContext(url, body);
             if (waitCtx.ref !== opEntry.target) {
               return send(res, 409, { ok: false, error: 'operation-device-mismatch',
                 message: 'operation_id 属于另一台设备：省略 device 参数（按句柄登记的目标等待）或传与 send 时一致的 device_mid' });
@@ -1461,7 +1485,7 @@ const server = http.createServer(async (req, res) => {
       const [, sessionId, action] = match;
       // 回答待处理交互：参数校验与 MCP 工具同一套；先校验再解析目标——无效请求不触发设备自动登记
       if (action === 'interaction') validateTool('zcode_resolve_interaction', { ...body, session_id: sessionId });
-      const ctx = await resolveContext(url, body);
+      const ctx = await requestContext(url, body);
       if (action === 'reconcile') {
         // R29-4：send-unconfirmed 对账。先查桌面命令台账（回执丢失时唯一权威：受理过=已受理），
         // 命中则把桌面登记的 inputId 交给服务登记等待句柄；未命中回落服务的只读对账

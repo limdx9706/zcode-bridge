@@ -98,7 +98,7 @@ zcode-bridge pair --hub 'https://your-hub.example' --code
 
 按提示粘贴授权码并回车。它是临时凭据，请只通过可信渠道交付；授权码配对只接受 HTTPS（本机测试允许回环 HTTP）。完成后运行 `zcode-bridge status --transport hub`，再运行 `zcode-bridge mcp-config --client codex --transport hub --apply`。源码使用者可将 `zcode-bridge` 替换为 `node bin/zcode-remote.mjs`。Hub 重启后未使用的授权码失效，可重新生成。
 
-配对得到现有的共享工具令牌；撤销该令牌会影响使用同一令牌的所有客户端，当前不支持单独撤销某台设备。已有不同 Hub 配置时命令会拒绝覆盖，可通过单独的 `ZCODE_REMOTE_HOME` 使用另一套配置。
+每台 Codex 单独配对，使用独立凭证。已有共享凭证的电脑分别重新配对一次并重启客户端。首次派发新任务时用 device 指定目标，Hub 受理后持久记住该凭证的默认设备。下次省略 device 即沿用，显式指定另一台设备派发成功即可切换。查询、失败、返工保留偏好。续等和验收按原任务定位，跨设备重名时指定 device。实例选择和 ZCODE_DEVICE、ZCODE_HUB_DEVICE 启动配置优先于凭证偏好。已有不同 Hub 配置时命令会拒绝覆盖，可通过单独的 `ZCODE_REMOTE_HOME` 使用另一套配置。
 
 ### 升级 hub
 

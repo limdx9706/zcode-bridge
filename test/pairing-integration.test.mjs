@@ -49,7 +49,11 @@ test('real Hub issues and redeems a one-time code; CLI preserves config and auth
   assert.equal(pair.status, 0, pair.stderr);
   assert.equal(JSON.parse(pair.stdout).codexTokenSaved, true);
   assert.ok(!pair.stdout.includes(codex) && !pair.stderr.includes(codex) && !pair.stdout.includes(code));
-  assert.equal((await fs.readFile(path.join(home, 'codex-token'), 'utf8')).trim(), codex);
+  const issued = (await fs.readFile(path.join(home, 'codex-token'), 'utf8')).trim();
+  assert.notEqual(issued, codex);
+  const second = await fetch(base + '/v1/admin/codex-token', {headers:{authorization:'Bearer ' + admin}});
+  const other = (await second.json()).token;
+  assert.ok(other && other !== issued && other !== codex);
   if (process.platform === 'win32') {
     const acl = spawnSync('icacls.exe', [path.join(home, 'codex-token')], { encoding: 'utf8' });
     assert.equal(acl.status, 0);
@@ -64,5 +68,51 @@ test('real Hub issues and redeems a one-time code; CLI preserves config and auth
   assert.equal(status.status, 200);
   const replay = await exec(['bin/zcode-remote.mjs', 'pair', '--hub', base, '--code'], env, code + '\n');
   assert.notEqual(replay.status, 0); assert.match(replay.stderr, /pairing-code-invalid-or-expired/);
-  assert.equal((await fs.readFile(path.join(home, 'codex-token'), 'utf8')).trim(), codex);
+  assert.equal((await fs.readFile(path.join(home, 'codex-token'), 'utf8')).trim(), issued);
+});
+
+test('Hub credentials remember independent accepted devices across restart and preserve task routing', async t => {
+  const {clientCredentials} = await import('../hub/client-credentials.mjs');
+  const {taskStore, hash} = await import('../lib/collaboration/store.mjs');
+  const {createTargetStore} = await import('../hub/target-store.mjs');
+  const {canonicalAccountId,deviceRefOf} = await import('../lib/device-directory.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-devices-'));
+  const targets = createTargetStore({file:path.join(dir,'targets.json')});
+  const credentials = clientCredentials(path.join(dir,'codex-clients.json'));
+  const tokens = [credentials.issue(),credentials.issue()];
+  const devices = [];
+  for (const [i, token] of tokens.entries()) {
+    const mid = '00000000-0000-4000-8000-00000000000'+i;
+    const creds = {provider:'zai', name:'fixture', jwt:'fixture', link:'https://zcode.z.ai/remote/v4?sid=d_fixture_device_'+i+'&mid='+mid};
+    const {ref} = targets.put(creds);
+    const device = deviceRefOf(canonicalAccountId({...creds,legacyName:creds.name}).accountId,mid);
+    devices.push(device);
+    const owner = ['hub',ref,mid,'codex'];
+    await fs.writeFile(path.join(dir,'tasks-'+hash(owner)+'.json.lock'),String(process.pid));
+    const store = taskStore(dir,owner);
+    const args = {task_id:'T'+i,session_id:'sess_fixture-'+i,device,
+      contract:{task:'fix',self_test:'check',acceptance:'verify',baseline:{workspace:'/tmp/fixture'}}};
+    const receipt = await store.submit(args,async()=>({operation_id:'op_'+i}));
+    assert.equal(receipt.ok,true);
+    const id = credentials.identify(token);
+    credentials.remember(id,device,receipt);
+    credentials.remember(id,'other',{...receipt,ok:false});
+    credentials.remember(id,'other',{...receipt,replayed:true});
+    assert.equal(credentials.device(id),device);
+  }
+  const port = await freePort();
+  const hub = spawn(process.execPath,['hub/server.mjs'],{cwd:root,env:{...process.env,
+    ZCODE_HUB_ADMIN_TOKEN:'a'.repeat(48),ZCODE_HUB_CODEX_TOKEN:'c'.repeat(48),
+    ZCODE_HUB_PHONE_TOKEN:'p'.repeat(48),ZCODE_HUB_PORT:String(port),ZCODE_HUB_DATA:dir,
+    ZCODE_HUB_ALWAYS_RECONNECT:'0'},stdio:'ignore'});
+  t.after(async()=>{if(hub.exitCode===null){hub.kill();await once(hub,'exit')}await fs.rm(dir,{recursive:true,force:true})});
+  const base = 'http://127.0.0.1:'+port;
+  for(let n=0;n<80;n++){try{if((await fetch(base+'/healthz')).ok)break}catch{} await new Promise(r=>setTimeout(r,50))}
+  for (const [i,token] of tokens.entries()) {
+    const headers={authorization:'Bearer '+token,'content-type':'application/json'};
+    const contract=await fetch(base+'/v1/tasks/inspect',{method:'POST',headers,body:JSON.stringify({task_id:'T'+(1-i),view:'contract'})});
+    assert.equal((await contract.json()).device,devices[1-i]);
+    const status=await fetch(base+'/v1/status',{headers});
+    assert.equal((await status.json()).device.device_ref,devices[i]);
+  }
 });
