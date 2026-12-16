@@ -15,7 +15,7 @@ import { availableClients, selectClient, previewSetup, applySetup } from '../lib
 import { checkClient } from '../lib/integration/doctor.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
-const VERSION = '0.18.5';
+const VERSION = '0.18.7';
 // npm 安装使用发布通道，源码工作区直接启动当前检出版本。
 function mcpLaunch(args) {
   const bin = fileURLToPath(import.meta.url);
