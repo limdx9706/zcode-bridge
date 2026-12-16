@@ -68,4 +68,49 @@ export function installKeyboardViewportFit(): void {
   window.visualViewport?.addEventListener("resize", schedule);
   window.visualViewport?.addEventListener("scroll", schedule);
   schedule();
+  if (new URLSearchParams(window.location.search).get("debug") === "1") installViewportDebugOverlay();
+}
+
+// 地址带 ?debug=1 时在左上角显示视口实测值，用于核对手机内置浏览器的键盘行为。
+function installViewportDebugOverlay(): void {
+  const panel = document.createElement("pre");
+  panel.setAttribute("data-zbr-viewport-debug", "");
+  panel.style.cssText = "position:absolute;left:8px;z-index:2147483647;max-width:calc(100vw - 16px);margin:0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.84);color:#c9f3ff;font:11px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;pointer-events:none;";
+  document.body.append(panel);
+  const px = (n: number | undefined) => Math.round(n ?? -1);
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:absolute;visibility:hidden;height:100dvh;padding-bottom:env(safe-area-inset-bottom)";
+  document.body.append(probe);
+  const rect = (selector: string) => {
+    const node = document.querySelector(selector);
+    if (!node) return "-";
+    const box = node.getBoundingClientRect();
+    return `${px(box.width)}x${px(box.height)}@${px(box.top)}`;
+  };
+  const render = () => {
+    const vv = window.visualViewport;
+    const root = document.documentElement;
+    const active = document.activeElement;
+    const ios = /iPhone OS ([\d_]+)/.exec(navigator.userAgent)?.[1]?.replace(/_/g, ".") ?? "-";
+    const wechat = /MicroMessenger\/([\d.]+)/.exec(navigator.userAgent)?.[1];
+    const lines = [
+      "ZBR viewport debug",
+      `iOS ${ios}${wechat ? ` WeChat ${wechat}` : ""} 100dvh ${px(probe.getBoundingClientRect().height)}`,
+      `screen ${screen.width}x${screen.height} inner ${innerWidth}x${innerHeight}`,
+      vv ? `visualViewport ${px(vv.width)}x${px(vv.height)} offsetTop ${px(vv.offsetTop)} pageTop ${px(vv.pageTop)} scale ${vv.scale.toFixed(2)}` : "visualViewport none",
+      `scrollY ${px(scrollY)} docClient ${root.clientHeight} docScroll ${root.scrollHeight}`,
+      `html ${rect("html")} body ${rect("body")} #root ${rect("#root")}`,
+      `composer ${rect('[data-testid="v4-composer-input"]')} focus ${active?.tagName ?? "-"}`,
+      `fit ${root.classList.contains(FIT_CLASS) ? "on" : "off"} safe-b ${getComputedStyle(probe).paddingBottom}`,
+    ];
+    panel.textContent = lines.join("\n");
+    panel.style.top = `${scrollY + 8}px`;
+  };
+  render();
+  window.setInterval(render, 400);
+  for (const event of ["resize", "scroll", "orientationchange"]) window.addEventListener(event, render, { passive: true });
+  window.visualViewport?.addEventListener("resize", render);
+  window.visualViewport?.addEventListener("scroll", render);
+  document.addEventListener("focusin", render);
+  document.addEventListener("focusout", render);
 }
