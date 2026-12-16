@@ -257,7 +257,7 @@ export default [
   {
     id: 'PW-H11', env: '受控；只断手机 WS、桌面在线', modes: ['controlled'], devId: 'DEV-16',
     setup: '原会话有内容；输入未发送草稿',
-    summary: '第一次重连 WS 被断，原连接恢复后回到同一会话并发送',
+    summary: '后台连接被 Hub 回收，回前台后同一页面重连并回到原会话发送',
     expected: '不刷新重进、不重选设备；草稿保留；读到同一会话并发一条；只重建一次目标桥',
     stackOptions: { channelsFactory: withTasks() },
     timeoutMs: 180_000,
@@ -270,20 +270,21 @@ export default [
       await t.seeText('夹具助手回复一');
       await t.type(marker);
       const opensBefore = t.stack.hubLog.filter(line => line.includes('bridge open for')).length;
-      // 只断手机与 hub 的 WS：掐掉第一次重连尝试，桌面/上游全程在线。
-      let aborted = false;
-      await page.context().routeWebSocket('**/ws2/terminal**', async route => {
-        if (!aborted) {
-          aborted = true;
-          await route.abort();
-          return;
-        }
-        await route.continue();
-      });
-      await page.context().setOffline(true);
-      await page.waitForTimeout(2000);
-      await page.context().setOffline(false);
-      await t.until(() => aborted, { timeout: 30_000, interval: 500, what: '第一次重连 WS 被断' });
+      // 浏览器离线模拟不会切断已建立的 WebSocket，这里走真实后台路径：页面暂停心跳，
+      // Hub 按线上 45s 规则回收连接，回前台后页面在同一页内重连并重建工作区桥。
+      let navigations = 0;
+      page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations += 1; });
+      const sessionsBefore = t.stack.hubLog.filter(line => line.includes('[ws2] new session')).length;
+      const setVisibility = state => page.evaluate(value => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+        document.dispatchEvent(new Event('visibilitychange'));
+        if (value === 'visible') window.dispatchEvent(new Event('pageshow'));
+      }, state);
+      await setVisibility('hidden');
+      const staleCount = () => t.stack.hubLog.filter(line => line.includes('heartbeat stale')).length;
+      const staleBefore = staleCount();
+      await t.until(() => staleCount() > staleBefore, { timeout: 70_000, interval: 1000, what: 'Hub 回收后台页面的连接' });
+      await setVisibility('visible');
       // 关键断言：没有刷新/重进也能回到原会话，输入草稿保留。
       await page.getByRole('main').getByText('夹具助手回复一', { exact: false }).first().waitFor({ timeout: 40_000 });
       const draft = (await t.composer().innerText().catch(() => '')).replace(/\u00a0/g, ' ').trim();
@@ -297,7 +298,11 @@ export default [
       const opens = t.stack.hubLog.filter(line => line.includes('bridge open for')).length - opensBefore;
       t.ev.observe('h11.bridgeOpens', opens);
       if (opens > 1) throw new Error(`同页恢复只应重建一次目标桥，实际 ${opens}`);
-      await page.context().unroute('**/ws2/terminal**');
+      const sessions = t.stack.hubLog.filter(line => line.includes('[ws2] new session')).length - sessionsBefore;
+      t.ev.observe('h11.pageNavigations', navigations);
+      t.ev.observe('h11.reconnects', sessions);
+      if (navigations !== 0) throw new Error(`恢复过程不应刷新页面，实际导航 ${navigations} 次`);
+      if (sessions !== 1) throw new Error(`同页恢复只应重连一次，实际 ${sessions} 次`);
       await t.shot('ws-reconnected');
     },
   },
