@@ -135,7 +135,7 @@ function QueueButton({ target }: { target: string | null }) {
         sideOffset={6}
         data-testid="hub-queue-panel"
         className="gap-0 max-w-[92vw] rounded-xl border border-border bg-popover p-3 text-ui-base"
-        style={{ maxHeight: "min(60vh, calc(var(--zbr-vv-height, 100vh) - 24px))" }}
+        style={{ maxHeight: "min(60vh, calc(var(--zbr-vv-height, 100vh) - 24px))", animation: "none", opacity: 1 }}
       >
         <div className="mb-1 flex items-center justify-between gap-2">
           <strong>待发消息{items.length ? ` · ${items.length}` : ""}</strong>
