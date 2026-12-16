@@ -18,6 +18,10 @@ export class ApiError extends Error {
   }
 }
 
+/** 队列读写必须带当前连接的设备 ref；缺失时明确提示，不回落到 hub 默认电脑。 */
+const queueTargetMissing = () =>
+  new ApiError(0, "queue-target-missing", "尚未确定当前电脑，暂时无法读取待发消息");
+
 async function call<T>(path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
@@ -168,11 +172,20 @@ export const api = {
 
   // R28-A：Hub 队列（不是桌面队列；只有尚未派发的条目可取消）
   // R29-0：failed 条目保留在列表里（原因 + 重新发送），不再无影无踪
-  hubQueueList: () => call<HubQueueResult>("/v1/hub-queue"),
-  hubQueueCancel: (operationId: string) =>
-    call<{ ok: true; cancelled: true; operation_id: string }>("/v1/hub-queue/cancel", { operation_id: operationId }),
-  hubQueueResend: (operationId: string) =>
-    call<{ ok: true; operation_id: string; state: string }>("/v1/hub-queue/resend", { operation_id: operationId }),
+  // 每次都带当前 ws2 连接的 ref：不带目标会命中 hub 默认电脑，这里明确拒绝而不是静默误操作。
+  hubQueueList: (target?: string | null) => target
+    ? call<HubQueueResult>(`/v1/hub-queue?target=${encodeURIComponent(target)}`)
+    : Promise.reject(queueTargetMissing()),
+  hubQueueCancel: (operationId: string, target?: string | null) => target
+    ? call<{ ok: true; cancelled: true; operation_id: string }>("/v1/hub-queue/cancel", {
+        operation_id: operationId, target,
+      })
+    : Promise.reject(queueTargetMissing()),
+  hubQueueResend: (operationId: string, target?: string | null) => target
+    ? call<{ ok: true; operation_id: string; state: string }>("/v1/hub-queue/resend", {
+        operation_id: operationId, target,
+      })
+    : Promise.reject(queueTargetMissing()),
 };
 
 export type HubQueueItem = {

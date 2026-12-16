@@ -1,0 +1,4 @@
+/* 官方 UI 样式原样引入；额外把 Bridge 自己的 web/src 纳入 Tailwind 源码扫描，
+ * 否则工具栏入口等本地组件用到的工具类不会被生成（官方样式里的 source(".") 只覆盖 ui/src）。 */
+@import "@zcode/ui/styles.css";
+@source "./**/*.{ts,tsx}";

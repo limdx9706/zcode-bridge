@@ -10,6 +10,26 @@ import type { WebAuthService } from "../../../web/src/auth/contract.js";
 import type { WebRemoteControlDeviceListAccount } from "../../../web/src/web-remote-control/contract.js";
 import { api, ApiError, clearToken, getToken } from "../api";
 
+// 当前 ws2 连接绑定的目标 ref：Hub 队列 REST 必须带同一个 ref，否则会读/改到默认电脑。
+// 极简外部 store + useSyncExternalStore 上下文，避免为一次目标传递引入整层状态管理。
+let currentTicketRef: string | null = null;
+const ticketRefListeners = new Set<() => void>();
+
+export function getHubTicketRef(): string | null {
+  return currentTicketRef;
+}
+
+export function subscribeHubTicketRef(listener: () => void): () => void {
+  ticketRefListeners.add(listener);
+  return () => { ticketRefListeners.delete(listener); };
+}
+
+function setHubTicketRef(ref: string | null): void {
+  if (currentTicketRef === ref) return;
+  currentTicketRef = ref;
+  for (const listener of [...ticketRefListeners]) listener();
+}
+
 // ---------- devices/token 端口（hub HTTP -> 官方形状/官方错误语义） ----------
 
 /** hub 设备行 → 官方 relay 记录（每个在线窗口连接一条）。
@@ -77,6 +97,8 @@ export function createHubTicketPort(): (jwt: string, signal: AbortSignal) => Pro
       return await withWebRemoteControlHttpSignal(signal, async () => {
         if (jwt !== getToken()) throw new WebRemoteControlV2ConnectionError("auth-required");
         const result = await api.wsTicket(selectedDeviceFromUrl());
+        // ticket 的目标就是这条连接的设备；队列入口按它读写，切设备时旧状态由上下文清空。
+        setHubTicketRef(result.ref ?? null);
         return result.token;
       });
     } catch (error) {
@@ -140,6 +162,7 @@ export function createHubAuthPort(options: HubAuthPortOptions): Pick<
     },
     logout: async () => {
       clearToken();
+      setHubTicketRef(null);
       notify();
     },
   };

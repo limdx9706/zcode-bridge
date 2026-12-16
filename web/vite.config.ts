@@ -13,6 +13,16 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: [
+      // 待发消息入口融入原生工具栏：只把上游真正被远控消费的这两个模块精确指向本地适配，
+      // 通用 @ 别名仍负责其余官方组件；适配器内部用相对路径导入原组件，不会回环。
+      {
+        find: /^@\/WebRemoteControlThemeMenu\.js$/,
+        replacement: resolve(HERE, "src/remote/themeMenuAdapter.tsx"),
+      },
+      {
+        find: /^@\/web-remote-control\/WebRemoteControlDeviceHeader\.js$/,
+        replacement: resolve(HERE, "src/remote/deviceHeaderAdapter.tsx"),
+      },
       // 与 packages/web 相同：@zcode/ui 源码里的 @/ 导入由消费方 vite 解析到 ui/src。
       { find: "@", replacement: resolve(HERE, "../ui/src") },
       // 官方 web 包源码（web-remote-control / platform）用相对路径导入（见 remote/*.ts）。

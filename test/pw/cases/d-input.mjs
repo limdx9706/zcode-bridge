@@ -589,7 +589,7 @@ export default [
       if (queueRequests.length !== 0) throw new Error(`排队后浮层仍关闭，不应有 hub-queue 请求：${queueRequests.length}`);
       t.ev.observe('d11.stillZeroWhileClosed', true);
       // 阶段三：打开浮层 → 刷新拿到三条与登记位置；此刻起浮层打开，轮询开启（允许）
-      const toggle = page.getByRole('button', { name: /Hub 队列/ });
+      const toggle = page.getByTestId('hub-queue-toggle');
       await t.tap(toggle, 'Hub 队列浮钮');
       await page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
       await t.until(async () => (await page.getByTestId('hub-queue-item').count()) === 3, { timeout: 10_000, what: '浮层出现三条排队项' });
@@ -666,7 +666,7 @@ export default [
         signal: AbortSignal.timeout(45_000),
       }).then(res => res.json());
       await t.type(marker);
-      const toggle = page.getByRole('button', { name: /Hub 队列/ });
+      const toggle = page.getByTestId('hub-queue-toggle');
       await t.tap(toggle, '打开 Hub 队列浮层');
       await page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
       await page.getByTestId('hub-queue-item').first().waitFor({ timeout: 10_000 });
@@ -688,7 +688,7 @@ export default [
       await desk.page.getByText('D 组任务甲', { exact: true }).first().click();
       await desk.page.getByRole('textbox').waitFor({ timeout: 30_000 });
       await desk.page.waitForTimeout(1200);
-      await desk.page.getByRole('button', { name: /Hub 队列/ }).click();
+      await desk.page.getByTestId('hub-queue-toggle').click();
       await desk.page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
       await desk.page.getByTestId('hub-queue-item').first().waitFor({ timeout: 10_000 });
       await desk.page.getByRole('textbox').last().click();
@@ -736,7 +736,7 @@ export default [
         return listed.items?.some(row => row.state === 'failed' && row.text === text) ? listed : null;
       }, { timeout: 20_000, what: '派发失败项进入队列列表' });
       // 打开浮层：失败项带原因与「重新发送」「忽略」两个操作键
-      const toggle = page.getByRole('button', { name: /Hub 队列/ });
+      const toggle = page.getByTestId('hub-queue-toggle');
       await t.tap(toggle, '打开 Hub 队列浮层');
       const item = page.getByTestId('hub-queue-item').first();
       await item.waitFor({ timeout: 10_000 });
@@ -759,6 +759,163 @@ export default [
       t.ev.observe('d13.handleState', outcome.state);
       if (outcome.state !== 'failed') throw new Error(`忽略不改写句柄事实，应保持 failed：${JSON.stringify(outcome).slice(0, 200)}`);
       await t.shot('after-dismiss-empty');
+    },
+  },
+  {
+    id: 'PW-D14', env: '受控；运行中会话 + 模拟键盘可视区', modes: ['controlled'], devId: 'WEB-VV-01',
+    setup: '进入会话后按真实 visualViewport 几何模拟键盘：高度收缩、非零 offsetTop，再收起',
+    summary: '不透明主题画布、单个工具栏入口、队列请求带当前连接 ref、输入区贴合可见底边且草稿保留、深浅主题外观',
+    expected: 'html/body/#root 非透明；可见的待发消息入口恰好一个；hub-queue 请求 target=ws-ticket 的 ref；键盘态 #root 顶边=offsetTop、底边=可见底边且输入框不被裁；收起恢复 dvh 且草稿原样',
+    stackOptions: {
+      channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
+      hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '30000' },
+    },
+    timeoutMs: 150_000,
+    async fn(t) {
+      const { page } = t;
+      const ticketRefs = [];
+      const queueUrls = [];
+      page.on('response', async response => {
+        if (!response.url().includes('/v1/ws-ticket')) return;
+        try { ticketRefs.push((await response.json()).ref ?? null); } catch { /* 忽略非 JSON */ }
+      });
+      page.on('request', request => {
+        if (new URL(request.url()).pathname.startsWith('/v1/hub-queue')) queueUrls.push(request.url());
+      });
+      const canvas = () => page.evaluate(() => {
+        const root = document.documentElement;
+        const bg = selector => {
+          const node = document.querySelector(selector);
+          return node ? getComputedStyle(node).backgroundColor : null;
+        };
+        return {
+          surface: root.getAttribute('data-zcode-browser-theme-surface'),
+          scheme: root.style.colorScheme,
+          html: bg('html'), body: bg('body'), root: bg('#root'),
+        };
+      });
+      const assertOpaque = (state, theme) => {
+        t.ev.observe(`d14.canvas.${theme}`, state);
+        if (!state.surface || state.surface !== theme) throw new Error(`浏览器主题画布属性应为 ${theme}：${JSON.stringify(state)}`);
+        for (const key of ['html', 'body', 'root']) {
+          const bg = state[key];
+          if (!bg || bg === 'transparent' || /rgba\([^)]*,\s*0\)/.test(bg)) {
+            throw new Error(`${key} 根画布不应透明：${JSON.stringify(state)}`);
+          }
+        }
+      };
+
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      assertOpaque(await canvas(), 'dark');
+      await t.shot('d14-dark-canvas');
+
+      // 单个可见入口：主题菜单旁的 ghost 按钮（侧栏里未展示的设备名行不计入可见）
+      const visibleToggles = await page.getByTestId('hub-queue-toggle').evaluateAll(nodes =>
+        nodes.filter(node => {
+          const box = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+        }).length);
+      t.ev.observe('d14.visibleToggles', visibleToggles);
+      if (visibleToggles !== 1) throw new Error(`应只有一个可见的待发消息入口，实际 ${visibleToggles}`);
+
+      // 队列请求必须绑定当前连接：ref 来自 ws-ticket 响应，而不是 hub 默认电脑。
+      await fetch(`${t.stack.baseUrl}/v1/sessions/sess_ddgroup11/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'QA_D14 目标路由', mode: 'queue', wait_seconds: 0 }),
+        signal: AbortSignal.timeout(45_000),
+      }).then(res => res.json());
+      await t.tap(page.getByTestId('hub-queue-toggle'), '打开待发消息面板');
+      await page.getByTestId('hub-queue-item').first().waitFor({ timeout: 10_000 });
+      const ref = ticketRefs.find(Boolean);
+      t.ev.observe('d14.ticketRef', ref);
+      t.ev.observe('d14.queueUrls', queueUrls);
+      if (!ref) throw new Error(`ws-ticket 未返回 ref：${JSON.stringify(ticketRefs)}`);
+      if (!queueUrls.some(url => url.includes(`target=${encodeURIComponent(ref)}`))) {
+        throw new Error(`hub-queue 请求未带当前连接 ref：${JSON.stringify(queueUrls)}`);
+      }
+      await t.shot('d14-panel-target');
+
+      // 真实触摸聚焦输入草稿，再模拟 iOS 键盘：innerHeight 不变、visualViewport 变矮且带偏移。
+      const marker = `QA_D14 草稿 ${Date.now().toString(36)}`;
+      await t.type(marker);
+      const native = await page.evaluate(() => ({
+        height: window.visualViewport.height,
+        offsetTop: window.visualViewport.offsetTop,
+        innerHeight: window.innerHeight,
+      }));
+      t.ev.observe('d14.nativeViewport', native);
+      await page.evaluate(() => {
+        Object.defineProperty(window, 'visualViewport', {
+          configurable: true,
+          value: {
+            height: 520, offsetTop: 70, offsetLeft: 0, scale: 1,
+            addEventListener() {}, removeEventListener() {},
+          },
+        });
+        window.dispatchEvent(new Event('resize'));
+      });
+      await t.until(async () => page.evaluate(() => document.documentElement.classList.contains('zbr-vv-fit')), {
+        timeout: 5000, what: '键盘态外壳贴合类生效',
+      });
+      await page.waitForTimeout(300);
+      const keyboard = await page.evaluate(() => {
+        const rootBox = document.getElementById('root').getBoundingClientRect();
+        const form = document.querySelector('[data-testid="v4-composer-input"]')?.closest('form');
+        const draftNode = document.querySelector('[data-testid="v4-composer-input"]');
+        return {
+          top: rootBox.top, bottom: rootBox.bottom,
+          visibleBottom: window.visualViewport.offsetTop + window.visualViewport.height,
+          formBottom: form?.getBoundingClientRect().bottom ?? null,
+          draft: draftNode ? (draftNode.value ?? draftNode.textContent ?? '') : '',
+        };
+      });
+      t.ev.observe('d14.keyboard', keyboard);
+      if (Math.abs(keyboard.top - 70) > 2 || Math.abs(keyboard.bottom - keyboard.visibleBottom) > 2) {
+        throw new Error(`外壳未贴合可见区：${JSON.stringify(keyboard)}`);
+      }
+      if (keyboard.formBottom != null && keyboard.formBottom > keyboard.visibleBottom + 2) {
+        throw new Error(`输入区被键盘裁切：${JSON.stringify(keyboard)}`);
+      }
+      if (!keyboard.draft.includes(marker)) throw new Error(`键盘变化不应改写草稿：${JSON.stringify(keyboard)}`);
+      await t.shot('d14-keyboard-fit');
+
+      // 收起键盘：删除页面级覆盖恢复真实 visualViewport，外壳回到 dvh，草稿仍在。
+      await page.evaluate(() => {
+        Reflect.deleteProperty(window, 'visualViewport');
+        window.dispatchEvent(new Event('resize'));
+      });
+      await t.until(async () => page.evaluate(() => !document.documentElement.classList.contains('zbr-vv-fit')), {
+        timeout: 5000, what: '收起后恢复 dvh 布局',
+      });
+      await page.waitForTimeout(300);
+      const restored = await page.evaluate(() => {
+        const rootBox = document.getElementById('root').getBoundingClientRect();
+        const draftNode = document.querySelector('[data-testid="v4-composer-input"]');
+        return {
+          top: rootBox.top, height: rootBox.height, innerHeight: window.innerHeight,
+          draft: draftNode ? (draftNode.value ?? draftNode.textContent ?? '') : '',
+        };
+      });
+      t.ev.observe('d14.restored', restored);
+      if (Math.abs(restored.top) > 2 || Math.abs(restored.height - restored.innerHeight) > 2) {
+        throw new Error(`收起后布局未复原：${JSON.stringify(restored)}`);
+      }
+      if (!restored.draft.includes(marker)) throw new Error(`收起后草稿丢失：${JSON.stringify(restored)}`);
+      await t.shot('d14-keyboard-restored');
+
+      // 主题切换沿用原生菜单，深浅两套画布都不透明。
+      await t.tap(page.getByRole('button', { name: '选择主题' }).first(), '打开主题菜单');
+      await t.tap(page.getByText('浅色主题', { exact: true }).first(), '切换浅色主题');
+      await t.until(async () => (await canvas()).surface === 'light', { timeout: 5000, what: '浅色画布生效' });
+      assertOpaque(await canvas(), 'light');
+      await t.shot('d14-light-canvas');
+      await t.tap(page.getByRole('button', { name: '选择主题' }).first(), '打开主题菜单');
+      await t.tap(page.getByText('深色主题', { exact: true }).first(), '切回深色主题');
+      await t.until(async () => (await canvas()).surface === 'dark', { timeout: 5000, what: '深色画布复原' });
     },
   },
 ];

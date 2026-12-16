@@ -1,9 +1,10 @@
-import "@zcode/ui/styles.css";
+import "./bridge-styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { resolveWebRemoteControlInitialTheme } from "../../web/src/web-remote-control/index.js";
 import { App } from "./app";
 import { setToken } from "./api";
+import { installKeyboardViewportFit } from "./remote/viewportFit";
 
 // 官方 main.tsx 模块级主题块等价：默认 Zai dark，后续由 Root 的 useTheme 接管。
 {
@@ -38,7 +39,13 @@ import { setToken } from "./api";
   document.documentElement.classList.toggle("dark", resolved === "dark");
   document.documentElement.classList.toggle("theme-zai-light", appliedTheme === "zai-light");
   document.documentElement.classList.toggle("theme-zai-dark", appliedTheme === "zai-dark");
+  // 上游 useTheme 的浏览器画布同步：属性已由 index.html 提前写好，这里保持一致，
+  // Root 挂载后的主题切换会由 useTheme 继续更新这个属性与原生 meta。
+  document.documentElement.setAttribute("data-zcode-browser-theme-surface", resolved);
+  document.documentElement.style.colorScheme = resolved;
 }
+
+installKeyboardViewportFit();
 
 // 私密链接登录：#token=<手机令牌>。片段不会发到服务器（不进日志/Referer），
 // 读出来存 localStorage 后立刻从地址栏抹掉，避免截图/转发泄露。
