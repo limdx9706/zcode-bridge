@@ -28,6 +28,7 @@ import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 import {taskRoutes} from '../lib/collaboration/tools.mjs';
 import {taskStore} from '../lib/collaboration/store.mjs';
 import {handleTask,driveQueue} from '../lib/collaboration/service.mjs';
+import {createTaskCollector} from './task-evidence.mjs';
 import { clientCredentials } from './client-credentials.mjs';
 const stores = new Map();
 function tasksFor({ref, target}) {
@@ -991,25 +992,15 @@ const taskServices=ctx=>({
         history:async (id,t)=>codexCall(ctx,env=>service.taskHistory(env,t))
       });
 
-// Local ledger check only. The existing execution sweeper owns upstream monitoring.
-let sweepingEvidence=false;
-async function collectSettled(){
-  if(sweepingEvidence)return;
-  sweepingEvidence=true;
-  try{
-    for(const target of targetStore.list()){
-      const store=tasksFor({target,ref:target.ref});
-      for(const t of store.list()){
-        if(t.status!=='running'||!t.operation_id)continue;
-        const run=hubEngine.get(t.operation_id);
-        if(!['completed','failed','cancelled'].includes(run?.state??run?.status))continue;
-        const ctx=contextFor(target.ref);
-        await handleTask(store,'zcode_task_inspect',{task_id:t.task_id,view:'evidence'},taskServices(ctx));
-      }
-    }
-  }finally{sweepingEvidence=false}
-}
-setInterval(()=>collectSettled().catch(e=>console.warn('[task-evidence]',e.code??'unavailable')),10000).unref();
+// 任务收尾跟随等待引擎的终态事件（前台等待与后台推进），不再定时读取整份任务历史。
+const taskEvidence = createTaskCollector({
+  entries: () => targetStore.list().map(target => ({ ref: target.ref, store: tasksFor({ target, ref: target.ref }) })),
+  engine: hubEngine,
+  services: ref => taskServices(contextFor(ref)),
+});
+hubEngine.onTerminal(operationId => taskEvidence.onTerminal(operationId));
+// 重启或重连后：仍在运行、执行却已结束且没有证据的记录补一次对账。
+void taskEvidence.reconcile();
 
 // ---------- HTTP ----------
 const errorCode = error => error?.code || error?.reason || error?.message || 'unknown';
@@ -1275,6 +1266,8 @@ const server = http.createServer(async (req, res) => {
       }
       const ctx=await requestContext(url,body);
       const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},taskServices(ctx));
+      // 对账成功、排队派发等刚登记句柄的任务，执行可能已结束：按元数据补查，命中才读取。
+      void taskEvidence.reconcile();
       if (taskName === 'zcode_task_submit' && explicit && !url.searchParams.has('inherited')) {
         try { clients.remember(req.clientKey, ctx.deviceReceipt.device_ref, result); }
         catch { result.preference_error = 'device-preference-save-failed'; }

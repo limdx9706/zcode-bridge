@@ -119,6 +119,12 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
         { timeoutMs: 30_000 }),
     };
   };
+  // 终态通知：前台等待与后台推进到达终态时各发一次，任务收尾按句柄定位同一次尝试。
+  const terminalListeners = new Set();
+  const notifyTerminal = (operationId, outcome) => {
+    if (!['completed', 'failed', 'cancelled'].includes(outcome?.status)) return;
+    for (const listener of terminalListeners) void listener(operationId, outcome).catch(() => {});
+  };
   let sweeperTimer = null;
   let sweeping = false;
   // R15/R17：无进展降级。指纹含 fresh 内容信号（条数/末条 id/末条状态）与分类字段，但**不含
@@ -164,9 +170,11 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
         const fingerprint = progressFingerprint(entry);
         // R30-1：推进片同样是在用者——整片持有在用计数，任何结束路径（含读取抛错）经 finally 归还
         const release = acquireFeed(entry, getContextByRef(entry.target));
-        try { await waitEngine.wait(readersFor(entry), operationId, { budgetMs: chunkMs }); }
+        let outcome = null;
+        try { outcome = await waitEngine.wait(readersFor(entry), operationId, { budgetMs: chunkMs }); }
         catch { /* 读取失败下轮再试 */ }
         finally { release?.(); }
+        notifyTerminal(operationId, outcome);
         const after = waitEngine.get(operationId);
         if (!after || after.state !== 'working') { noProgressCounts.delete(operationId); continue; }
         const lastProgressAt = after._lastProgressAt ?? after.created_at ?? Date.now();
@@ -205,9 +213,15 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       // R30-1：整个等待片期间持有在用计数；`return await` 是刻意的——finally 必须等
       // 等待真正结束（返回/抛错/abort/预算耗尽）才归还计数。
       const release = acquireFeed(entry, getContextByRef(entry.target));
-      try { return await waitEngine.wait(readersFor(entry), operationId, { ...options, callerWait: true }); }
+      let outcome;
+      try { outcome = await waitEngine.wait(readersFor(entry), operationId, { ...options, callerWait: true }); }
       finally { release?.(); }
+      notifyTerminal(operationId, outcome);
+      return outcome;
     },
+    sweepOnce,
+    /** 终态事件的窄钩子；返回取消函数。 */
+    onTerminal(listener) { terminalListeners.add(listener); return () => terminalListeners.delete(listener); },
     /** P3 后台推进器：周期扫描 working 条目，逐条做一小片合并等待（复用同一 drive/inflight 合并），
      *  终态写回并落盘。返回 stop()；默认间隔 ZCODE_WAIT_SWEEP_MS（默认 5s），计时器 unref 不阻塞退出。
      *  R14：chunkMs 默认 30000——真实桌面实测 readHistory ≈3s、readState（attach→detail）≈4.7–5.6s，
