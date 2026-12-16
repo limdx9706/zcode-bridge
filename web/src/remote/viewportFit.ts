@@ -71,15 +71,17 @@ export function installKeyboardViewportFit(): void {
   if (new URLSearchParams(window.location.search).get("debug") === "1") installViewportDebugOverlay();
 }
 
-// 地址带 ?debug=1 时在左上角显示视口实测值，用于核对手机内置浏览器的键盘行为。
+// 地址带 ?debug=1 时在可视区左上角显示实测值，用于核对手机内置浏览器的键盘行为。
+// 只读、固定定位，不改变滚动范围，键盘避让仍由系统完成。
 function installViewportDebugOverlay(): void {
   const panel = document.createElement("pre");
   panel.setAttribute("data-zbr-viewport-debug", "");
-  panel.style.cssText = "position:absolute;left:8px;z-index:2147483647;max-width:calc(100vw - 16px);margin:0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.84);color:#c9f3ff;font:11px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;pointer-events:none;";
+  // 固定定位、只读：不进入文档流，不改变滚动范围，避免干扰系统键盘的避让。
+  panel.style.cssText = "position:fixed;top:8px;left:8px;z-index:2147483647;max-width:calc(100vw - 16px);margin:0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.84);color:#c9f3ff;font:11px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;pointer-events:none;";
   document.body.append(panel);
   const px = (n: number | undefined) => Math.round(n ?? -1);
   const probe = document.createElement("div");
-  probe.style.cssText = "position:absolute;visibility:hidden;height:100dvh;padding-bottom:env(safe-area-inset-bottom)";
+  probe.style.cssText = "position:absolute;top:0;left:0;visibility:hidden;height:100dvh;padding-bottom:env(safe-area-inset-bottom)";
   document.body.append(probe);
   const rect = (selector: string) => {
     const node = document.querySelector(selector);
@@ -104,11 +106,12 @@ function installViewportDebugOverlay(): void {
       `fit ${root.classList.contains(FIT_CLASS) ? "on" : "off"} safe-b ${getComputedStyle(probe).paddingBottom}`,
     ];
     panel.textContent = lines.join("\n");
-    panel.style.top = `${scrollY + 8}px`;
+    // 跟随可视区顶部：键盘弹起后系统会把整页上移，固定元素要按 offsetTop 补回才能留在屏幕内。
+    panel.style.top = `${Math.round((vv?.offsetTop ?? 0) + 8)}px`;
   };
   render();
   window.setInterval(render, 400);
-  for (const event of ["resize", "scroll", "orientationchange"]) window.addEventListener(event, render, { passive: true });
+  for (const event of ["resize", "orientationchange"]) window.addEventListener(event, render, { passive: true });
   window.visualViewport?.addEventListener("resize", render);
   window.visualViewport?.addEventListener("scroll", render);
   document.addEventListener("focusin", render);
