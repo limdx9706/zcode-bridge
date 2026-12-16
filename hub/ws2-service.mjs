@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { resolveWorkspaceScope } from './target-registry.mjs';
 import { attachWs2 } from './ws2.mjs';
 import { createBridgeGateway, mapInvalidationReason } from './bridge-gateway.mjs';
+import { ServiceChannels } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
 
 const log = (...parts) => process.stderr.write(`[ws2-svc] ${parts.join(' ')}\n`);
 const TICKET_TTL_MS = 60_000;
@@ -65,6 +66,8 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
   // 每个页面只保留最后一次失效（页面、目标、桥标识为键）。挂起时丢一次仍可在重新配对后补发；
   // 新桥 open 或关页即清。latch 不跨页面/目标，MCP 与其它手机不受影响。
   const invalidations = new Map(); // terminalSid -> { bridgeSessionId, generation, recoveryId, targetRef, reason, session, deliveries }
+  // 项目导航开桥是异步解析目录：同页连续切换时只让最后一次请求落地。
+  const projectOpenSeq = new Map(); // terminalSid -> 序号
 
 
   /** 页面连接绑定的目标上下文：ticket 带 ref 则取该目标，否则默认目标。 */
@@ -136,6 +139,24 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
     bridges.delete(sid);
     emit('bridge-disposed', { terminalSid: shortSid(sid), reason, target: entry.targetRef });
   };
+  /** 项目草稿/切项目的目录由目标上游的 Project 通道解析（官方 prepareProjectWorkspace 语义）：
+   *  hub 不自己分配目录；调用只在该目标的有效 lease 内成立，断线即抛错拒绝。 */
+  const prepareProjectWorkspace = async (up, project) => {
+    const client = typeof up?.getClient === 'function' ? up.getClient() : null;
+    if (!client || typeof client.getChannel !== 'function') throw new Error('upstream disconnected');
+    const channel = client.getChannel(ServiceChannels.Project);
+    if (!channel || typeof channel.call !== 'function') throw new Error('project channel unavailable');
+    const params = {
+      hostId: project.hostId ?? 'local',
+      ...(project.projectId !== undefined ? { projectId: project.projectId } : {}),
+      ...(project.draftId !== undefined ? { draftId: project.draftId } : {}),
+      ...(project.reuseDraft !== undefined ? { reuseDraft: project.reuseDraft } : {}),
+    };
+    const result = await channel.call('prepareSession', [params]);
+    const workspacePath = result?.workspacePath;
+    if (typeof workspacePath !== 'string' || !workspacePath) throw new Error('project workspace path missing');
+    return workspacePath;
+  };
 
   // 可开桥的工作区 = 上游窗口上报的本地工作区（DEV-05）。官方桌面挂接本地工作区时用的是窗口共享 host
   // （webRemoteControlSharedHostAttachments.ts attachLocalHost，不看 workspacePath），agent 方法带显式
@@ -187,8 +208,99 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
       if (type === 'workspace-bridge-open') {
         const up = upstreamFor(session);
         const requested = payload.workspaceKey;
+        const project = payload.project && typeof payload.project === 'object' ? payload.project : null;
+        const rejectOpen = (scopeKind, failureReason, error) => {
+          emit('bridge-open-rejected', {
+            terminalSid: shortSid(session.terminalSid), reason: scopeKind, failureReason,
+            workspace: typeof requested === 'string' ? path.basename(requested) : null,
+            upstreamValid: Boolean(up?.lease?.valid),
+          });
+          session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: failureReason, error });
+        };
+        // openBridge 只接收已解析好的真实目录；项目导航与任务导航共用同一段建桥/交付逻辑。
+        const openBridge = (workspacePath, taskId) => {
+          // DEV-06：正常切换只清理旧桥（gateway/broker/租约），不推失效、不踢当前 socket。
+          const previous = bridges.get(session.terminalSid);
+          if (previous) releaseBridge(session.terminalSid, previous, 'superseded-by-new-open');
+          const gateway = createBridgeGateway({
+            bridgeSessionId: payload.bridgeSessionId,
+            generation: payload.bridgeGeneration ?? 1,
+            ...(payload.recoveryId ? { recoveryId: payload.recoveryId } : {}),
+            getLease: () => (up.lease?.valid ? up.lease : null),
+            broker: up.broker, // 每个目标各自的 broker（订阅/命令台账不跨目标）
+            // R28-A：Hub 队列按页面 ticket 绑定的目标注入；排队输入不静默回退桌面队列
+            ...(up.hubQueue ? { hubQueue: up.hubQueue } : {}),
+            ...(typeof up.schedule === 'function' ? { schedule: up.schedule } : {}),
+            session,
+            // 降级只通知闩锁：页面收到旧 ID 的失效后按新 identity 重开，晚到帧不跨桥转发。
+            notifyDegraded: fault => {
+              const current = bridges.get(session.terminalSid);
+              if (current?.gateway !== gateway) return;
+              latchInvalidation(session, fault);
+              releaseBridge(session.terminalSid, current, fault.reason);
+            },
+            // 桥绑定到本次解析出的真实工作区（项目导航）或页面请求的工作区（任务导航）
+            target: { workspacePath, ...(taskId ? { taskId } : {}) },
+          });
+          // DEV-06：桥持有注册表租约（holder=terminalSid），dispose 时释放
+          const registryLease = registry
+            ? registry.acquireLease(up.ref ?? registry.defaultRef(), `bridge:${session.terminalSid.slice(0, 12)}`, { generation: payload.bridgeGeneration ?? 1 })
+            : null;
+          bridges.set(session.terminalSid, {
+            gateway, workspacePath, targetRef: up.ref ?? null,
+            registryLease, session, scope: resolveWorkspaceScope({ workspacePath }),
+            openedAt: Date.now(),
+            firstBusinessAt: null,
+          });
+          clearInvalidation(session); // 新 identity 的 open 已证明页面消费了旧失效
+          emit('bridge-opened', { terminalSid: shortSid(session.terminalSid), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(workspacePath) });
+          // 时序关键（REV-03/FIX-10）：先交付 ready（页面据此创建 adapter/ChannelClient 与
+          // pendingRelayProtocol），再 activate() 发 Initialize——不用固定 sleep。
+          session.push({
+            zcode_type: 'workspace-bridge-ready',
+            requestId: payload.requestId,
+            bridgeSessionId: gateway.bridgeSessionId,
+            bridgeGeneration: gateway.bridge.bridgeGeneration,
+            recoveryId: gateway.bridge.recoveryId,
+            bridge: gateway.bridge,
+          });
+          gateway.activate();
+          log(`bridge open for ${shortSid(session.terminalSid)} (${gateway.bridgeSessionId.slice(0, 8)}) -> ${path.basename(workspacePath)}`);
+        };
+
+        // 项目导航与任务导航互斥：官方 project-workspace-navigation 的 requestSchema 不允许二者同传。
+        if (project && payload.taskId) {
+          rejectOpen('project', 'unsupported-action', 'project and taskId cannot be combined in one bridge open');
+          return;
+        }
+        // 新建草稿/切项目（web-remote-replayable）：目录仍由桥所属方（这里是 hub）向主机解析。
+        // 页面 workspaceKey 只是当前项目路径或字面量 project-navigation，不能拿来绑定桥。
+        // 远程主机尚未接通，按不支持处理；解析失败不建桥、不绑定旧路径。
+        if (project) {
+          const hostId = project.hostId ?? 'local';
+          if (hostId !== 'local') {
+            rejectOpen('project', 'unsupported-action', `remote project host ${hostId} is not supported on this hub`);
+            return;
+          }
+          if (!up?.lease?.valid) {
+            rejectOpen('project', 'workspace-closed', 'workspace not bridgeable on this hub');
+            return;
+          }
+          const sid = session.terminalSid;
+          const seq = (projectOpenSeq.get(sid) ?? 0) + 1;
+          projectOpenSeq.set(sid, seq);
+          prepareProjectWorkspace(up, project).then(workspacePath => {
+            if (session.tornDown || projectOpenSeq.get(sid) !== seq || !up.lease?.valid) return;
+            emit('bridge-project-resolved', { terminalSid: shortSid(sid), workspace: path.basename(workspacePath) });
+            openBridge(workspacePath, null);
+          }).catch(error => {
+            if (session.tornDown || projectOpenSeq.get(sid) !== seq) return;
+            rejectOpen('project', 'unexpected-error', `project workspace preparation failed: ${error?.message ?? String(error)}`);
+          });
+          return;
+        }
         // DEV-05：请求作用域按官方三类身份解析。本地路径默认须在该窗口上报的本地工作区列表内；
-        // 2026-12-07（DEF-017）：带 taskId/taskHostId/project 的开桥=任务导航 intent——官方
+        // 2026-12-07（DEF-017）：带 taskId/taskHostId 的开桥=任务导航 intent——官方
         // webRemoteControlManager.buildWorkspaceBridge 对这类请求走 prepareProjectWorkspace
         // 按需挂载工作区，不要求预在列表（置顶定时任务行的工作区即不在上报列表）。
         // 无 intent 的裸路径仍按官方语义拒绝（"目标工作区不在当前桌面窗口"）；
@@ -199,59 +311,12 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           remoteSessionId: payload.remoteSessionId,
         });
         const inWindow = scope?.kind === 'local' && availableWorkspaces(session).some(row => row.workspacePath === scope.workspacePath);
-        const hasNavigationIntent = Boolean(payload.taskId || payload.taskHostId || payload.project);
+        const hasNavigationIntent = Boolean(payload.taskId || payload.taskHostId);
         if (!up?.lease?.valid || !scope || scope.kind !== 'local' || (!inWindow && !hasNavigationIntent)) {
-          emit('bridge-open-rejected', { terminalSid: session.terminalSid.slice(0, 12), reason: scope?.kind ?? 'no-scope', workspace: typeof requested === 'string' ? path.basename(requested) : null, upstreamValid: Boolean(up?.lease?.valid) });
-          session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: 'workspace-closed', error: 'workspace not bridgeable on this hub' });
+          rejectOpen(scope?.kind ?? 'no-scope', 'workspace-closed', 'workspace not bridgeable on this hub');
           return;
         }
-        // DEV-06：正常切换只清理旧桥（gateway/broker/租约），不推失效、不踢当前 socket。
-        const previous = bridges.get(session.terminalSid);
-        if (previous) releaseBridge(session.terminalSid, previous, 'superseded-by-new-open');
-        const gateway = createBridgeGateway({
-          bridgeSessionId: payload.bridgeSessionId,
-          generation: payload.bridgeGeneration ?? 1,
-          ...(payload.recoveryId ? { recoveryId: payload.recoveryId } : {}),
-          getLease: () => (up.lease?.valid ? up.lease : null),
-          broker: up.broker, // 每个目标各自的 broker（订阅/命令台账不跨目标）
-          // R28-A：Hub 队列按页面 ticket 绑定的目标注入；排队输入不静默回退桌面队列
-          ...(up.hubQueue ? { hubQueue: up.hubQueue } : {}),
-          ...(typeof up.schedule === 'function' ? { schedule: up.schedule } : {}),
-          session,
-          // 降级只通知闩锁：页面收到旧 ID 的失效后按新 identity 重开，晚到帧不跨桥转发。
-          notifyDegraded: fault => {
-            const current = bridges.get(session.terminalSid);
-            if (current?.gateway !== gateway) return;
-            latchInvalidation(session, fault);
-            releaseBridge(session.terminalSid, current, fault.reason);
-          },
-          // 桥绑定到页面请求的工作区（窗口内任一本地工作区）；上游仍是该目标唯一的那条连接
-          target: { workspacePath: scope.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
-        });
-        // DEV-06：桥持有注册表租约（holder=terminalSid），dispose 时释放
-        const registryLease = registry
-          ? registry.acquireLease(up.ref ?? registry.defaultRef(), `bridge:${session.terminalSid.slice(0, 12)}`, { generation: payload.bridgeGeneration ?? 1 })
-          : null;
-        bridges.set(session.terminalSid, {
-          gateway, workspacePath: scope.workspacePath, targetRef: up.ref ?? null,
-          registryLease, session, scope,
-          openedAt: Date.now(),
-          firstBusinessAt: null,
-        });
-        clearInvalidation(session); // 新 identity 的 open 已证明页面消费了旧失效
-        emit('bridge-opened', { terminalSid: shortSid(session.terminalSid), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(scope.workspacePath) });
-        // 时序关键（REV-03/FIX-10）：先交付 ready（页面据此创建 adapter/ChannelClient 与
-        // pendingRelayProtocol），再 activate() 发 Initialize——不用固定 sleep。
-        session.push({
-          zcode_type: 'workspace-bridge-ready',
-          requestId: payload.requestId,
-          bridgeSessionId: gateway.bridgeSessionId,
-          bridgeGeneration: gateway.bridge.bridgeGeneration,
-          recoveryId: gateway.bridge.recoveryId,
-          bridge: gateway.bridge,
-        });
-        gateway.activate();
-        log(`bridge open for ${shortSid(session.terminalSid)} (${gateway.bridgeSessionId.slice(0, 8)}) -> ${path.basename(scope.workspacePath)}`);
+        openBridge(scope.workspacePath, payload.taskId);
         return;
       }
       if (type === 'rpc-frame' || type === 'rpc-frame-ack') {

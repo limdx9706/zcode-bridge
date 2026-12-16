@@ -150,6 +150,129 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lea
   closeHub(hub);
 });
 
+// 项目导航开桥的假上游：Project 通道按官方契约收 (command, [params])；prepare 可返回目录或抛错。
+// 解析出的目录刻意与页面 workspaceKey / 上游窗口列表都不同，验证目录真的来自 prepareSession。
+const projectUpstream = (prepare = async () => ({ workspacePath: '/tmp/prepared-draft-xyz', projectId: 'proj-1', additionalDirectories: [] })) => {
+  const up = connectedUpstream('/tmp/proj-a');
+  const calls = [];
+  up.lease.client.getChannel = name => {
+    if (name !== 'project') throw new Error(`unexpected channel in this test: ${name}`);
+    return { call: async (command, args) => { calls.push({ command, args }); return prepare(args[0], calls.length); } };
+  };
+  up.projectCalls = calls;
+  return up;
+};
+
+test('项目导航开桥：目录由目标 Project.prepareSession 解析，ready/桥绑定真实目录（inWindow 不再是前置）', async () => {
+  const prepared = '/tmp/prepared-draft-xyz';
+  const upstream = projectUpstream(async () => ({ workspacePath: prepared, projectId: 'proj-1', additionalDirectories: [] }));
+  const hub = await startHub({ upstream });
+  try {
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+
+    const bridgeId = crypto.randomUUID();
+    ws.sendJson({ type: 'data', payload: {
+      zcode_type: 'workspace-bridge-open', requestId: 'r-proj', bridgeSessionId: bridgeId,
+      workspaceKey: 'project-navigation',
+      project: { hostId: 'local', projectId: 'proj-1', draftId: 'draft-9', reuseDraft: false },
+    } });
+    const ready = await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-proj');
+    assert.equal(ready.payload.bridgeSessionId, bridgeId);
+    assert.equal(ready.payload.bridge.workspacePath, prepared, '桥绑定解析出的目录，而非页面 project-navigation');
+    assert.equal(ready.payload.bridge.workspaceKey, prepared, 'ready.bridge 的 workspaceKey 与之一致');
+    assert.equal(hub.service.bridges.get(hub.service.bridges.keys().next().value).workspacePath, prepared);
+    assert.deepEqual(upstream.projectCalls, [{
+      command: 'prepareSession',
+      args: [{ hostId: 'local', projectId: 'proj-1', draftId: 'draft-9', reuseDraft: false }],
+    }], '参数原样取 hostId/projectId/draftId/reuseDraft');
+
+    // 不带 project 的普通开桥保持现状：仍走页面路径，不再调 prepareSession
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-plain', bridgeSessionId: crypto.randomUUID(), workspaceKey: '/tmp/proj-a' } });
+    const plain = await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-plain');
+    assert.equal(plain.payload.bridge.workspacePath, '/tmp/proj-a');
+    assert.equal(upstream.projectCalls.length, 1);
+    ws.close();
+  } finally { closeHub(hub); }
+});
+
+test('项目导航开桥拒绝：project+taskId / 远程 host / prepareSession 抛错均 workspace-bridge-error 且不建桥', async () => {
+  let fail = null;
+  const upstream = projectUpstream(async () => {
+    if (fail) throw new Error(fail);
+    return { workspacePath: '/tmp/prepared-draft-xyz', additionalDirectories: [] };
+  });
+  const hub = await startHub({ upstream });
+  try {
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+    const reject = async (requestId, project, extra = {}) => {
+      ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId, bridgeSessionId: crypto.randomUUID(), workspaceKey: 'project-navigation', project, ...extra } });
+      const err = await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-error' && m.payload.requestId === requestId);
+      assert.ok(err, `${requestId} 应收到 workspace-bridge-error`);
+      assert.equal(hub.service.bridges.size, 0, `${requestId} 不得建桥`);
+      return err.payload;
+    };
+
+    const conflict = await reject('r-conflict', { hostId: 'local', projectId: 'proj-1' }, { taskId: 'sess_task-1' });
+    assert.equal(conflict.reason, 'unsupported-action');
+    assert.match(conflict.error, /taskId/);
+
+    const remote = await reject('r-remote', { hostId: 'ssh:host-9', projectId: 'proj-1' });
+    assert.equal(remote.reason, 'unsupported-action');
+    assert.match(remote.error, /ssh:host-9/);
+    assert.equal(upstream.projectCalls.length, 0, '冲突与远程 host 都不得调用 prepareSession');
+
+    fail = 'project.not-found';
+    const thrown = await reject('r-throw', { projectId: 'proj-missing' });
+    assert.equal(thrown.reason, 'unexpected-error');
+    assert.match(thrown.error, /project.not-found/);
+    assert.equal(upstream.projectCalls.length, 1);
+
+    // 缺省 hostId 视为 local，正常解析
+    fail = null;
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-default-host', bridgeSessionId: crypto.randomUUID(), workspaceKey: 'project-navigation', project: { projectId: 'proj-1' } } });
+    const ready = await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-default-host');
+    assert.equal(ready.payload.bridge.workspacePath, '/tmp/prepared-draft-xyz');
+    assert.equal(upstream.projectCalls.at(-1).args[0].hostId, 'local');
+    assert.equal(hub.service.bridges.size, 1);
+    ws.close();
+  } finally { closeHub(hub); }
+});
+
+test('项目导航开桥：连续切换只让最后一次解析落地', async () => {
+  const deferred = [];
+  const upstream = projectUpstream(async () => new Promise(resolve => deferred.push(resolve)));
+  const hub = await startHub({ upstream });
+  try {
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-first', bridgeSessionId: first, workspaceKey: 'project-navigation', project: { projectId: 'p1' } } });
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-second', bridgeSessionId: second, workspaceKey: 'project-navigation', project: { projectId: 'p2' } } });
+    for (let i = 0; i < 50 && deferred.length < 2; i += 1) await sleep(10);
+    assert.equal(deferred.length, 2, '两次开桥都发起了 prepareSession');
+    // 后一次的解析先回来，前一次迟到不得覆盖
+    deferred[1]({ workspacePath: '/tmp/second-draft', additionalDirectories: [] });
+    deferred[0]({ workspacePath: '/tmp/first-draft', additionalDirectories: [] });
+    const ready = await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-second');
+    assert.equal(ready.payload.bridgeSessionId, second);
+    assert.equal(ready.payload.bridge.workspacePath, '/tmp/second-draft');
+    await sleep(50);
+    assert.equal(hub.service.bridges.size, 1);
+    assert.equal([...hub.service.bridges.values()][0].workspacePath, '/tmp/second-draft');
+    assert.equal(ws.messages.filter(m => m.payload?.requestId === 'r-first' && m.payload?.zcode_type === 'workspace-bridge-ready').length, 0, '迟到的旧请求不交付 ready');
+    ws.close();
+  } finally { closeHub(hub); }
+});
+
 test('DEV-04：ticket 绑定目标——桥开在该目标的上游；另一目标换代不波及它', async () => {
   const targetA = connectedUpstream('/tmp/proj-a', 'acct::mid-a::sid-a');
   const targetB = connectedUpstream('/tmp/proj-b', 'acct::mid-b::sid-b');
