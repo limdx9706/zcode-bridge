@@ -113,7 +113,8 @@ test('A02 doctor 在临时 HOME 完成真实握手，报告版本/指令/六工�
   assert.equal(check.skill.files.length, 6, 'SKILL.md + 5 个 references 全查');
   assert.ok(check.skill.files.every(item => item.status === 'ok'));
   assert.equal(check.mcp.ok, true);
-  assert.equal(check.mcp.version, '0.18.5');
+  const pkgVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.equal(check.mcp.version, pkgVersion);
   assert.match(check.mcp.protocolVersion, /2026-07-28|2025-06-18/);
   assert.match(check.mcp.instructions, /ZCode implements/);
   assert.equal(check.mcp.toolCount, 5);
