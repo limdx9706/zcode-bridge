@@ -1,0 +1,1 @@
+import{n as e}from"./index-BJY_RGpK.js";export{e as PptxPreviewContent};

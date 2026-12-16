@@ -1,0 +1,1 @@
+import{t as e}from"./index-BJY_RGpK.js";export{e as PreviewPaneOfficeContent};
