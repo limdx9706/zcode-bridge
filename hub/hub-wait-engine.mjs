@@ -123,7 +123,7 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
   const terminalListeners = new Set();
   const notifyTerminal = (operationId, outcome) => {
     if (!['completed', 'failed', 'cancelled'].includes(outcome?.status)) return;
-    for (const listener of terminalListeners) void listener(operationId, outcome).catch(() => {});
+    for (const listener of terminalListeners) void Promise.resolve(listener(operationId, outcome)).catch(() => {});
   };
   let sweeperTimer = null;
   let sweeping = false;

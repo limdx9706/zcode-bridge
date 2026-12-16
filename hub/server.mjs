@@ -999,7 +999,7 @@ const taskServices=ctx=>({
 
 // 任务收尾跟随等待引擎的终态事件（前台等待与后台推进），不再定时读取整份任务历史。
 const taskEvidence = createTaskCollector({
-  entries: () => targetStore.list().map(target => ({ ref: target.ref, store: tasksFor({ target, ref: target.ref }) })),
+  entries: () => targetStore.list().map(target => ({ ref: target.ref })),
   storeFor: ref => {
     const target = targetStore.get(ref);
     return target ? tasksFor({ target, ref }) : null;

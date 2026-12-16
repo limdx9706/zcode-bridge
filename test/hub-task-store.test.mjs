@@ -276,7 +276,8 @@ test('terminal before registration is collected on the first running write witho
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(r.row('T5').status, 'ready_for_review');
   assert.equal(r.compacted.length, 1);
-  assert.equal(r.store.get('T5').evidence_collected, true);
+  assert.ok(r.store.get('T5').digest && r.store.get('T5').evidence, '采证由同次事务的 digest + evidence 标识');
+  assert.equal(r.row('T5').evidence_collected, undefined, '摘要不再对外暴露采集标记');
 });
 
 test('a running notice and repeated terminal events still collect exactly once', async t => {
@@ -309,4 +310,54 @@ test('driver settle notifies once through the wait engine even after repeated wa
   await hub.wait(null, op.operation_id, { budgetMs: 3000 });
   await hub.wait(null, op.operation_id, { budgetMs: 3000 });
   assert.deepEqual(notices, [[op.operation_id, 'completed']]);
+});
+
+test('a corrupt target at startup is diagnosed and other targets still collect', async t => {
+  const dir = temp(t);
+  const entry = { state: 'completed', target: 'ref-ok', session_id: 'sess_hubtaskOK' };
+  const engine = new Map([['op_ok', entry]]);
+  const good = taskStore(dir, ownerOf('mid-ok'));
+  const sent = await good.submit({ task_id: 'OK', session_id: entry.session_id, contract, auto_compact: true },
+    async () => { engine.set('op_ok', entry); return { operation_id: 'op_ok', inputId: 'input-1' }; });
+  assert.equal(sent.operation_id, 'op_ok');
+  // 坏目标：打开 store 即报损坏（等价于已发布分片里 key 与文件名不符）。
+  const badDir = published(dir, ownerOf('mid-bad'));
+  fs.mkdirSync(path.join(badDir, 'tasks'), { recursive: true });
+  fs.writeFileSync(path.join(badDir, 'tasks', sha('BAD') + '.json'),
+    JSON.stringify({ key: sha('OTHER'), order: 0, task: { task_id: 'BAD' } }));
+  const warnings = [];
+  const stores = new Map([['ref-bad', () => taskStore(dir, ownerOf('mid-bad'))], ['ref-ok', () => good]]);
+  const collector = createTaskCollector({
+    entries: () => [...stores.keys()].map(ref => ({ ref })),
+    storeFor: ref => stores.get(ref)?.(),
+    engine: { get: id => engine.get(id) },
+    services: () => ({ getRun: id => engine.get(id), send: async () => ({}),
+      history: async (_id, task) => ({ messages: messages(task.command_id) }),
+      compact: async () => 'accepted' }),
+    warn: code => warnings.push(code),
+  });
+  await collector.reconcile();
+  assert.equal(warnings.includes('task-store-corrupt'), true);
+  assert.equal(good.get('OK').status, 'ready_for_review', '其他目标照常收口');
+});
+
+test('Direct legacy array keeps updates in place and moves a re-dispatch to the tail', async t => {
+  const dir = temp(t), owner = 'direct-order';
+  const base = id => ({ task_id: id, session_id, workspace, contract, policy: 'guided', status: 'prepared',
+    attempt: 1, version: 1, created_at: 1000 });
+  fs.writeFileSync(legacy(dir, owner), JSON.stringify([base('A'), base('B'), base('C')]));
+  const store = taskStore(dir, owner);
+  const open = () => taskStore(dir, owner).list().map(x => x.task_id).join();
+  assert.equal(open(), 'A,B,C');
+  const send = async () => ({ operation_id: 'op_direct' });
+  await store.submit({ task_id: 'D', session_id: 'sess_hubtaskD', contract, policy: 'guided' }, send);
+  assert.equal(open(), 'A,B,C,D');
+  store.update({ task_id: 'A', version: 1 }, live => { live.status = 'blocked'; });
+  assert.equal(open(), 'A,B,C,D', '普通更新不挪位');
+  store.update({ task_id: 'A', version: store.list().find(x => x.task_id === 'A').version },
+    live => { live.status = 'interrupted'; });
+  const again = await store.submit({ task_id: 'A', session_id, contract, policy: 'guided',
+    version: store.get('A').version }, send);
+  assert.equal(again.ok, true);
+  assert.equal(open(), 'B,C,D,A', '重新派发移到队尾');
 });
