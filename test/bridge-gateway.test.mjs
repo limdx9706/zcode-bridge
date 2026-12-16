@@ -16,7 +16,7 @@ import {
   ProxyChannel,
   ServiceChannels,
 } from '../vendor/codex-mobile-bridge/zcode-official/vendor/zcode-official.mjs';
-import { createBridgeGateway } from '../hub/bridge-gateway.mjs';
+import { createBridgeGateway, mapInvalidationReason } from '../hub/bridge-gateway.mjs';
 import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -120,7 +120,7 @@ function startFakeDesktop({ upstreamClientId, behavior = {} }) {
 }
 
 /** 一条完整的候选链路：桌面 + broker + 网关（deferInit）+ 页面（官方顺序：ready 后才建 client）。 */
-async function startLink({ upstreamClientId = 'client-hub-under-test', behavior = {}, hubQueue = null } = {}) {
+async function startLink({ upstreamClientId = 'client-hub-under-test', behavior = {}, hubQueue = null, onDegraded = null } = {}) {
   const up = startFakeDesktop({ upstreamClientId, behavior });
   const lease = {
     valid: true,
@@ -152,6 +152,7 @@ async function startLink({ upstreamClientId = 'client-hub-under-test', behavior 
     session,
     target: { workspacePath: '/tmp/proj' },
     ...(hubQueue ? { hubQueue } : {}),
+    ...(onDegraded ? { notifyDegraded: onDegraded } : {}),
   });
   // ws2-service 顺序（内存等价）：ready 已交付 → 页面建好 adapter/ChannelClient（接收路径就绪）
   // → 才 activate 开闸发 Initialize。真实 ws2 里这是"页面处理 ready 的消息回合"先于 Initialize 帧。
@@ -375,16 +376,49 @@ test('FIX-02（REV-02）：lease 失真后通道调用按断线拒绝', async ()
   await assert.rejects(() => agent.echo({ text: 'after-invalid' }), /upstream disconnected/);
 });
 
-test('dispose：bridge-degraded 通知页面且帧出口关闭（保持 v1 行为）', async () => {
-  const link = await startLink();
+test('dispose：正常切换只清理；显式故障经通知路径发合法原因的 bridge-degraded', async () => {
+  const notices = [];
+  const link = await startLink({ onDegraded: fault => notices.push(fault) });
   const agent = ProxyChannel.toService(link.pageClient.getChannel(ServiceChannels.ZCodeAgent));
   await agent.echo({ text: 'warm' });
   link.session.pushed.length = 0;
-  link.gateway.dispose('upstream-generation-changed');
-  const degraded = link.session.pushed.find(p => p.zcode_type === 'bridge-degraded');
-  assert.ok(degraded, 'dispose 应向页面发 bridge-degraded');
-  assert.equal(degraded.reason, 'upstream-generation-changed');
+  link.gateway.dispose('superseded-by-new-open');
+  assert.equal(link.session.pushed.filter(p => p.zcode_type === 'bridge-degraded').length, 0, '正常切换不推失效');
+  assert.deepEqual(notices, [], '正常切换不通知失效闩锁');
   assert.equal(link.gateway.degraded, false, '主动 dispose 不等于 degraded');
+
+  // 队列超限路径历史上调用了未定义的 dispose；现在走同一通知函数。
+  const faultLink = await startLink({ onDegraded: fault => notices.push(fault) });
+  faultLink.gateway.dispose('buffer-overflow', { notify: true });
+  const degraded = faultLink.session.pushed.find(p => p.zcode_type === 'bridge-degraded');
+  assert.ok(degraded, '协议故障向页面发 bridge-degraded');
+  assert.equal(degraded.reason, 'buffer-overflow');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].bridgeSessionId, faultLink.identity.bridgeSessionId);
+});
+
+test('协议 fault 只通知服务闩锁一次，不直接向页面刷重复失效', async () => {
+  const notices = [];
+  const link = await startLink({ onDegraded: fault => notices.push(fault) });
+  link.session.pushed.length = 0;
+  // 非法 RPC 帧由 vendored acknowledged adapter 自行判 fault；网关必须把它接到通知路径。
+  link.gateway.acceptPayload({
+    zcode_type: 'rpc-frame', bridgeSessionId: link.identity.bridgeSessionId,
+    bridgeGeneration: link.identity.bridgeGeneration, recoveryId: link.identity.recoveryId,
+  });
+  await sleep(40);
+  assert.equal(notices.length, 1, 'adapter fault 通知一次服务');
+  assert.equal(notices[0].bridgeSessionId, link.identity.bridgeSessionId);
+  assert.equal(link.session.pushed.filter(p => p.zcode_type === 'bridge-degraded').length, 0);
+});
+
+test('失效原因码收口到官方枚举（shared/validation.ts:524）', () => {
+  assert.equal(mapInvalidationReason('buffer-overflow'), 'buffer-overflow');
+  assert.equal(mapInvalidationReason('remote.rpcFrame.replayBufferExceeded'), 'buffer-overflow');
+  assert.equal(mapInvalidationReason('remote.rpcFrame.deliveryFailed'), 'buffer-timeout');
+  assert.equal(mapInvalidationReason('remote.rpcFrame.futureAck'), 'rpc-frame-gap');
+  assert.equal(mapInvalidationReason('remote.rpcFrame.sendFailed'), 'rpc-transport-fault');
+  assert.equal(mapInvalidationReason('terminal-owner-ended'), 'terminal-owner-ended');
 });
 
 test('DEF-006：broker 的 onDynamic* 监听参数必须带工作区过滤（桌面按 workspaceKey 路由帧）', async () => {

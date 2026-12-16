@@ -6,10 +6,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { resolveWorkspaceScope } from './target-registry.mjs';
 import { attachWs2 } from './ws2.mjs';
-import { createBridgeGateway } from './bridge-gateway.mjs';
+import { createBridgeGateway, mapInvalidationReason } from './bridge-gateway.mjs';
 
 const log = (...parts) => process.stderr.write(`[ws2-svc] ${parts.join(' ')}\n`);
 const TICKET_TTL_MS = 60_000;
+// 与 shared/WEB_REMOTE_CONTROL_WORKSPACE_RECONNECT_TIMEOUT_MS 一致；测试可注入短值。
+const RECONNECT_TIMEOUT_MS = 120_000;
 
 // 平台方法白名单（DEV-11）：与官方 WebRemoteControlPlatformMethodArgsMap 的键一一对应
 // （packages/shared/src/web-remote-control.ts）。hub 不自行实现，只把白名单内的请求原样转发给
@@ -55,11 +57,15 @@ export function createTicketStore() {
  *     lease=上游 lease（.valid/.client，FIX-02）；workspacePath=桥绑定工作区（目标隔离权威事实）。
  *   defaultRef(): 默认目标 ref——ticket 不带 ref 的页面连接跟随它（与 upstreamFor 的取法一致）。
  */
-export function attachWs2Service({ server, getUpstream, registry = null, observer = null, defaultRef = null }) {
+export function attachWs2Service({ server, getUpstream, registry = null, observer = null, defaultRef = null, reconnectTimeoutMs = RECONNECT_TIMEOUT_MS }) {
   const emit = (type, fields) => { try { observer?.event(type, fields); } catch { /* 观察不阻断业务 */ } };
   const tickets = createTicketStore();
-  const bridges = new Map(); // terminalSid -> { gateway, workspacePath }
+  const bridges = new Map(); // terminalSid -> { gateway, workspacePath, session, registryLease }
   const viewStates = new Map(); // terminalSid -> viewState（DEV-16 恢复用）
+  // 每个页面只保留最后一次失效（页面、目标、桥标识为键）。挂起时丢一次仍可在重新配对后补发；
+  // 新桥 open 或关页即清。latch 不跨页面/目标，MCP 与其它手机不受影响。
+  const invalidations = new Map(); // terminalSid -> { bridgeSessionId, generation, recoveryId, targetRef, reason, session, deliveries }
+
 
   /** 页面连接绑定的目标上下文：ticket 带 ref 则取该目标，否则默认目标。 */
   const upstreamFor = session => getUpstream(session?.ticket?.ref ?? null);
@@ -68,6 +74,68 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
   // waiting 进入非终态等待（保持心跳轻量查询），回到 matched 自动恢复——hub 据此同步上游断开/恢复。
   const lastPairStatus = new WeakMap();
   const pairStatusOf = session => (upstreamFor(session)?.lease?.valid ? 'matched' : 'waiting');
+
+  const shortSid = sid => String(sid).slice(0, 12);
+  const invalidationTrace = inv => ({
+    terminalSid: shortSid(inv.session.terminalSid),
+    bridge: inv.bridgeSessionId.slice(0, 8),
+    generation: inv.generation,
+    target: inv.targetRef,
+    reason: inv.reason,
+  });
+  /** 同一次失效只留一条；重复 latch 只更新原因，不叠加通知。 */
+  const latchInvalidation = (session, fault) => {
+    if (!session || session.tornDown || !fault?.bridgeSessionId) return null;
+    const sid = session.terminalSid;
+    const prev = invalidations.get(sid);
+    if (prev?.bridgeSessionId === fault.bridgeSessionId && prev.generation === fault.bridgeGeneration) {
+      prev.reason = mapInvalidationReason(fault.reason ?? prev.reason);
+      return prev;
+    }
+    const inv = {
+      bridgeSessionId: fault.bridgeSessionId,
+      generation: fault.bridgeGeneration ?? 1,
+      recoveryId: fault.recoveryId ?? null,
+      targetRef: boundTargetRef(session),
+      reason: mapInvalidationReason(fault.reason),
+      session,
+      deliveries: 0,
+      at: Date.now(),
+    };
+    invalidations.set(sid, inv);
+    emit('bridge-invalidation-latched', invalidationTrace(inv));
+    flushInvalidation(session);
+    return inv;
+  };
+  /** 配对恢复/迟到帧可补发，但同一次失效最多三次；失败时留在闩锁里等下一次触发。 */
+  const flushInvalidation = (session, { repeat = false } = {}) => {
+    const inv = invalidations.get(session?.terminalSid);
+    if (!inv || session.tornDown || inv.deliveries >= (repeat ? 3 : 1)) return false;
+    const delivered = session.push({
+      zcode_type: 'bridge-degraded',
+      bridgeSessionId: inv.bridgeSessionId,
+      bridgeGeneration: inv.generation,
+      ...(inv.recoveryId ? { recoveryId: inv.recoveryId } : {}),
+      reason: inv.reason,
+    });
+    if (delivered) {
+      inv.deliveries += 1;
+      emit('bridge-invalidation-sent', { ...invalidationTrace(inv), deliveries: inv.deliveries });
+    }
+    return Boolean(delivered);
+  };
+  const clearInvalidation = session => {
+    if (!session) return;
+    if (invalidations.delete(session.terminalSid))
+      emit('bridge-invalidation-cleared', { terminalSid: shortSid(session.terminalSid) });
+  };
+  /** 桥被解约（换代/关页/正常切换）：gateway、broker 和租约都释放，不发失效。 */
+  const releaseBridge = (sid, entry, reason) => {
+    entry.gateway.dispose(reason);
+    entry.registryLease?.release();
+    bridges.delete(sid);
+    emit('bridge-disposed', { terminalSid: shortSid(sid), reason, target: entry.targetRef });
+  };
 
   // 可开桥的工作区 = 上游窗口上报的本地工作区（DEV-05）。官方桌面挂接本地工作区时用的是窗口共享 host
   // （webRemoteControlSharedHostAttachments.ts attachLocalHost，不看 workspacePath），agent 方法带显式
@@ -90,6 +158,8 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
     pairStatus: session => {
       const status = pairStatusOf(session);
       lastPairStatus.set(session, status);
+      // 配对 ack 由 ws2 在回调返回后同步发出；微任务在其后补发旧桥失效，顺序与桌面一致。
+      if (status === 'matched') queueMicrotask(() => flushInvalidation(session, { repeat: true }));
       return status === 'matched';
     },
     onPayload: (payload, session) => {
@@ -101,11 +171,13 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           requestId: payload.requestId,
           success: true,
           result: {
-            windowControlSessionId: 'hub-' + session.terminalSid.slice(0, 12),
+            windowControlSessionId: 'hub-' + shortSid(session.terminalSid),
             ...(up?.desktopAppVersion ? { desktopAppVersion: up.desktopAppVersion } : {}),
             workspaces: workspaceTarget(session),
           },
         });
+        // 恢复中的页面在 bootstrap 之后补收一次旧桥失效（同一闩锁去重）。
+        queueMicrotask(() => flushInvalidation(session, { repeat: true }));
         return;
       }
       if (type === 'workspace-list-request') {
@@ -133,8 +205,9 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           session.push({ zcode_type: 'workspace-bridge-error', requestId: payload.requestId, bridgeSessionId: payload.bridgeSessionId, reason: 'workspace-closed', error: 'workspace not bridgeable on this hub' });
           return;
         }
-        // DEV-06：旧桥按官方语义被新开顶替（在途调用随旧 adapter 终结，页面走恢复）
-        bridges.get(session.terminalSid)?.gateway.dispose('superseded-by-new-open');
+        // DEV-06：正常切换只清理旧桥（gateway/broker/租约），不推失效、不踢当前 socket。
+        const previous = bridges.get(session.terminalSid);
+        if (previous) releaseBridge(session.terminalSid, previous, 'superseded-by-new-open');
         const gateway = createBridgeGateway({
           bridgeSessionId: payload.bridgeSessionId,
           generation: payload.bridgeGeneration ?? 1,
@@ -145,6 +218,13 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           ...(up.hubQueue ? { hubQueue: up.hubQueue } : {}),
           ...(typeof up.schedule === 'function' ? { schedule: up.schedule } : {}),
           session,
+          // 降级只通知闩锁：页面收到旧 ID 的失效后按新 identity 重开，晚到帧不跨桥转发。
+          notifyDegraded: fault => {
+            const current = bridges.get(session.terminalSid);
+            if (current?.gateway !== gateway) return;
+            latchInvalidation(session, fault);
+            releaseBridge(session.terminalSid, current, fault.reason);
+          },
           // 桥绑定到页面请求的工作区（窗口内任一本地工作区）；上游仍是该目标唯一的那条连接
           target: { workspacePath: scope.workspacePath, ...(payload.taskId ? { taskId: payload.taskId } : {}) },
         });
@@ -154,11 +234,12 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           : null;
         bridges.set(session.terminalSid, {
           gateway, workspacePath: scope.workspacePath, targetRef: up.ref ?? null,
-          registryLease,
-          scope,
+          registryLease, session, scope,
           openedAt: Date.now(),
+          firstBusinessAt: null,
         });
-        emit('bridge-opened', { terminalSid: session.terminalSid.slice(0, 12), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(scope.workspacePath) });
+        clearInvalidation(session); // 新 identity 的 open 已证明页面消费了旧失效
+        emit('bridge-opened', { terminalSid: shortSid(session.terminalSid), bridgeSessionId: gateway.bridgeSessionId.slice(0, 8), generation: payload.bridgeGeneration ?? 1, workspace: path.basename(scope.workspacePath) });
         // 时序关键（REV-03/FIX-10）：先交付 ready（页面据此创建 adapter/ChannelClient 与
         // pendingRelayProtocol），再 activate() 发 Initialize——不用固定 sleep。
         session.push({
@@ -170,14 +251,24 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
           bridge: gateway.bridge,
         });
         gateway.activate();
-        log(`bridge open for ${session.terminalSid.slice(0, 8)} -> ${up.workspacePath}`);
+        log(`bridge open for ${shortSid(session.terminalSid)} (${gateway.bridgeSessionId.slice(0, 8)}) -> ${path.basename(scope.workspacePath)}`);
         return;
       }
       if (type === 'rpc-frame' || type === 'rpc-frame-ack') {
         const entry = bridges.get(session.terminalSid);
-        if (!entry || entry.gateway.degraded) {
-          // 无桥时的帧：官方协议按 bridgeSessionId 幂等消费，缺桥即丢弃（页面会走恢复）
+        const lateFrame = payload.bridgeSessionId && entry?.gateway.bridgeSessionId !== payload.bridgeSessionId;
+        if (!entry || entry.gateway.degraded || lateFrame) {
+          // 缺桥/降级的晚帧不能跨桥转发；按已闩锁的旧桥标识给一次带 ID 的失败信号，
+          // 同一次失效有投递上限，不会每条帧都刷一条通知。
+          const inv = invalidations.get(session.terminalSid);
+          if (inv && (!payload.bridgeSessionId || payload.bridgeSessionId === inv.bridgeSessionId)) {
+            flushInvalidation(session, { repeat: true });
+          }
           return;
+        }
+        if (!entry.firstBusinessAt) {
+          entry.firstBusinessAt = Date.now();
+          emit('bridge-first-frame', { terminalSid: shortSid(session.terminalSid), bridge: entry.gateway.bridgeSessionId.slice(0, 8), msSinceOpen: Date.now() - entry.openedAt });
         }
         entry.gateway.acceptPayload(payload);
         return;
@@ -190,7 +281,41 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
         return; // 记录型/遥测：DEV-07 观察性接入，当前只收不放
       }
       if (type === 'workspace-reconnect-request') {
-        session.push({ zcode_type: 'workspace-reconnect-response', requestId: payload.requestId, workspaceKey: payload.workspaceKey, success: false, error: 'hub reconnect pending DEV-16' });
+        // 官方 workspace-reconnect-response（desktop webRemoteControlManager:1439）经该目标的
+        // appRequest 转发；requestId/workspaceKey 回填页面 id，上游 id 不出 hub。
+        const requestId = payload.requestId;
+        const workspaceKey = payload.workspaceKey;
+        const reply = fields => session.push({ zcode_type: 'workspace-reconnect-response', requestId, workspaceKey, ...fields });
+        const up = upstreamFor(session);
+        const bound = typeof workspaceKey === 'string' && availableWorkspaces(session).some(
+          row => resolveWorkspaceScope({ workspacePath: row.workspacePath })?.workspacePath === workspaceKey,
+        );
+        if (!up?.lease?.valid || typeof up.appRequest !== 'function') {
+          reply({ success: false, error: 'upstream-disconnected' });
+          return;
+        }
+        if (!bound) {
+          reply({ success: false, error: 'workspace-not-bound' });
+          return;
+        }
+        const forwardId = 'wsreconn-' + crypto.randomUUID();
+        let timer;
+        emit('workspace-reconnect', { terminalSid: shortSid(session.terminalSid), workspace: path.basename(workspaceKey) });
+        Promise.race([
+          up.appRequest({ zcode_type: 'workspace-reconnect-request', requestId: forwardId, workspaceKey }, 'workspace-reconnect-response'),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('workspace reconnect timeout'), { code: 'reconnect-timeout' })), reconnectTimeoutMs);
+          }),
+        ]).then(response => {
+          if (response?.zcode_type !== 'workspace-reconnect-response' ||
+              response.requestId !== forwardId || response.workspaceKey !== workspaceKey) {
+            return { success: false, error: 'workspace-reconnect-response-mismatch' };
+          }
+          if (response.success !== true) return { success: false, error: String(response.error || 'workspace reconnect failed').slice(0, 300) };
+          return { success: true };
+        }, error => ({ success: false, error: String(error?.message || error).slice(0, 300) }))
+          .then(reply)
+          .finally(() => clearTimeout(timer));
         return;
       }
       if (type === 'platform-request') {
@@ -284,14 +409,10 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
     },
     onClosed: (session, reason) => {
       const entry = bridges.get(session.terminalSid);
-      if (entry) {
-        entry.gateway.dispose('page-disconnected');
-        entry.registryLease?.release();
-        bridges.delete(session.terminalSid);
-        emit('bridge-disposed', { terminalSid: session.terminalSid.slice(0, 12), reason: 'page-disconnected' });
-      }
+      if (entry) releaseBridge(session.terminalSid, entry, 'page-disconnected');
+      clearInvalidation(session);
       viewStates.delete(session.terminalSid);
-      log(`session ${session.terminalSid.slice(0, 8)} closed: ${reason}`);
+      log(`session ${shortSid(session.terminalSid)} closed: ${reason}`);
     },
   });
 
@@ -304,16 +425,20 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
     openedAt: entry.openedAt,
     leaseHolder: entry.registryLease ? `bridge:${sid.slice(0, 12)}` : null,
     target: entry.targetRef,
+    firstBusinessMs: entry.firstBusinessAt ? Date.now() - entry.firstBusinessAt : null,
   }));
 
   /** 上游换代：该目标的桥全部失效（页面走官方恢复重建）；不给 ref 则全部目标。 */
   const disposeBridges = (targetRef = null) => {
-    for (const [sid, entry] of bridges) {
+    for (const [sid, entry] of [...bridges]) {
       if (targetRef !== null && entry.targetRef !== targetRef) continue;
-      entry.gateway.dispose('terminal-owner-ended');
-      entry.registryLease?.release();
-      bridges.delete(sid);
-      emit('bridge-disposed', { terminalSid: sid.slice(0, 12), reason: 'terminal-owner-ended', target: entry.targetRef });
+      releaseBridge(sid, entry, 'terminal-owner-ended');
+      latchInvalidation(entry.session, {
+        bridgeSessionId: entry.gateway.bridgeSessionId,
+        bridgeGeneration: entry.gateway.bridge.bridgeGeneration,
+        recoveryId: entry.gateway.bridge.recoveryId,
+        reason: 'terminal-owner-ended',
+      });
     }
   };
 
@@ -326,6 +451,8 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
       if (lastPairStatus.get(session) === status) continue;
       lastPairStatus.set(session, status);
       session.send({ type: 'pair_status_ack', terminal_sid: session.terminalSid, pair_status: status });
+      // 配对恢复：先让 matched 到达，再在微任务里补发旧桥失效（页面据此只重建一次）。
+      if (status === 'matched') queueMicrotask(() => flushInvalidation(session, { repeat: true }));
     }
   };
 
@@ -353,5 +480,6 @@ export function attachWs2Service({ server, getUpstream, registry = null, observe
     hasSessions,
     bridges,
     viewStates,
+    invalidations,
   };
 }

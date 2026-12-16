@@ -6,11 +6,14 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { attachWs2Service } from '../hub/ws2-service.mjs';
 import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
+import { createTargetRegistry } from '../hub/target-registry.mjs';
 import { createWs2Client } from './helpers/ws2-client.mjs';
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // 上游上下文形状 = server.mjs 的真实提供形状（DEV-04 多目标）：每个目标各自
 // { ref, lease, desktopAppVersion, workspacePath, getClient, broker, schedule }。
-function startHub({ upstream, upstreams = null }) {
+function startHub({ upstream, upstreams = null, registry = null, reconnectTimeoutMs = undefined }) {
   const server = http.createServer(() => {});
   let currentUpstream = upstream;
   const byRef = upstreams ?? {};
@@ -19,6 +22,8 @@ function startHub({ upstream, upstreams = null }) {
       const service = attachWs2Service({
         server,
         getUpstream: ref => (ref ? byRef[ref] ?? null : currentUpstream),
+        ...(registry ? { registry } : {}),
+        ...(reconnectTimeoutMs === undefined ? {} : { reconnectTimeoutMs }),
       });
       resolve({ server, service, setUpstream: v => { currentUpstream = v; }, port: server.address().port, broker: upstream?.broker });
     });
@@ -136,7 +141,9 @@ test('ws2-service：桥开目标校验 + ready 结构 + 上游换代清理（lea
   hub.broker.resetForGeneration();
   hub.service.onUpstreamGenerationChanged();
   const degraded = await ws.next(m => m.type === 'data' && m.payload?.zcode_type === 'bridge-degraded');
-  assert.equal(degraded.payload.bridgeSessionId, bridgeId);
+  // 同页只保留最后一次失效：之前几次开桥已正常顶替，不需要逐条补发旧 ID。
+  assert.equal(degraded.payload.bridgeSessionId, bridgeTask);
+  assert.equal(ws.messages.filter(m => m.payload?.zcode_type === 'bridge-degraded').length, 1);
   assert.equal(hub.service.bridges.size, 0);
 
   ws.close();
@@ -283,4 +290,160 @@ test('R28-A：手机 WS2 队列请求（列表/取消）经目标绑定 hubQueue
     assert.equal(reply.payload.error, 'hub-queue-unavailable');
     ws.close();
   } finally { closeHub(noQueue); }
+});
+
+test('失效闩锁：丢一次后配对恢复补发旧桥 ID，重复触发有上限，新桥接管即清', async () => {
+  const hub = await startHub({ upstream: connectedUpstream('/tmp/proj-a') });
+  try {
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+    const oldBridge = crypto.randomUUID();
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-old', bridgeSessionId: oldBridge, workspaceKey: '/tmp/proj-a' } });
+    await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-old');
+
+    hub.setUpstream(null);
+    hub.service.onUpstreamLost();
+    const first = await ws.next(m => m.payload?.zcode_type === 'bridge-degraded');
+    assert.equal(first.payload.bridgeSessionId, oldBridge);
+    assert.equal(first.payload.reason, 'terminal-owner-ended');
+    const degraded = () => ws.messages.filter(m => m.payload?.zcode_type === 'bridge-degraded');
+    await ws.next(m => m.type === 'pair_status_ack' && m.pair_status === 'waiting');
+    assert.ok(ws.messages.findIndex(m => m.payload?.zcode_type === 'bridge-degraded') <
+      ws.messages.findIndex(m => m.type === 'pair_status_ack' && m.pair_status === 'waiting'),
+      '失效先于 waiting 到达');
+
+    // 桌面回到线上：matched 之后的微任务补发同一个旧 ID，不因重复查询刷屏。
+    hub.setUpstream(connectedUpstream('/tmp/proj-a'));
+    hub.service.syncPairStatus();
+    await ws.next(m => m.type === 'pair_status_ack' && m.pair_status === 'matched');
+    await sleep(30);
+    assert.equal(degraded().length, 2, '重新配对补发一次');
+    assert.equal(degraded().at(-1).payload.bridgeSessionId, oldBridge);
+    for (let i = 0; i < 3; i += 1) {
+      ws.sendJson({ type: 'pair_status_query' });
+      await sleep(20);
+    }
+    assert.equal(degraded().length, 3, '同一次失效最多三次通知');
+    assert.equal(hub.service.invalidations.size, 1);
+
+    // 新 identity 的 open 证明旧失效已被消费：闩锁清空，后续配对不再补发。
+    const newBridge = crypto.randomUUID();
+    ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: 'r-new', bridgeSessionId: newBridge, workspaceKey: '/tmp/proj-a' } });
+    await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === 'r-new');
+    assert.equal(hub.service.invalidations.size, 0);
+    ws.sendJson({ type: 'pair_status_query' });
+    await sleep(30);
+    assert.equal(degraded().length, 3, '新桥接管后不再补发旧失效');
+    ws.close();
+  } finally { closeHub(hub); }
+});
+
+test('缺桥/晚帧不跨桥转发；失效只发给同目标同页面', async () => {
+  const refA = 'acct::mid-a::sid-a';
+  const refB = 'acct::mid-b::sid-b';
+  const upA = connectedUpstream('/tmp/proj-a', refA);
+  const upB = connectedUpstream('/tmp/proj-b', refB);
+  const hub = await startHub({ upstream: upA, upstreams: { [refA]: upA, [refB]: upB } });
+  try {
+    const open = async (token, requestId, bridgeId, workspaceKey) => {
+      const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${token}`);
+      await ws.open();
+      ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+      await ws.next(m => m.type === 'auth_ack');
+      ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId, bridgeSessionId: bridgeId, workspaceKey } });
+      await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === requestId);
+      return ws;
+    };
+    const oldA = crypto.randomUUID();
+    const pageA = await open(hub.service.tickets.issue(refA).token, 'a1', oldA, '/tmp/proj-a');
+    const bridgeB = crypto.randomUUID();
+    const pageB = await open(hub.service.tickets.issue(refB).token, 'b1', bridgeB, '/tmp/proj-b');
+    const degradedBefore = pageB.messages.filter(m => m.payload?.zcode_type === 'bridge-degraded').length;
+
+    hub.service.onUpstreamLost(refA);
+    await pageA.next(m => m.payload?.zcode_type === 'bridge-degraded');
+    await sleep(30);
+    assert.equal(pageB.messages.filter(m => m.payload?.zcode_type === 'bridge-degraded').length, degradedBefore, '另一目标页面收不到失效');
+    assert.equal(hub.service.bridges.size, 1, 'B 的桥继续可用');
+
+    // 旧桥的晚帧发到 A：闩锁的 ID 不符时不给 B 任何信号，也不重建旧桥。
+    pageA.sendJson({ type: 'data', payload: { zcode_type: 'rpc-frame', bridgeSessionId: oldA, seq: 1 } });
+    await sleep(30);
+    assert.equal(hub.service.bridges.size, 1);
+    assert.equal([...hub.service.bridges.values()][0].gateway.bridgeSessionId, bridgeB);
+    assert.equal(pageB.messages.filter(m => m.payload?.zcode_type === 'bridge-degraded').length, degradedBefore);
+    pageA.close(); pageB.close();
+  } finally { closeHub(hub); }
+});
+
+test('正常切换三次只留一份租约，关页归零且不推失效', async () => {
+  const registry = createTargetRegistry();
+  const ref = registry.register({ accountId: 'a', deviceMid: 'm', deviceSid: 's' });
+  const hub = await startHub({ upstream: connectedUpstream('/tmp/proj-a', ref), registry });
+  try {
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+    for (let i = 0; i < 3; i += 1) {
+      ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-bridge-open', requestId: `sw-${i}`, bridgeSessionId: crypto.randomUUID(), workspaceKey: '/tmp/proj-a' } });
+      await ws.next(m => m.payload?.zcode_type === 'workspace-bridge-ready' && m.payload.requestId === `sw-${i}`);
+    }
+    assert.equal(registry.outstandingLeases(ref).length, 1, '替换旧桥时释放旧租约');
+    assert.equal(ws.messages.filter(m => m.payload?.zcode_type === 'bridge-degraded').length, 0, '正常切换不触发重连');
+    ws.close();
+    await sleep(50);
+    assert.equal(registry.outstandingLeases(ref).length, 0, '关页租约归零');
+  } finally { closeHub(hub); }
+});
+
+test('workspace-reconnect-request 经目标 appRequest 转发并逐个回执（含不支持/超时）', async () => {
+  const seen = [];
+  let mode = 'success';
+  const upstream = connectedUpstream('/tmp/proj-a');
+  upstream.appRequest = async (payload, responseType) => {
+    seen.push({ payload, responseType });
+    if (mode === 'fail') return { zcode_type: responseType, requestId: payload.requestId, workspaceKey: payload.workspaceKey, success: false, error: 'renderer refused' };
+    if (mode === 'hang') return new Promise(() => {});
+    return { zcode_type: responseType, requestId: payload.requestId, workspaceKey: payload.workspaceKey, success: true };
+  };
+  const hub = await startHub({ upstream, reconnectTimeoutMs: 80 });
+  try {
+    const ws = createWs2Client(`ws://127.0.0.1:${hub.port}/ws2/terminal?token=${hub.service.tickets.issue().token}`);
+    await ws.open();
+    ws.sendJson({ type: 'auth_init', device_sid: 'd_test' });
+    await ws.next(m => m.type === 'auth_ack');
+
+    const request = (requestId, workspaceKey) => {
+      ws.sendJson({ type: 'data', payload: { zcode_type: 'workspace-reconnect-request', requestId, workspaceKey } });
+      return ws.next(m => m.payload?.zcode_type === 'workspace-reconnect-response' && m.payload.requestId === requestId);
+    };
+    const ok = await request('rc1', '/tmp/proj-a');
+    assert.equal(ok.payload.success, true);
+    assert.equal(ok.payload.workspaceKey, '/tmp/proj-a');
+    assert.equal(seen[0].payload.zcode_type, 'workspace-reconnect-request');
+    assert.equal(seen[0].responseType, 'workspace-reconnect-response');
+    assert.notEqual(seen[0].payload.requestId, 'rc1', '页面 id 不出 hub');
+
+    mode = 'fail';
+    const failed = await request('rc2', '/tmp/proj-a');
+    assert.equal(failed.payload.success, false);
+    assert.match(failed.payload.error, /renderer refused/);
+    const unbound = await request('rc3', '/tmp/not-bound');
+    assert.equal(unbound.payload.success, false);
+    assert.equal(unbound.payload.error, 'workspace-not-bound');
+    assert.equal(seen.length, 2, '未绑定工作区不转发');
+
+    hub.setUpstream(null);
+    const offline = await request('rc4', '/tmp/proj-a');
+    assert.equal(offline.payload.error, 'upstream-disconnected');
+    hub.setUpstream(upstream);
+    mode = 'hang';
+    const timedOut = await request('rc5', '/tmp/proj-a');
+    assert.equal(timedOut.payload.success, false);
+    assert.match(timedOut.payload.error, /timeout/);
+    ws.close();
+  } finally { closeHub(hub); }
 });

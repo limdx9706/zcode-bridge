@@ -2,7 +2,7 @@
 // 全部受控夹具（真实桌面单窗口能力边界外的多目标行为在此覆盖）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTargetRegistry, targetRefOf, resolveWorkspaceScope } from '../hub/target-registry.mjs';
+import { createTargetRegistry, targetRefOf, resolveWorkspaceScope, RELEASED_LEASE_LIMIT } from '../hub/target-registry.mjs';
 import { createObserver, assembleObserveReport } from '../hub/observe.mjs';
 import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
 
@@ -51,6 +51,21 @@ test('DEV-06：租约台账——持有/释放/换代标记/有未释放租约�
   assert.throws(() => registry.unregister(ref), /target-has-outstanding-leases/);
   lease2.release();
   assert.equal(registry.unregister(ref), true);
+});
+
+test('DEV-06：已释放租约有界；活跃租约不受上限影响', () => {
+  const registry = createTargetRegistry();
+  const ref = registry.register({ accountId: 'a', deviceMid: 'M1', deviceSid: 'S1' });
+  const live = registry.acquireLease(ref, 'codex-call', { generation: 2 });
+  for (let i = 0; i < RELEASED_LEASE_LIMIT + 20; i += 1) {
+    registry.acquireLease(ref, `bridge:p${i}`, { generation: 1 }).release();
+  }
+  const target = registry.get(ref);
+  assert.equal(target.leases.size, RELEASED_LEASE_LIMIT + 1, '只保留最近的已释放项 + 活跃项');
+  assert.equal(registry.outstandingLeases(ref).length, 1, '活跃租约仍可用');
+  assert.ok([...target.leases.values()].some(l => l.holder === 'codex-call' && !l.releasedAt));
+  live.release();
+  assert.equal(registry.outstandingLeases(ref).length, 0);
 });
 
 test('DEV-05：作用域解析——三类身份互异；同路径不同身份不是同一工作区', () => {

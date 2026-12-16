@@ -22,6 +22,9 @@ export function resolveWorkspaceScope({ workspacePath, workspaceIdentity, remote
   return null;
 }
 
+// 已释放的租约只保留一小段供观察/对账；活跃租约永不因上限被回收。
+export const RELEASED_LEASE_LIMIT = 64;
+
 export function createTargetRegistry({ now = Date.now } = {}) {
   /** ref -> {
    *    accountId, deviceMid, deviceSid, name, platform, registeredAt,
@@ -104,7 +107,13 @@ export function createTargetRegistry({ now = Date.now } = {}) {
         leaseId, ref, holder,
         release() {
           const entry = target.leases.get(leaseId);
-          if (entry && !entry.releasedAt) entry.releasedAt = now();
+          if (!entry || entry.releasedAt) return;
+          entry.releasedAt = now();
+          // 已释放的历史项有界；只淘汰最旧的已释放项，活跃租约不受影响。
+          const released = [...target.leases.entries()].filter(([, l]) => l.releasedAt);
+          for (const [oldId] of released.slice(0, Math.max(0, released.length - RELEASED_LEASE_LIMIT))) {
+            target.leases.delete(oldId);
+          }
         },
       };
     },

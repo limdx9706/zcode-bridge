@@ -255,6 +255,53 @@ export default [
     },
   },
   {
+    id: 'PW-H11', env: '受控；只断手机 WS、桌面在线', modes: ['controlled'], devId: 'DEV-16',
+    setup: '原会话有内容；输入未发送草稿',
+    summary: '第一次重连 WS 被断，原连接恢复后回到同一会话并发送',
+    expected: '不刷新重进、不重选设备；草稿保留；读到同一会话并发一条；只重建一次目标桥',
+    stackOptions: { channelsFactory: withTasks() },
+    timeoutMs: 180_000,
+    async fn(t) {
+      const { page } = t;
+      const marker = 'QA_H11 断线后草稿';
+      await t.login();
+      await t.openDevice();
+      await t.openTask('H 组任务');
+      await t.seeText('夹具助手回复一');
+      await t.type(marker);
+      const opensBefore = t.stack.hubLog.filter(line => line.includes('bridge open for')).length;
+      // 只断手机与 hub 的 WS：掐掉第一次重连尝试，桌面/上游全程在线。
+      let aborted = false;
+      await page.context().routeWebSocket('**/ws2/terminal**', async route => {
+        if (!aborted) {
+          aborted = true;
+          await route.abort();
+          return;
+        }
+        await route.continue();
+      });
+      await page.context().setOffline(true);
+      await page.waitForTimeout(2000);
+      await page.context().setOffline(false);
+      await t.until(() => aborted, { timeout: 30_000, interval: 500, what: '第一次重连 WS 被断' });
+      // 关键断言：没有刷新/重进也能回到原会话，输入草稿保留。
+      await page.getByRole('main').getByText('夹具助手回复一', { exact: false }).first().waitFor({ timeout: 40_000 });
+      const draft = (await t.composer().innerText().catch(() => '')).replace(/\u00a0/g, ' ').trim();
+      t.ev.observe('h11.draftAfterWsDrop', draft.slice(0, 40));
+      if (draft !== marker) throw new Error(`手机 WS 重连后草稿丢失：${draft}`);
+      await t.send();
+      await page.getByRole('main').getByText(marker, { exact: true }).first().waitFor({ timeout: 30_000 });
+      const sends = t.stack.state.commands.filter(e => e?.type === 'sendText' && e.payload?.text === marker).length;
+      t.ev.observe('h11.sends', sends);
+      if (sends !== 1) throw new Error(`恢复后同一输入应只到达一次，实际 ${sends}`);
+      const opens = t.stack.hubLog.filter(line => line.includes('bridge open for')).length - opensBefore;
+      t.ev.observe('h11.bridgeOpens', opens);
+      if (opens > 1) throw new Error(`同页恢复只应重建一次目标桥，实际 ${opens}`);
+      await page.context().unroute('**/ws2/terminal**');
+      await t.shot('ws-reconnected');
+    },
+  },
+  {
     id: 'PW-H10', env: '受控；上游被动丢失且离线 20s', modes: ['controlled'], devId: 'DEV-06',
     setup: '会话已打开；hub→桌面的上游被动断开，设备 20s 后才回到在线',
     summary: '上游被动丢失（对应桌面关远控 / 断网）超过页面桥重建重试预算（1s+2s+5s）与单次等待窗口（15s）后恢复',

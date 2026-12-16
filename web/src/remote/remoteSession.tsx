@@ -385,6 +385,13 @@ async function bootstrapExternalRelayWebRemoteControl(
   };
 
   let bootstrapping = false;
+  // 配对回调先于 sendReady({kind})：把业务决定延后一轮微任务，先看连接是否换代。
+  let hasPairedOnce = false;
+  let sendReadyKind: "same-socket" | "reconnected-socket" | null = null;
+  let staleBridgeOnPair = false;
+  let pairGeneration = 0;
+  let retryOnPairedSocket = false;
+  const PAIRED_REOPEN = "paired-reopen:";
   let ready = false;
   let terminated = false;
   let isPageUnloading = false;
@@ -541,6 +548,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     if (bridgeRecoveryRetryTimer) clearTimeout(bridgeRecoveryRetryTimer);
     bridgeRecoveryRetryTimer = undefined;
     bridgeRecoveryRetryAttempt = 0;
+    retryOnPairedSocket = false;
   };
 
   const scheduleBridgeRecoveryRetry = (): void => {
@@ -557,7 +565,9 @@ async function bootstrapExternalRelayWebRemoteControl(
     bridgeRecoveryRetryAttempt += 1;
     bridgeRecoveryRetryTimer = setTimeout(() => {
       bridgeRecoveryRetryTimer = undefined;
-      void recoverVisibleSession("bridge-rebuild-retry");
+      // 配对 socket 仍健康时，重试也只在当前连接重开，不踢掉它。
+      void recoverVisibleSession(retryOnPairedSocket
+        ? `${PAIRED_REOPEN}bridge-rebuild-retry` : "bridge-rebuild-retry");
     }, delay);
   };
 
@@ -567,7 +577,10 @@ async function bootstrapExternalRelayWebRemoteControl(
     }
     const preferredWorkspaceKey = currentWorkspaceKey;
     const preferredTaskId = currentTaskId;
-    const isBridgeRebuildRetry = reason === "bridge-rebuild-retry";
+    // 已在配对连接上时只重开工作区桥：recoverConnection 会主动断开这条好连接。
+    const reopenOnPairedSocket = reason.startsWith(PAIRED_REOPEN);
+    if (reopenOnPairedSocket) retryOnPairedSocket = true;
+    const isBridgeRebuildRetry = reason.endsWith("bridge-rebuild-retry");
     if (!isBridgeRebuildRetry) {
       bridgeRecoveryRetryAttempt = 0;
       currentRecoveryId = createWebRemoteControlRequestId("recovery");
@@ -591,9 +604,12 @@ async function bootstrapExternalRelayWebRemoteControl(
           currentTaskId: preferredTaskId,
         });
       }
-      await transport.recoverConnection();
-      transportRecovered = true;
-      if (!requiresBridgeRebuild && activeRelayProtocol && !activeRelayProtocol.isDegraded()) {
+      if (reopenOnPairedSocket) transportRecovered = true;
+      else {
+        await transport.recoverConnection();
+        transportRecovered = true;
+      }
+      if (!reopenOnPairedSocket && !requiresBridgeRebuild && activeRelayProtocol && !activeRelayProtocol.isDegraded()) {
         if (checkVersionOnRecovery) {
           try {
             await checkDesktopVersion();
@@ -718,6 +734,8 @@ async function bootstrapExternalRelayWebRemoteControl(
       if (terminated || versionGuard.isBlocked()) {
         return;
       }
+      const previousState = terminalTransportState;
+      if (state === "waiting" && previousState === "paired") staleBridgeOnPair = true;
       taskViewPublisher.transportStateChanged(state, terminalTransportState);
       terminalTransportState = state;
       if (state !== "paired") versionGuard.invalidate();
@@ -728,36 +746,63 @@ async function bootstrapExternalRelayWebRemoteControl(
       if (state !== "paired") {
         return;
       }
-      connection.onPaired();
-      if (bootstrapping && pendingVersionCheck) return;
-      if ((activeRelayProtocol && !activeRelayProtocol.isDegraded()) || bootstrapping) {
-        if (!checkVersionOnRecovery) return;
-        void checkDesktopVersion().catch(error => {
-          if (!terminated && !versionGuard.isBlocked()) {
-            void recoverVisibleSession("visible");
-            if (!import.meta.env.PROD) console.warn("[remote-session] version check failed", error);
-          }
-        });
-        return;
+      pairGeneration += 1;
+      const generation = pairGeneration;
+      const decidePaired = () => {
+        if (terminated || versionGuard.isBlocked() || pairGeneration !== generation) return;
+        connection.onPaired();
+        if (bootstrapping && pendingVersionCheck) return;
+        // sendReady({kind}) 与本回调同一次同步调用、在其之后；微任务里已能判定连接换代。
+        const kind = sendReadyKind;
+        sendReadyKind = null;
+        const needsReopen = staleBridgeOnPair || kind === "reconnected-socket";
+        if (!needsReopen && ((activeRelayProtocol && !activeRelayProtocol.isDegraded()) || bootstrapping)) {
+          if (!checkVersionOnRecovery) return;
+          void checkDesktopVersion().catch(error => {
+            if (!terminated && !versionGuard.isBlocked() && !bootstrapping && !staleBridgeOnPair) {
+              void recoverVisibleSession("visible");
+              if (!import.meta.env.PROD) console.warn("[remote-session] version check failed", error);
+            }
+          });
+          return;
+        }
+        if (!bootstrapPairedSession) {
+          return;
+        }
+        bootstrapping = true;
+        if (needsReopen) {
+          staleBridgeOnPair = false;
+          // 已 paired：在该 socket 上重开一次目标桥，不调用会踢掉好连接的 recoverConnection。
+          void recoverVisibleSession(`${PAIRED_REOPEN}${kind ?? "waiting"}`)
+            .catch(error => {
+              if (pairGeneration === generation) renderBootstrapError(error);
+            })
+            .finally(() => {
+              bootstrapping = false;
+            });
+          return;
+        }
+        // 带上当前查看的 workspace / task（OBS-05）：后台恢复（recoverConnection 超窗后转
+        // recoverInBackground）回到 paired 走的是这里；不带目标会按 desktop 的 mobileViewState
+        // 落在首页草稿视图，而不是回到离线前所在的会话。首次配对没有目标，行为不变。
+        void bootstrapPairedSession(
+          currentWorkspaceKey
+            ? { preferredWorkspaceKey: currentWorkspaceKey, preferredTaskId: currentTaskId }
+            : undefined,
+        )
+          .catch(error => {
+            if (pairGeneration === generation) renderBootstrapError(error);
+          })
+          .finally(() => {
+            bootstrapping = false;
+          });
+      };
+      // 初配照常走快路径；重新配对必须让 sendReady 的 kind 先记录换代。
+      if (hasPairedOnce) queueMicrotask(decidePaired);
+      else {
+        hasPairedOnce = true;
+        decidePaired();
       }
-      if (!bootstrapPairedSession) {
-        return;
-      }
-      bootstrapping = true;
-      // 带上当前查看的 workspace / task（OBS-05）：后台恢复（recoverConnection 超窗后转
-      // recoverInBackground）回到 paired 走的是这里；不带目标会按 desktop 的 mobileViewState
-      // 落在首页草稿视图，而不是回到离线前所在的会话。首次配对没有目标，行为不变。
-      void bootstrapPairedSession(
-        currentWorkspaceKey
-          ? { preferredWorkspaceKey: currentWorkspaceKey, preferredTaskId: currentTaskId }
-          : undefined,
-      )
-        .catch(error => {
-          renderBootstrapError(error);
-        })
-        .finally(() => {
-          bootstrapping = false;
-        });
     },
     onFailure: failure => {
       renderBootstrapFailure(failure);
@@ -773,10 +818,26 @@ async function bootstrapExternalRelayWebRemoteControl(
       }
       sendMobileDiagnostic(diagnostic);
     },
-    onSendReady: () => {
+    onSendReady: ({ kind }) => {
       if (versionGuard.isBlocked()) return;
-      taskViewPublisher.flush();
-      replayWebRemoteControlWorkspaceBridgeFrames({ activeRelayProtocol, pendingRelayProtocol });
+      sendReadyKind = kind ?? null;
+      if (!kind || (kind === "same-socket" && !staleBridgeOnPair)) {
+        // 只有同一有效桥才重放原帧；标记降级的 adapter 本身也会拒绝重放。
+        taskViewPublisher.flush();
+        replayWebRemoteControlWorkspaceBridgeFrames({ activeRelayProtocol, pendingRelayProtocol });
+        return;
+      }
+      // 换代或曾进入 waiting：同步关闭旧桥的发送与重放，撤销在途 bootstrap/开桥，
+      // 旧请求失败不能卸载新页面；配对回调的恢复在下一轮微任务里只重建一次。
+      staleBridgeOnPair = true;
+      activeRelayProtocol?.markDegraded();
+      activeBridgeServiceRegistration?.dispose();
+      activeBridgeServiceRegistration = undefined;
+      pendingBridgeAbort?.abort();
+      pendingBridgeAbort = undefined;
+      pendingRelayProtocol?.dispose();
+      pendingRelayProtocol = undefined;
+      requester.rejectAll(toFailure("desktop-disconnected", "Web remote control socket changed during recovery."));
     },
     reloadPage: () => {
       window.location.reload();
@@ -928,6 +989,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     bridge: WebRemoteControlExternalWorkspaceBridge;
     services: Awaited<ReturnType<typeof connectViaProtocol>>;
     relayProtocol: ReturnType<typeof createAcknowledgedWebRemoteControlRelayProtocol>;
+    isCurrent: () => boolean;
   }> => {
     const bridgeSessionId = createWebRemoteControlRequestId("bridge");
     const bridgeGeneration = ++nextBridgeGeneration;
@@ -984,7 +1046,11 @@ async function bootstrapExternalRelayWebRemoteControl(
           reasonCode: fault.reasonCode,
         });
       }
-      void recoverVisibleSession(fault.reasonCode);
+      // 已 paired 时旧桥失效只在该连接重开；未配对（挂起/后台）才走完整传输恢复。
+      void recoverVisibleSession(
+        terminalTransportState === "paired"
+          ? `${PAIRED_REOPEN}${fault.reasonCode}` : fault.reasonCode,
+      );
     });
     const services = await connectWebRemoteControlWorkspaceBridgeServices({
       relayProtocol,
@@ -1020,11 +1086,12 @@ async function bootstrapExternalRelayWebRemoteControl(
     activeBridgeServiceRegistration = bridgeServiceRegistration;
     previousRelayProtocol?.dispose();
     previousBridgeServiceRegistration?.dispose();
+    staleBridgeOnPair = false;
     currentWorkspaceKey = response.bridge.workspaceKey;
     currentTaskId = response.bridge.initialTaskId;
     await updateMobileViewState(response.bridge.workspaceKey, response.bridge.initialTaskId);
     if (!isCurrent()) throw new Error("Workspace bridge request was superseded.");
-    return { bridge: response.bridge, services, relayProtocol };
+    return { bridge: response.bridge, services, relayProtocol, isCurrent };
   };
 
   const renderExternalRelayRoot = (
@@ -1243,6 +1310,36 @@ async function bootstrapExternalRelayWebRemoteControl(
     );
   };
 
+  /** 恢复原任务时，新桥必须真的能读到该任务才切服务；超时/换代如实失败，交给有界重试。 */
+  const confirmRecoveredBridgeReadable = async (
+    services: Awaited<ReturnType<typeof connectViaProtocol>>,
+    bridge: WebRemoteControlExternalWorkspaceBridge,
+    relayProtocol: ReturnType<typeof createAcknowledgedWebRemoteControlRelayProtocol>,
+    isCurrent: () => boolean,
+  ): Promise<void> => {
+    if (!bridge.initialTaskId) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        services.zcodeTaskService.getTaskMeta({
+          workspacePath: bridge.workspacePath,
+          taskId: bridge.initialTaskId,
+          ...(bridge.kind === "remote" && bridge.workspaceIdentity
+            ? { workspaceIdentity: bridge.workspaceIdentity } : {}),
+        }).catch(() => null),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Workspace bridge read is not ready.")), 5000);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    // pendingRelayProtocol 已被开桥流程收回；这里确认没有更新的 pending 桥抢走收帧路径。
+    if (!isCurrent() || relayProtocol.isDegraded() || pendingRelayProtocol === relayProtocol) {
+      throw new Error("Workspace bridge changed before its first read.");
+    }
+  };
+
   bootstrapPairedSession = async (options?: {
     preferredWorkspaceKey?: string;
     preferredTaskId?: string;
@@ -1292,7 +1389,11 @@ async function bootstrapExternalRelayWebRemoteControl(
       taskId: selectedWorkspace.taskId,
       taskHostId: selectedWorkspace.taskHostId,
     });
-    renderExternalRelayRoot(result.services, result.bridge);
+    if (options?.preferredWorkspaceKey) {
+      // 恢复链路：新桥可读后才切换服务；原任务明确回 chat。
+      await confirmRecoveredBridgeReadable(result.services, result.bridge, result.relayProtocol, result.isCurrent);
+    }
+    renderExternalRelayRoot(result.services, result.bridge, options?.preferredTaskId ? "chat" : undefined);
   };
 
   const lifecycle = createWebRemoteControlLifecycleRecovery({

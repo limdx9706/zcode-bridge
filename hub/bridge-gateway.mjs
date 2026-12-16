@@ -21,6 +21,21 @@ import {
 
 const log = (...parts) => process.stderr.write(`[gateway] ${parts.join(' ')}\n`);
 
+// 页面 bridge-degraded 只接受官方枚举（shared/src/validation.ts:524）。adapter 的
+// remote.rpcFrame.* 细粒度码留在日志里，发给页面的原因在这一点收口。
+const INVALIDATION_REASONS = new Set([
+  'rpc-transport-fault', 'rpc-frame-gap', 'buffer-overflow', 'buffer-timeout',
+  'source-session-replaced', 'terminal-owner-ended',
+]);
+export function mapInvalidationReason(code) {
+  if (INVALIDATION_REASONS.has(code)) return code;
+  const text = String(code ?? '');
+  if (/replayBufferExceeded|envelopeTooLarge|buffer/i.test(text)) return 'buffer-overflow';
+  if (/deliveryFailed|timeout|deadline/i.test(text)) return 'buffer-timeout';
+  if (/gap|futureAck|sequence/i.test(text)) return 'rpc-frame-gap';
+  return 'rpc-transport-fault';
+}
+
 // ---------- 白名单（通道级 + 方法级，fail-closed） ----------
 // 通道集合 = 官方 WEB_REMOTE_REPLAYABLE_ALLOWED_CHANNELS（windowHostAttachmentRpcPolicy.ts:21-78）。
 const MOBILE_ALLOWED_CHANNELS = new Set([
@@ -80,6 +95,7 @@ const featureDisabledError = method => {
  *   broker:      订阅 broker（hub 进程级单例）
  *   schedule(task, { label }): 统一调度入口（页面 RPC 以并发形态入队——见 upstream.mjs 文件头；默认直接执行）
  *   generation / recoveryId / bridgeSessionId: 桥身份三元组（与页面适配器严格一致）
+ *   notifyDegraded(fault): 失效通知统一交给服务闩锁；正常切换/关页只清理不通知。
  * 返回 {bridgeSessionId, bridge, acceptPayload, activate, degraded, dispose}
  */
 export function createBridgeGateway({
@@ -93,6 +109,7 @@ export function createBridgeGateway({
   generation = 1,
   recoveryId = 'rec-' + randomUUID(),
   bridgeSessionId = randomUUID(),
+  notifyDegraded = null,
 }) {
   if (typeof getLease !== 'function') throw new Error('gateway 需要 getLease');
   if (!broker) throw new Error('gateway 需要 broker');
@@ -126,8 +143,37 @@ export function createBridgeGateway({
   });
   adapter.onDegraded(fault => {
     degraded = true;
-    log(`bridge ${bridgeSessionId.slice(0, 8)} degraded: ${fault?.reasonCode}`);
+    const reason = mapInvalidationReason(fault?.reasonCode);
+    log(`bridge ${bridgeSessionId.slice(0, 8)} degraded: ${fault?.reasonCode} -> ${reason}`);
+    // 只通知服务闩锁；页面侧 adapter 已由同一 fault 终结，不再直接推一条重复失效。
+    try { notifyDegraded?.({ bridgeSessionId, generation, recoveryId, reason }); }
+    catch (error) { log(`degraded 通知失败: ${error?.message}`); }
   });
+
+  // 终结桥：notify=true 才推页面失效（上游换代/协议故障）；正常切换与关页只清理。
+  // 定义在队列门控之前，超限路径不再调用未定义的 dispose。
+  function disposeBridge(reason = 'terminal-owner-ended', { notify = false } = {}) {
+    if (disposed) return;
+    disposed = true;
+    if (notify) {
+      const pageReason = mapInvalidationReason(reason);
+      try { session.push({ zcode_type: 'bridge-degraded', bridgeSessionId, bridgeGeneration: generation, recoveryId, reason: pageReason }); }
+      catch { /* 页面已断开 */ }
+      try { notifyDegraded?.({ bridgeSessionId, generation, recoveryId, reason: pageReason }); }
+      catch (error) { log(`degraded 通知失败: ${error?.message}`); }
+    }
+    try { adapter.dispose(); } catch { /* 已释放 */ }
+    try { server.dispose(); } catch { /* 已释放 */ }
+    // 页面断开清理（DEF-009）：摘除该页面的全部订阅引用，归零才向上游退订——
+    // 死页面的引用残留，会让后来者订阅同一会话时走"共享订阅"分支、上游订阅永不释放。
+    // 清理失败必须落日志：静默吞掉等于没有清理。
+    try {
+      void broker.dropClient(pageConnectionId).catch(error => log(`dropClient 失败: ${error?.message}`));
+    } catch (error) {
+      log(`dropClient 调用异常: ${error?.message}`);
+    }
+    log(`bridge ${bridgeSessionId.slice(0, 8)} disposed: ${reason}`);
+  }
 
   // 页面下行帧的 flow 门控（REV-04 收尾）：页面 saturated 时入队，drained 放行；队列有界。
   // 注意门控包的是 ChannelServer 的 sink（listener）——帧必须经 server → adapter 编码成
@@ -152,7 +198,7 @@ export function createBridgeGateway({
     const bytes = measureFrameBytes(wire);
     if (outboundQueueBytes + bytes > OUTBOUND_BYTES_MAX) {
       log(`bridge ${bridgeSessionId.slice(0, 8)} 页面 saturated 且队列超限 → 官方 buffer-overflow 降级`);
-      dispose('buffer-overflow');
+      disposeBridge('buffer-overflow', { notify: true });
       return;
     }
     outboundQueue.push({ listener, wire, bytes });
@@ -348,24 +394,7 @@ export function createBridgeGateway({
       log(`bridge ${bridgeSessionId.slice(0, 8)} activated（ready 已交付，Initialize 已发）`);
     },
     get degraded() { return degraded || adapter.isDegraded(); },
-    /** 上游换代/页面断开时终结；发 bridge-degraded 让页面走官方恢复 */
-    dispose(reason = 'terminal-owner-ended') {
-      if (disposed) return;
-      disposed = true;
-      try {
-        if (!degraded) session.push({ zcode_type: 'bridge-degraded', bridgeSessionId, bridgeGeneration: generation, recoveryId, reason });
-      } catch { /* 页面已断开 */ }
-      try { adapter.dispose(); } catch { /* 已释放 */ }
-      try { server.dispose(); } catch { /* 已释放 */ }
-      // 页面断开清理（DEF-009）：摘除该页面的全部订阅引用，归零才向上游退订——
-      // 死页面的引用残留，会让后来者订阅同一会话时走"共享订阅"分支、上游订阅永不释放。
-      // 清理失败必须落日志：静默吞掉等于没有清理。
-      try {
-        void broker.dropClient(pageConnectionId).catch(error => log(`dropClient 失败: ${error?.message}`));
-      } catch (error) {
-        log(`dropClient 调用异常: ${error?.message}`);
-      }
-      log(`bridge ${bridgeSessionId.slice(0, 8)} disposed: ${reason}`);
-    },
+    /** 默认只清理；上游换代/协议故障由服务闩锁统一补发失效（见 disposeBridge）。 */
+    dispose: disposeBridge,
   };
 }
