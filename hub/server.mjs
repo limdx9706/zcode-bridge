@@ -38,7 +38,7 @@ function tasksFor({ref, target}) {
   }));
   return stores.get(ref);
 }
-const VERSION = '0.18.5';
+const VERSION = '0.18.6';
 // R23：进程生命周期留痕。容器 restart 策略会自动拉起，退出原因不落日志就无从追查。
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 for (const [signal, code] of Object.entries(SIGNAL_EXIT_CODES)) {
