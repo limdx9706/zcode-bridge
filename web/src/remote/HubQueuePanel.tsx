@@ -146,7 +146,7 @@ function QueueButton({ target }: { target: string | null }) {
         data-testid="hub-queue-panel"
         className="gap-0 max-w-[92vw] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 text-ui-base"
         style={{
-          maxHeight: "min(var(--radix-popover-content-available-height, 60vh), calc(var(--zbr-vv-height, 100vh) - 24px))",
+          maxHeight: "min(var(--radix-popover-content-available-height, 100dvh), calc(var(--zbr-vv-height, 100dvh) / 2))",
           animation: "none",
           opacity: 1,
         }}
