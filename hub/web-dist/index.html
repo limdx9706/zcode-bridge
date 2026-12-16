@@ -6,10 +6,77 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161616" />
+    <meta name="color-scheme" content="dark" />
     <title>ZCode</title>
-    <script type="module" crossorigin src="/assets/index-P0EI9e9k.js"></script>
+    <script>
+      // 与上游 packages/web/index.html 的浏览器主题画布对齐：普通浏览器没有 Electron vibrancy
+      // 兜底，必须给 html/body/#root 一个不透明的语义底色并同步原生控件主题，否则根层透明会
+      // 露出系统白色。属性存在时，Root 的 useTheme 会继续接管后续深浅切换。
+      (() => {
+        const STORAGE_KEY = "zcode-theme";
+        const SURFACE = "data-zcode-browser-theme-surface";
+        const normalize = value =>
+          value === "dark" || value === "zai-dark" ? "dark"
+          : value === "light" || value === "zai-light" ? "light"
+          : "system";
+        let saved = "zai-dark";
+        try { saved = localStorage.getItem(STORAGE_KEY) || "zai-dark"; } catch { /* 私密模式 */ }
+        const preference = normalize(saved);
+        const resolved = preference === "system"
+          ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+          : preference;
+        const root = document.documentElement;
+        root.setAttribute(SURFACE, resolved);
+        root.setAttribute("data-zcode-bootstrap-theme", resolved);
+        root.style.colorScheme = resolved;
+        if (resolved === "dark") root.classList.add("dark");
+        const setMeta = (name, content) => {
+          let meta = document.querySelector(`meta[name="${name}"]`);
+          if (!meta) { meta = document.createElement("meta"); meta.name = name; document.head.append(meta); }
+          meta.setAttribute("content", content);
+        };
+        setMeta("color-scheme", resolved);
+        setMeta("theme-color", resolved === "dark" ? "#161616" : "#f8f8f8");
+      })();
+    </script>
+    <style>
+      html, body, #root { width: 100%; height: 100%; margin: 0; }
+
+      /* 官方 UI 为 Electron vibrancy 把根层强制透明；浏览器入口必须按主题覆盖，
+         否则键盘弹出/回弹时根画布、overscroll 与浏览器工具栏都会回退成系统白色。 */
+      html[data-zcode-browser-theme-surface],
+      html[data-zcode-browser-theme-surface] body,
+      html[data-zcode-browser-theme-surface] #root {
+        background: var(--color-background, var(--zcode-bootstrap-bg, #161616)) !important;
+      }
+      html[data-zcode-browser-theme-surface="light"],
+      html[data-zcode-browser-theme-surface="light"] body,
+      html[data-zcode-browser-theme-surface="light"] #root {
+        background: var(--color-background, var(--zcode-bootstrap-bg, #f8f8f8)) !important;
+      }
+
+      /* visualViewport 适配：iOS 键盘弹出时 innerHeight 不变而可视区收缩/平移，
+         把整层远控外壳钉到真实可见区，消除键盘下方的空白文档滚动；内部时间线仍自己滚动。
+         没有 visualViewport 或布局已被浏览器缩过（innerHeight≈vv.height）时不启用，避免二次扣减。 */
+      html.zbr-vv-fit, html.zbr-vv-fit body {
+        height: var(--zbr-vv-height, 100dvh);
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      html.zbr-vv-fit #root {
+        position: fixed;
+        left: 0;
+        top: var(--zbr-vv-top, 0px);
+        width: 100%;
+        height: var(--zbr-vv-height, 100dvh);
+      }
+      html.zbr-vv-fit #root .relative.h-dvh,
+      html.zbr-vv-fit #root [data-desktop-window-frame] {
+        height: var(--zbr-vv-height, 100dvh) !important;
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-D9DBdpnd.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/chunk-Bj-mKKzh.js">
     <link rel="modulepreload" crossorigin href="/assets/preload-helper-CM8YhcCa.js">
     <link rel="modulepreload" crossorigin href="/assets/bundle-mjs-bBx7aRpe.js">
@@ -69,7 +136,7 @@
     <link rel="modulepreload" crossorigin href="/assets/officeFilePreview-BDkB1Kvt.js">
     <link rel="modulepreload" crossorigin href="/assets/usageStatsUiParts-CeG4uzj2.js">
     <link rel="modulepreload" crossorigin href="/assets/appUsageChartPalette-D_TVVM4Q.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-CqBDWXW1.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-DyX9bNKQ.css">
   </head>
   <body>
     <div id="root"></div>
