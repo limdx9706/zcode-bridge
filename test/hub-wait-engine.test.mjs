@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createExecutionWait } from '../lib/execution-wait.mjs';
 import { createHubWaitEngine } from '../hub/hub-wait-engine.mjs';
+import { createSubscriptionBroker } from '../hub/subscription-broker.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const row = (id, role, text, extra = {}) => ({ id, role, created: 1, completed: 2, text, tools: [], ...extra });
@@ -319,4 +320,185 @@ test('R15 无进展降级：连续 3 个 chunk 指纹无变化 → unknown（no-
     assert.equal(entry.unknown_reason, 'no-progress');
     assert.ok(entry._classifyTimeouts !== undefined || entry._stableCount !== undefined, '指纹字段已落 entry');
   } finally { stop(); }
+});
+
+// ---- 静默订阅失效（hub-0186 线上问题）：断帧后权威读取结算 + 失效重建 ----
+const runningSnapshot = () => ({
+  revision: 1, logEpoch: 'e',
+  control: { phase: 'running', activeWorks: [{ sourceCommandId: 'cmd-hub' }] },
+  pendingInteractions: [],
+});
+const idleView = () => ({ running: false, phase: 'completedSuccess', lastError: null, pending: [] });
+const runningView = () => ({ running: true, phase: 'running', lastError: null, pending: [] });
+
+/** 假 broker：投递一份运行中快照后停止推帧；silentFor 随时钟增长；inspect 可编排时序。 */
+function makeSilentBroker({ inspectAt, waitMs = 20, silentProbeMs = 100 }) {
+  const startedAt = Date.now();
+  const inspected = [];
+  const invalidations = [];
+  let subState = 'live';
+  const feed = {
+    healthy: () => subState === 'live',
+    rawState: () => runningSnapshot(),
+    viewFresh: () => subState === 'live',
+    view: () => ({ running: true, pending: [] }),
+    silentFor: () => Date.now() - startedAt,
+    status: () => ({ subState, frames: 1 }),
+    waitForChange: ({ timeoutMs = 30 } = {}) => sleep(Math.min(timeoutMs, waitMs)),
+    invalidate: reason => { subState = 'recovering'; invalidations.push(reason); },
+    observeRuntimeExit() {},
+    dispose() {},
+  };
+  const broker = { conversationFeed: () => feed };
+  const engine = createExecutionWait({ load: () => [], persist: () => {},
+    pollStartMs: 20, pollMaxMs: 40, feedChunkMs: 30, silentProbeMs });
+  const hubEngine = createHubWaitEngine({
+    waitEngine: engine,
+    service: {
+      history: async () => ({ ok: true, messages: [
+        row('u1', 'user', '做', { sourceCommandId: 'cmd-hub' }),
+        row('a1', 'assistant', 'hub 面结果', { completed: 2 }),
+      ], session: { sessionId: 'sess_hub_silent' } }),
+      inspect: async (_env, args) => {
+        inspected.push({ at: Date.now() - startedAt, budgetMs: args.budgetMs ?? null });
+        return inspectAt(inspected.length);
+      },
+    },
+    getContextByRef: () => ({ broker, up: {
+      callRead: async (_key, _priority, task) => task({}),
+      call: async (_priority, task) => task({}),
+    } }),
+  });
+  const op = hubEngine.register({ session_id: 'sess_hub_silent', workspace: '/w',
+    input_id: 'cmd-hub', confirmed: true });
+  return { hubEngine, engine, op, feed, inspected, invalidations };
+}
+
+test('静默失效①：断帧后假 inspect 转空闲 → 下一次探测结算 completed，回执带静默诊断', async () => {
+  const fx = makeSilentBroker({ inspectAt: n => (n >= 2 ? idleView() : runningView()) });
+  const out = await fx.hubEngine.wait(null, fx.op.operation_id, { budgetMs: 2500, callerWait: true });
+  assert.equal(out.status, 'completed', JSON.stringify(out).slice(0, 400));
+  assert.equal(out.result.text, 'hub 面结果');
+  assert.ok(fx.inspected.length >= 2, `至少两次权威探测：${JSON.stringify(fx.inspected)}`);
+  assert.ok(out.silent_diagnostics, `回执应带静默诊断：${JSON.stringify(out).slice(0, 400)}`);
+  assert.ok(out.silent_diagnostics.silent_ms >= 100);
+  assert.ok(out.silent_diagnostics.probe_count >= 2);
+  assert.equal(out.silent_diagnostics.last_authoritative.running, false);
+  assert.ok(fx.invalidations.includes('authoritative-contradiction'),
+    `权威说已结束、投影说运行中，应判失效：${JSON.stringify(fx.invalidations)}`);
+});
+
+test('静默失效②：持续静默但 inspect 仍运行 → 探测有上限、回执带诊断、进展不再刷新', async () => {
+  const fx = makeSilentBroker({ inspectAt: () => runningView() });
+  const out = await fx.hubEngine.wait(null, fx.op.operation_id, { budgetMs: 800, callerWait: true });
+  assert.equal(out.status, 'working');
+  assert.equal(out.wait_timed_out, true);
+  assert.ok(fx.inspected.length >= 2, `持续静默应重复探测：${JSON.stringify(fx.inspected)}`);
+  assert.ok(fx.inspected.length <= 10, `探测必须有退避上限：${JSON.stringify(fx.inspected)}`);
+  assert.equal(out.silent_diagnostics.probe_count, fx.inspected.length);
+  assert.equal(out.silent_diagnostics.last_authoritative.running, true);
+  assert.equal(out.silent_diagnostics.feed_state, 'live');
+  assert.equal(fx.invalidations.length, 0, '权威仍运行中，不判失效');
+  const entry = fx.engine.get(fx.op.operation_id);
+  assert.ok(Date.now() - entry._lastProgressAt > 300,
+    `静默期间不刷新进展：_lastProgressAt=${entry._lastProgressAt}`);
+});
+
+test('静默失效④：订阅持续推帧 → 权威探测为 0（活跃会话不多一次 RPC）', async () => {
+  const fx = makeSilentBroker({ inspectAt: () => runningView() });
+  fx.feed.silentFor = () => 0; // 每轮都有新帧
+  const out = await fx.hubEngine.wait(null, fx.op.operation_id, { budgetMs: 500, callerWait: true });
+  assert.equal(out.status, 'working');
+  assert.equal(fx.inspected.length, 0, '活跃会话零权威读取');
+  assert.equal(fx.invalidations.length, 0);
+});
+
+test('静默失效③：权威读不到会话 / 订阅条目清除 → feed recovering 并按 R30-2 重建', async () => {
+  let clock = 1000;
+  let subSeq = 0;
+  const calls = [];
+  const sinks = new Map();
+  const channel = {
+    call: async (method, args) => {
+      calls.push({ method, args });
+      if (method === 'helloConversationV4') return { connectionId: 'conn-silent' };
+      if (method === 'subscribeConversationV4') return { ack: { subscriptionId: `sub-${++subSeq}` } };
+      if (method === 'unsubscribeConversationV4') return {};
+      if (method === 'resyncConversationV4') return { ack: { subscriptionId: `sub-${subSeq}`, mode: 'snapshot', logEpoch: '' } };
+      throw new Error(`fake channel: 未实现的 ${method}`);
+    },
+    listen: event => handler => { sinks.set(event, handler); return { dispose: () => sinks.delete(event) }; },
+  };
+  const broker = createSubscriptionBroker({
+    getClient: () => ({ getChannel: () => channel }), upstreamClientId: 'silent-test', now: () => clock });
+  const handle = broker.conversationFeed('sess_silent_rebuild', { workspacePath: '/w' });
+  handle.observeRuntimeExit();
+  await sleep(30);
+  assert.equal(handle.healthy(), true);
+  assert.equal(handle.status().subState, 'live');
+
+  // silentFor：无帧时从订阅建立算起，收帧后从最后一帧算起
+  clock = 1600;
+  assert.equal(handle.silentFor(), 600, '无帧时从订阅建立算起');
+  sinks.get('onDynamicConversationFrame')({ topic: 'conversation/sess_silent_rebuild',
+    frame: { payload: { kind: 'snapshot', snapshot: runningSnapshot() } } });
+  clock = 1750;
+  assert.equal(handle.silentFor(), 150, '收帧后从最后一帧算起');
+
+  // 权威与投影矛盾 → 失效：投影立即失权、subState=recovering，随后按 R30-2 重建订阅
+  const subscribesBefore = calls.filter(c => c.method === 'subscribeConversationV4').length;
+  handle.invalidate('authoritative-contradiction');
+  assert.equal(handle.healthy(), false, '失效后不得继续显示 live');
+  assert.equal(handle.status().subState, 'recovering');
+  assert.equal(handle.status().lastInvalidation?.reason, 'authoritative-contradiction');
+  assert.equal(handle.rawState(), null, '旧投影立即失权');
+  assert.equal(handle.viewFresh(), false);
+  await sleep(120);
+  assert.equal(handle.healthy(), true, '重建完成恢复健康');
+  assert.equal(handle.status().subState, 'live');
+  assert.equal(calls.filter(c => c.method === 'subscribeConversationV4').length, subscribesBefore + 1,
+    '恰好多发一次 subscribe 重建订阅');
+
+  // 订阅条目被清除（上游换代）同样进入 recovering，并重建
+  broker.resetForGeneration();
+  assert.equal(handle.healthy(), false);
+  assert.equal(handle.status().subState, 'recovering');
+  await sleep(120);
+  assert.equal(handle.healthy(), true, '条目清除后重新订阅');
+  assert.equal(calls.filter(c => c.method === 'subscribeConversationV4').length, subscribesBefore + 2);
+  handle.dispose();
+});
+
+test('静默失效③b：上游不认订阅 id（not-owned）→ feed recovering，重建后恢复 live', async () => {
+  let subSeq = 0;
+  let failOnce = true;
+  const calls = [];
+  const channel = {
+    call: async (method, args) => {
+      calls.push({ method, args });
+      if (method === 'helloConversationV4') return { connectionId: 'conn-not-owned' };
+      if (method === 'subscribeConversationV4') {
+        if (failOnce) {
+          failOnce = false;
+          throw Object.assign(new Error('fault.subscription.notOwned'), { code: 'fault.subscription.notOwned' });
+        }
+        return { ack: { subscriptionId: `sub-${++subSeq}` } };
+      }
+      if (method === 'unsubscribeConversationV4') return {};
+      if (method === 'resyncConversationV4') return { ack: { subscriptionId: `sub-${subSeq}`, mode: 'snapshot', logEpoch: '' } };
+      throw new Error(`fake channel: 未实现的 ${method}`);
+    },
+    listen: () => handler => ({ dispose: () => {} }),
+  };
+  const broker = createSubscriptionBroker({
+    getClient: () => ({ getChannel: () => channel }), upstreamClientId: 'not-owned-test' });
+  const handle = broker.conversationFeed('sess_not_owned', { workspacePath: '/w' });
+  await sleep(30);
+  assert.equal(handle.healthy(), false, 'not-owned 后不得显示 live');
+  assert.equal(handle.status().subState, 'recovering');
+  assert.equal(handle.status().lastInvalidation?.reason, 'not-owned');
+  await handle.refresh();
+  assert.equal(handle.healthy(), true, '重订后恢复健康');
+  assert.equal(handle.status().subState, 'live');
+  handle.dispose();
 });

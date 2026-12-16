@@ -585,6 +585,7 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
           revision: null,
           frames: 0,
           lastFrameAt: 0,
+          establishedAt: now(),    // 订阅建立时刻：从未收帧时 silentFor() 从这里算起
           lastRuntimeExit: null,   // {workspaceKey, exitCode, signal, cause, exitedAt}
           preExitRaw: null,        // R31-1：退出前最后一份权威投影（退出事件到达时 rawFresh 才留底；下一次退出覆盖）
           pendingRebuild: false,   // R30-2：运行时换代——旧运行时上的订阅不再推帧，待重建（重发 subscribe）
@@ -601,6 +602,17 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
         feeds.set(sessionId, feed);
       }
       const wakeAll = () => { for (const resolve of [...feed.waiters]) resolve(); feed.waiters.clear(); };
+      // 只有仍代表当前订阅条目的句柄才算活：条目被清除、换代或句柄释放后投影一律失权。
+      const liveEntry = () => !handleDisposed && !disposed && feeds.get(sessionId) === feed;
+      // 权威读取与投影矛盾（或权威读不到会话）时按 R30-2 的重建路径作废旧订阅：
+      // 投影立即失权、subState 转 recovering、标记待重建，唤醒挂等者回落权威读取。
+      const markRecovering = reason => {
+        feed.rawFresh = false;
+        feed.pendingRebuild = true;
+        if (feed.subState === 'live') feed.subState = 'recovering';
+        feed.lastInvalidation = { reason: reason ?? 'invalidate', at: now() };
+        wakeAll();
+      };
       const applyFrame = wire => {
         if (wire?.topic !== `conversation/${sessionId}`) return;
         feed.lastFrameAt = now();
@@ -694,6 +706,8 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       };
       const refresh = async () => {
         if (disposed || feed.refs <= 0) return;
+        // 条目被清除（换代/退订）后重新登记，否则 healthy() 永远为假。
+        if (feeds.get(sessionId) !== feed) feeds.set(sessionId, feed);
         feed.gen = generation;
         // R30-2：待重建的 feed 不走「健康」捷径——必须走一遍 buildLease（先释放旧租约再重订）。
         // 重建失败经 catch 的 scheduleRetry 有界退避（1s→10s）；恢复窗由调用方（等待引擎的
@@ -704,16 +718,22 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
             .then(lease => {
               feed.lease = lease;
               feed.subState = 'live';
+              feed.establishedAt = now(); // 重建后无帧时静默计时从新订阅算起
               feed.retryCount = 0;
               feed.subscribing = null;
               if (feed.wantsRuntimeExit) {
                 runtimeExitHandlers.add(onRuntimeExitPayload);
                 ensureRuntimeExitSource();
               }
+              wakeAll();
             })
-            .catch(() => {
+            .catch(error => {
               feed.subscribing = null;
+              feed.rawFresh = false;
               feed.subState = 'recovering';
+              // 上游已不认这条订阅 id：旧租约失效，必须重订而不是复用死条目。
+              if (isNotOwnedError(error)) markRecovering('not-owned');
+              wakeAll();
               scheduleRetry();
             });
         }
@@ -725,19 +745,30 @@ export function createSubscriptionBroker({ getClient, upstreamClientId, now = Da
       // viewFresh()=false（feedViewOf 因此返回 null）、waitForChange() 立即返回。
       let handleDisposed = false;
       const handle = {
-        rawState: () => (handleDisposed ? null : feed.raw),
-        viewFresh: () => !handleDisposed && feed.rawFresh,
+        rawState: () => (liveEntry() && feed.subState === 'live' && !feed.pendingRebuild ? feed.raw : null),
+        viewFresh: () => liveEntry() && feed.subState === 'live' && !feed.pendingRebuild && feed.rawFresh,
         healthy: () => {
-          if (handleDisposed || disposed) return false;
+          if (!liveEntry()) return false;
           // R30-2：待重建（运行时换代）不算健康——投影是旧运行时的残影，调用方回落权威读取，
           // 同时借 healthy() 的自动恢复触发 refresh（有界退避重订）。
           const live = !feed.pendingRebuild && feed.subState === 'live' && feed.gen === generation;
           if (!live && feed.refs > 0 && !feed.retryTimer) void refresh();
           return live;
         },
-        status: () => ({ subState: feed.subState, generation: feed.gen, brokerGeneration: generation,
+        status: () => ({ subState: liveEntry() ? feed.subState : 'recovering',
+          generation: feed.gen, brokerGeneration: generation,
           frames: feed.frames, lastFrameAt: feed.lastFrameAt, revision: feed.revision,
-          workspacePath: feed.workspacePath, refs: feed.refs, disposed: handleDisposed }),
+          workspacePath: feed.workspacePath, refs: feed.refs, disposed: handleDisposed,
+          pendingRebuild: feed.pendingRebuild, lastInvalidation: feed.lastInvalidation ?? null }),
+        // 距上一帧的毫秒数：从未收帧时从订阅建立算起；与 direct feed 同契约，供等待引擎的
+        // 静默探测共用同一条规则（feed 在线但长时间无帧 → 一次权威读取）。
+        silentFor: () => (liveEntry() ? Math.max(0, now() - (feed.lastFrameAt || feed.establishedAt || now())) : 0),
+        // 等待引擎在权威读取与投影矛盾时调用：作废旧订阅并走 R30-2 重建路径。
+        invalidate: reason => {
+          if (!liveEntry()) return;
+          markRecovering(reason);
+          void refresh();
+        },
         lastRuntimeExit: () => (handleDisposed ? null : feed.lastRuntimeExit),
         /** R31-1：最近一次运行时退出之前的权威投影留底（快照同形状；无留底为 null）。 */
         preExitState: () => (handleDisposed || disposed ? null : feed.preExitRaw),

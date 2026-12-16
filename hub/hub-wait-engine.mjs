@@ -102,10 +102,11 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
         kind === 'exit' ? `hist-exit:${op.session_id}` : `hist-summ:${op.session_id}`, 20,
         environment => service.history(environment, { session_id: op.session_id, limit: 60 }),
         { timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : WAIT_READ_HISTORY_TIMEOUT_MS }),
-      readState: (op, { budgetMs } = {}) => {
+      readState: (op, { budgetMs, authoritative = false } = {}) => {
         // R29-1：订阅健康且投影就绪 → 权威视图直接来自订阅投影（零 RPC，不占独占执行位）；
         // 建立/恢复期或投影待复核时回落 attach→detail 权威读取（既有路径）。
-        const view = feedViewOf(feed);
+        // R32-3：静默探测必须绕过投影——冻结的运行中投影会掩盖回合已结束；直接走 service.inspect。
+        const view = authoritative ? null : feedViewOf(feed);
         if (view) return { ...view, verdict_source: 'subscription' };
         return targetCtx.up.call(10,
           environment => service.inspect(environment, { session_id: op.session_id, budgetMs: budgetMs ?? null }),
