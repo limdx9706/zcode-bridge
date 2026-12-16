@@ -30,13 +30,15 @@ const stateLabel = (item: HubQueueItem) => {
 const failureText = (item: HubQueueItem) => {
   const code = item.last_error?.reason_code || item.last_error?.code || "";
   const message = item.last_error?.message || "";
-  if (!code && !message) return "桌面暂时无法接收这条消息";
-  if (!code) return message;
-  if (!message || message === code || message.includes(code)) return code;
-  return `${code} · ${message}`;
+  // 有 message 就整条展示（即使已含 code），只有裸 code 时才只显示 code。
+  return message || code || "桌面暂时无法接收这条消息";
 };
-const errorText = (cause: unknown, fallback: string) =>
-  cause instanceof ApiError ? (cause.hint ?? cause.message) : fallback;
+const errorText = (cause: unknown, fallback: string) => {
+  if (!(cause instanceof ApiError)) return fallback;
+  const hint = cause.hint ?? "";
+  // ApiError.message 本身就是裸 code；hint 也是 code/缺失时用现有中文 fallback。
+  return /\s|[\u4e00-\u9fff]/.test(hint) ? hint : fallback;
+};
 const shortSession = (id: string) => id.replace(/^sess_/, "").slice(0, 10);
 
 /** 换连接/登出时按 target 重挂，旧实例的状态与在途请求一起作废。 */
@@ -75,8 +77,16 @@ function QueueButton({ target }: { target: string | null }) {
   const hasWorking = items.some(item => item.state === "working");
   useEffect(() => {
     if (!open && !hasWorking) return;
-    const timer = setInterval(() => { void refresh(); }, 2000);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setTimeout>;
+    let cancelled = false;
+    // 等上次 GET 返回后再约 2s，慢网络不堆积请求、不一路丢弃返回。
+    const schedule = () => {
+      timer = setTimeout(() => {
+        void refresh().finally(() => { if (!cancelled) schedule(); });
+      }, 2000);
+    };
+    schedule();
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [open, hasWorking, refresh]);
 
   const operate = async (operationId: string, kind: "cancel" | "resend") => {
@@ -134,8 +144,12 @@ function QueueButton({ target }: { target: string | null }) {
         align="end"
         sideOffset={6}
         data-testid="hub-queue-panel"
-        className="gap-0 max-w-[92vw] rounded-xl border border-border bg-popover p-3 text-ui-base"
-        style={{ maxHeight: "min(60vh, calc(var(--zbr-vv-height, 100vh) - 24px))", animation: "none", opacity: 1 }}
+        className="gap-0 max-w-[92vw] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 text-ui-base"
+        style={{
+          maxHeight: "min(var(--radix-popover-content-available-height, 60vh), calc(var(--zbr-vv-height, 100vh) - 24px))",
+          animation: "none",
+          opacity: 1,
+        }}
       >
         <div className="mb-1 flex items-center justify-between gap-2">
           <strong>待发消息{items.length ? ` · ${items.length}` : ""}</strong>
@@ -166,7 +180,7 @@ function QueueButton({ target }: { target: string | null }) {
             <div className="text-ui-sm text-foreground-subtle">{stateLabel(item)}</div>
             <div className="break-words">{item.text || "（无正文预览）"}</div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-ui-sm text-foreground-subtle">
+              <span className="min-w-0 break-words text-ui-sm text-foreground-subtle">
                 会话 {shortSession(item.session_id)}{item.attachments ? ` · ${item.attachments} 个附件` : ""}
               </span>
               <span className="flex shrink-0 gap-1">
