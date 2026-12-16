@@ -1,0 +1,32 @@
+{
+  "name": "zcode-bridge",
+  "version": "0.18.7",
+  "description": "把 ZCode 桌面对话接到 Codex 等 MCP 客户端：派发开发任务、跟踪执行、独立审查并在原会话里接手。",
+  "author": {
+    "name": "limdx9706",
+    "url": "https://github.com/limdx9706"
+  },
+  "homepage": "https://github.com/limdx9706/zcode-bridge#readme",
+  "repository": "https://github.com/limdx9706/zcode-bridge",
+  "license": "AGPL-3.0-only",
+  "keywords": ["zcode", "mcp", "codex", "claude-code", "zcode-bridge", "delegation"],
+  "skills": "./skills/",
+  "mcpServers": "./.codex-mcp.json",
+  "interface": {
+    "displayName": "ZCode Bridge",
+    "shortDescription": "把开发任务派给 ZCode，跟踪、审查并接手原会话",
+    "longDescription": "让高级模型负责调研、拆单和验收，让 ZCode 负责写代码、跑测试和修复。通过 ZCode 官方远控通道把任务发到已有的桌面会话，一次调用连续等待最长三小时，断线后按原任务续等，发现问题直接打回返工。执行过程、代码变更和测试结果都在 ZCode 原会话里可见，你随时可以回到原会话亲自接手。",
+    "developerName": "limdx9706",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write", "Interactive"],
+    "websiteURL": "https://github.com/limdx9706/zcode-bridge",
+    "defaultPrompt": [
+      "查看 ZCode 的连接状态、设备和可用模型",
+      "把这个需求写成任务书派给 ZCode 实现，并按验收标准复核结果",
+      "恢复上次中断的任务，继续等待执行结果"
+    ],
+    "brandColor": "#70f2bf",
+    "composerIcon": "./assets/zcode-bridge-icon.svg",
+    "logo": "./assets/zcode-bridge-logo.png"
+  }
+}

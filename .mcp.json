@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "zcode_bridge": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "zcode-bridge@latest", "mcp"],
+      "timeout": 10860000
+    }
+  }
+}

@@ -26,6 +26,19 @@ Pair each Hub client separately and reload it. For clients sharing a token, pair
 
 Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, configure the host for at least 10860 seconds and declare the effective limit via ZCODE_CLIENT_TIMEOUT_MS. Reload, check status and tools, then call zcode_task_inspect(view=probe, timeout_ms=1000) and confirm the returned ref with view=probe. Record the observed duration separately from the configured three-hour budget. Diagnose and repair constraints before reporting limitations.
 
+### Install as a plugin (Codex and Claude Code)
+
+The repository ships a plugin manifest and a marketplace, so it can be installed as a plugin and shows up with its icon in the Codex `@` menu and the Claude Code `/plugin` browser. The plugin bundles the MCP server (`npx -y zcode-bridge@latest mcp`, tool timeout 10860 seconds), the same Skill and the icon, so setup is not needed. The icon is the bridge mark from the film; the vector file is `assets/zcode-bridge-icon.svg`.
+
+```sh
+codex plugin marketplace add limdx9706/zcode-bridge
+codex plugin add zcode-bridge@zcode-bridge
+```
+
+In Claude Code run `/plugin marketplace add limdx9706/zcode-bridge`, then `/plugin install zcode-bridge@zcode-bridge`. Sign in once with `npx zcode-bridge@latest login --link '<remote-control URL>'`. Choose either the plugin or `setup --client codex|claude-code`; installing both gives you two sets of MCP tools and two copies of the Skill. When moving from setup to the plugin, remove the setup copy under `~/.codex/skills/zcode-bridge` or `~/.claude/skills/zcode-bridge`.
+
+Presentation for Codex (name, descriptions, default prompts, icons) lives in `.codex-plugin/plugin.json`, for Claude Code in `.claude-plugin/plugin.json`, and the shared marketplace in `.claude-plugin/marketplace.json`. MCP configuration is per client: Claude Code reads `.mcp.json` at the root, Codex reads `.codex-mcp.json`.
+
 ## Review workflow
 
 The plugin ships its working method in the MCP instructions, the tool descriptions and the installed skill. The lead agent researches the repository, compares approaches and writes a contract with intent, non-goals, requirements and a plan. ZCode implements, tests and summarizes. The lead agent reviews the full diff and the tests against the contract.
@@ -39,7 +52,7 @@ The default profile is collaboration with strict review. Profiles minimal, reado
 
 ### Releasing a version
 
-The version string lives in `package.json`, `package-lock.json`, `bin/zcode-remote.mjs`, `hub/server.mjs`, `mcp/server.mjs` and `test/setup.test.mjs`. After the change is on main, push a matching tag:
+The version string lives in `package.json`, `package-lock.json`, `bin/zcode-remote.mjs`, `hub/server.mjs`, `mcp/server.mjs`, `test/setup.test.mjs`, `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`. After the change is on main, push a matching tag:
 
 ```sh
 git tag v0.18.3 <commit> && git push origin refs/tags/v0.18.3

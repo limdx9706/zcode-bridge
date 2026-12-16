@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- ZCode Bridge 标志：桥拱加桥面，路径与宣传片 graphics.py 的 mark() 一致。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#131d33"/>
+      <stop offset="1" stop-color="#070d1c"/>
+    </linearGradient>
+    <radialGradient id="glow-blue" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+        gradientTransform="translate(10 62) scale(28)">
+      <stop offset="0" stop-color="#648cff" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#648cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-green" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"
+        gradientTransform="translate(54 62) scale(28)">
+      <stop offset="0" stop-color="#70f2bf" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#70f2bf" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tile">
+      <rect width="64" height="64" rx="14"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="64" height="64" fill="url(#bg)"/>
+    <rect width="64" height="64" fill="url(#glow-blue)"/>
+    <rect width="64" height="64" fill="url(#glow-green)"/>
+  </g>
+  <g transform="translate(32 34.5) scale(0.44)" fill="#f5f9ff">
+    <path d="M3 -39C31 -39 51 -17 51 11L51 13L34 13C34 -7 21 -21 3 -21Z"/>
+    <path d="M-3 -39C-31 -39 -51 -17 -51 11L-51 13L-34 13C-34 -7 -21 -21 -3 -21Z"/>
+    <path d="M-46 25H46" fill="none" stroke="#f5f9ff" stroke-width="5" stroke-linecap="round"/>
+  </g>
+</svg>

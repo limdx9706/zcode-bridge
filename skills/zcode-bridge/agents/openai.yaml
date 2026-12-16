@@ -1,0 +1,6 @@
+interface:
+  display_name: "ZCode Bridge"
+  short_description: "把开发任务派给 ZCode，跟踪、审查并接手原会话"
+  icon_small: "./assets/zcode-bridge-small.svg"
+  icon_large: "./assets/zcode-bridge.png"
+  default_prompt: "使用 $zcode-bridge 查看 ZCode 连接状态，把需求写成任务书派给 ZCode，并按验收标准复核结果。"
