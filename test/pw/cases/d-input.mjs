@@ -698,6 +698,22 @@ export default [
       t.ev.observe('d12.desktopHit', desktop.probe);
       if (!desktop.probe.hitIsSend) throw new Error(`1280×860 发送键中心点未命中发送键：${JSON.stringify(desktop.probe)}`);
       await desk.shot('d12-desktop-hit');
+      // 宽屏浅色主题：画布同样不能透明，入口仍在工具栏里可见。
+      // 宽屏浅色外观：预置与主题菜单同一个用户偏好键后重载，核对根画布不透明。
+      await desk.page.evaluate(() => localStorage.setItem('zcode-theme', 'zai-light'));
+      await desk.page.reload({ waitUntil: 'domcontentloaded' });
+      await desk.page.waitForTimeout(1200);
+      const deskCanvas = await desk.page.evaluate(() => ({
+        surface: document.documentElement.getAttribute('data-zcode-browser-theme-surface'),
+        html: getComputedStyle(document.documentElement).backgroundColor,
+        body: getComputedStyle(document.body).backgroundColor,
+        root: getComputedStyle(document.getElementById('root')).backgroundColor,
+      }));
+      t.ev.observe('d12.desktopLightCanvas', deskCanvas);
+      if (/rgba\([^)]*,\s*0\)/.test(deskCanvas.html + deskCanvas.body + deskCanvas.root)) {
+        throw new Error(`宽屏浅色画布不应透明：${JSON.stringify(deskCanvas)}`);
+      }
+      await desk.shot('d12-desktop-light');
     },
   },
   {
@@ -916,6 +932,68 @@ export default [
       await t.tap(page.getByRole('button', { name: '选择主题' }).first(), '打开主题菜单');
       await t.tap(page.getByText('深色主题', { exact: true }).first(), '切回深色主题');
       await t.until(async () => (await canvas()).surface === 'dark', { timeout: 5000, what: '深色画布复原' });
+    },
+  },
+  {
+    id: 'PW-D15', env: '受控；失败项重新发送', modes: ['controlled'], devId: 'R29-0',
+    setup: '失败条目仍在面板里；解除夹具拒收后点「重新发送」，同一输入重新排队并可取消',
+    summary: '失败原因可见 → 重新发送回到排队态 → 取消后队列清空、句柄事实不被忽略改写',
+    expected: '重发后条目离开 failed 并显示队列位置；取消后面板空态且 REST 队列为空',
+    stackOptions: {
+      channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
+      hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '1000' },
+    },
+    timeoutMs: 120_000,
+    async fn(t) {
+      const { page } = t;
+      const text = `QA_D15 重发 ${Date.now().toString(36)}`;
+      await t.login();
+      await t.openDevice();
+      await t.openTask('D 组任务甲');
+      const rejects = t.stack.state.rejectSendTexts ?? new Set();
+      t.stack.state.rejectSendTexts = rejects;
+      rejects.add(text);
+      const queued = await fetch(`${t.stack.baseUrl}/v1/sessions/sess_ddgroup11/send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, mode: 'queue', wait_seconds: 0 }),
+        signal: AbortSignal.timeout(45_000),
+      }).then(res => res.json());
+      t.stack.state.setPhase('sess_ddgroup11', 'completedSuccess');
+      await t.until(async () => {
+        const listed = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
+          headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
+        }).then(res => res.json());
+        return listed.items?.some(row => row.state === 'failed' && row.text === text);
+      }, { timeout: 20_000, what: '失败项进入队列列表' });
+
+      await t.tap(page.getByTestId('hub-queue-toggle'), '打开待发消息面板');
+      const item = page.getByTestId('hub-queue-item').first();
+      await item.getByTestId('hub-queue-resend').waitFor({ timeout: 10_000 });
+      await item.getByTestId('hub-queue-failure').waitFor({ timeout: 5000 });
+      await t.shot('d15-failed-before-resend');
+
+      // 恢复运行中：重发的条目只登记排队位置，不再被空闲派发 tick 立刻取走。
+      t.stack.state.setPhase('sess_ddgroup11', 'running');
+      rejects.delete(text);
+      await t.tap(item.getByTestId('hub-queue-resend'), '重新发送失败项');
+      await t.until(async () => {
+        const state = await page.getByTestId('hub-queue-item').first().getAttribute('data-state');
+        return Boolean(state) && state !== 'failed';
+      }, { timeout: 10_000, what: '重发后离开 failed 态' });
+      t.ev.observe('d15.resendState', await page.getByTestId('hub-queue-item').first().getAttribute('data-state'));
+      t.ev.observe('d15.resendLabel', (await page.getByTestId('hub-queue-item').first().innerText()).split('\n')[0]);
+      t.ev.observe('d15.operationId', queued.operation_id);
+      await t.shot('d15-resent-queued');
+
+      await t.tap(page.getByTestId('hub-queue-item').first().getByTestId('hub-queue-cancel'), '取消重发项');
+      await page.getByText('当前没有 Hub 排队项。', { exact: true }).waitFor({ timeout: 10_000 });
+      const listedAfter = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
+        headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
+      }).then(res => res.json());
+      t.ev.observe('d15.itemsAfterCancel', listedAfter.items?.length ?? -1);
+      if ((listedAfter.items?.length ?? 1) !== 0) throw new Error(`取消后队列应清空：${JSON.stringify(listedAfter.items)}`);
+      await t.shot('d15-after-cancel');
     },
   },
 ];
