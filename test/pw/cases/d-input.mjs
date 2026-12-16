@@ -929,18 +929,19 @@ export default [
         timeout: 5000, what: '收起后恢复 dvh 布局',
       });
       await page.waitForTimeout(300);
-      const restored = await page.evaluate(() => {
+      // 该 Chrome 构建里 deleteProperty 会直接移除 visualViewport（不是恢复原型 getter），
+      // 收起后的可见底边用聚焦前缓存的真实几何，不再读已被删除的属性。
+      const restored = await page.evaluate(({ offsetTop, height }) => {
         const rootBox = document.getElementById('root').getBoundingClientRect();
         const form = document.querySelector('[data-testid="v4-composer-input"]')?.closest('form');
         const draftNode = document.querySelector('[data-testid="v4-composer-input"]');
-        const vv = window.visualViewport;
         return {
           top: rootBox.top, height: rootBox.height, innerHeight: window.innerHeight,
           formExists: Boolean(form),
-          gap: form ? (vv.offsetTop + vv.height) - form.getBoundingClientRect().bottom : null,
+          gap: form ? (offsetTop + height) - form.getBoundingClientRect().bottom : null,
           draft: draftNode ? (draftNode.value ?? draftNode.textContent ?? '') : '',
         };
-      });
+      }, { offsetTop: native.offsetTop, height: native.height });
       t.ev.observe('d14.restored', restored);
       if (Math.abs(restored.top) > 2 || Math.abs(restored.height - restored.innerHeight) > 2) {
         throw new Error(`收起后布局未复原：${JSON.stringify(restored)}`);
