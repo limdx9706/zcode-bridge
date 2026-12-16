@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { taskStore, hash } from '../lib/collaboration/store.mjs';
+import { fileStore } from '../lib/collaboration/task-files.mjs';
 import { handleTask } from '../lib/collaboration/service.mjs';
+import { createExecutionWait } from '../lib/execution-wait.mjs';
 import { createTaskCollector } from '../hub/task-evidence.mjs';
 import { createHubWaitEngine } from '../hub/hub-wait-engine.mjs';
 
@@ -120,12 +122,13 @@ const messages = command => [
     status: 'completed', input: { command: 'npm test' }, exitCode: 0, output: 'ok' } }] },
 ];
 function rig(t) {
-  const store = taskStore(temp(t), ownerOf('mid-a'));
   const engine = new Map(); const compacted = [];
   const services = () => ({ getRun: id => engine.get(id), send: async () => ({ operation_id: 'op_ignored' }),
     history: async (_id, task) => ({ messages: messages(task.command_id) }), compact: async (task, id) => { compacted.push(id); return 'accepted'; } });
-  const collector = createTaskCollector({ entries: () => [{ ref: 'ref-1', store }], engine: { get: id => engine.get(id) }, services,
-    warn: code => { throw Error('unexpected ' + code); } });
+  let collector;
+  const store = taskStore(temp(t), ownerOf('mid-a'), { onRunning: task => collector?.onRunning('ref-1', task) });
+  collector = createTaskCollector({ entries: () => [{ ref: 'ref-1', store }], storeFor: ref => ref === 'ref-1' ? store : null,
+    engine: { get: id => engine.get(id) }, services, warn: code => { throw Error('unexpected ' + code); } });
   // 每个任务各用一个会话：strict 策略下同会话只允许一个未验收的任务。
   const dispatch = (task_id = 'T1', extra = {}) => store.submit({ task_id, session_id: 'sess_hubtask' + task_id, contract, auto_compact: true, ...extra },
     async () => { const operation_id = 'op_' + task_id; engine.set(operation_id, { state: 'working' }); return { operation_id, inputId: 'input-1' }; });
@@ -211,4 +214,99 @@ test('the Hub wait engine reports a terminal outcome from a foreground wait and 
   await hub.sweepOnce({ chunkMs: 250 });
   assert.deepEqual(seen.sort(), ['op_bg', 'op_fg']);
   assert.deepEqual(driven.sort(), ['op_bg', 'op_fg', 'op_w']);
+});
+
+test('sharded records keep array order on restart, hold position on update and move only on re-dispatch', async t => {
+  const dir = temp(t), owner = ownerOf('mid-order');
+  const base = id => ({ task_id: id, session_id, workspace, contract, policy: 'guided', status: 'prepared',
+    attempt: 1, version: 1, created_at: 1000 });
+  fs.writeFileSync(legacy(dir, owner), JSON.stringify([base('A'), base('B'), base('C')]));
+  const store = taskStore(dir, owner);
+  const open = () => taskStore(dir, owner).list().map(x => x.task_id).join();
+  assert.equal(open(), 'A,B,C');
+  store.update({ task_id: 'A', version: 1 }, live => { live.status = 'blocked'; });
+  assert.equal(open(), 'A,B,C', '普通更新不挪位');
+  const send = async () => ({ operation_id: 'op_order' });
+  await store.submit({ task_id: 'D', session_id: 'sess_hubtaskD', contract, policy: 'guided' }, send);
+  assert.equal(open(), 'A,B,C,D', '新派进队尾');
+  store.update({ task_id: 'A', version: store.list().find(x => x.task_id === 'A').version },
+    live => { live.status = 'interrupted'; });
+  const again = await store.submit({ task_id: 'A', session_id, contract, policy: 'guided',
+    version: store.get('A').version }, send);
+  assert.equal(again.ok, true);
+  assert.equal(open(), 'B,C,D,A', '重新派发才进队尾，重启后顺序一致');
+});
+
+test('shard metadata is whitelisted and dependency checks never open a large shard', async t => {
+  const dir = temp(t), owner = ownerOf('mid-meta');
+  fs.writeFileSync(legacy(dir, owner), JSON.stringify([bigRecord('BIG'),
+    { ...bigRecord('DEP'), status: 'accepted', created_at: 2 }]));
+  const store = taskStore(dir, owner);
+  const bigFile = path.join(published(dir, owner), 'tasks', sha('DEP') + '.json');
+  const guard = watch(bigFile); t.after(guard.stop);
+  const sent = await store.submit({ task_id: 'NEW', session_id: 'sess_hubtaskM', contract, depends_on: ['DEP'] },
+    async () => ({ operation_id: 'op_meta' }));
+  assert.equal(sent.ok, true);
+  assert.equal(guard.reads.count, 0, '依赖状态来自摘要');
+  const meta = fileStore(dir, owner).meta('NEW');
+  assert.ok(!('frozen' in meta) && !('attempts' in meta) && !('contract' in meta), '摘要不含大对象');
+  assert.equal(typeof meta.order, 'number');
+  assert.equal(meta.policy, 'strict');
+});
+
+test('shard key mismatch and duplicate legacy ids are reported as corrupt without publishing', t => {
+  const dir = temp(t), owner = ownerOf('mid-dup');
+  fs.writeFileSync(legacy(dir, owner), JSON.stringify([bigRecord('X'), bigRecord('X')]));
+  assert.throws(() => taskStore(dir, owner), error => error.code === 'task-store-corrupt');
+  assert.equal(fs.existsSync(published(dir, owner)), false);
+  const other = ownerOf('mid-key'), publishedDir = published(dir, other);
+  fs.mkdirSync(path.join(publishedDir, 'tasks'), { recursive: true });
+  fs.writeFileSync(path.join(publishedDir, 'tasks', sha('Y') + '.json'),
+    JSON.stringify({ key: sha('Z'), order: 0, task: { task_id: 'Y' } }));
+  assert.throws(() => taskStore(dir, other), error => error.code === 'task-store-corrupt');
+});
+
+test('terminal before registration is collected on the first running write without a manual reconcile', async t => {
+  const r = rig(t);
+  r.engine.set('op_early', { state: 'completed', target: 'ref-1', result: { text: 'done' } });
+  const pending = await r.store.submit({ task_id: 'T5', session_id: 'sess_hubtaskT5', contract, auto_compact: true },
+    async () => { throw Error('connection lost'); });
+  assert.equal(pending.status, 'prepared');
+  await r.store.reconcile({ command_id: pending.command_id, session_id: 'sess_hubtaskT5' }, { operation_id: 'op_early' });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(r.row('T5').status, 'ready_for_review');
+  assert.equal(r.compacted.length, 1);
+  assert.equal(r.store.get('T5').evidence_collected, true);
+});
+
+test('a running notice and repeated terminal events still collect exactly once', async t => {
+  const r = rig(t); await r.dispatch();
+  r.engine.set('op_T1', { state: 'completed', target: 'ref-1', result: { text: 'done' } });
+  await Promise.all([r.collector.onTerminal('op_T1'), r.collector.onRunning('ref-1', r.row()),
+    r.collector.onTerminal('op_T1'), r.collector.onRunning('ref-1', r.row())]);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(r.row().status, 'ready_for_review');
+  assert.equal(r.compacted.length, 1);
+});
+
+test('driver settle notifies once through the wait engine even after repeated waits', async t => {
+  const notices = [];
+  const engine = createExecutionWait({ load: () => [], persist: () => {}, pollStartMs: 5, pollMaxMs: 10,
+    onSettled: (id, outcome) => notices.push([id, outcome.status]) });
+  const fakeEnv = {};
+  const row = (id, role, text, extra = {}) => ({ id, role, created: 1, completed: 2, text, tools: [], ...extra });
+  const hub = createHubWaitEngine({ waitEngine: engine, service: {
+    history: async () => ({ ok: true, messages: [
+      row('u1', 'user', '做', { sourceCommandId: 'cmd-notice' }), row('a1', 'assistant', '完成') ],
+      session: { sessionId: 'sess_notice' } }),
+    inspect: async () => ({ running: false, phase: null, lastError: null, pending: [] }),
+  }, getContextByRef: () => ({ up: {
+    callRead: async (_key, _priority, task) => task(fakeEnv),
+    call: async (_priority, task) => task(fakeEnv),
+  } }) });
+  const op = hub.register({ session_id: 'sess_notice', workspace: '/w', input_id: 'cmd-notice',
+    confirmed: true, target: 'ref-1' });
+  await hub.wait(null, op.operation_id, { budgetMs: 3000 });
+  await hub.wait(null, op.operation_id, { budgetMs: 3000 });
+  assert.deepEqual(notices, [[op.operation_id, 'completed']]);
 });

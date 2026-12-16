@@ -220,6 +220,8 @@ export function createHubWaitEngine({ waitEngine, service, getContextByRef } = {
       return outcome;
     },
     sweepOnce,
+    /** driver 自己落终态时转发通知（调用方可能已 abort，见 execution-wait 的 onSettled）。 */
+    notifyTerminal,
     /** 终态事件的窄钩子；返回取消函数。 */
     onTerminal(listener) { terminalListeners.add(listener); return () => terminalListeners.delete(listener); },
     /** P3 后台推进器：周期扫描 working 条目，逐条做一小片合并等待（复用同一 drive/inflight 合并），

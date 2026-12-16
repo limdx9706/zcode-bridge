@@ -3,59 +3,70 @@ import { handleTask } from '../lib/collaboration/service.mjs';
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const finished = entry => TERMINAL.has(entry?.state ?? entry?.status);
 
-// 任务收尾：一次执行到达终态后，按目标和 operation_id 找到同一次尝试，先落前台等待的结论，
-// 再采集证据与压缩。调用来源是终态事件、任务路由后的补查和启动对账。
-export function createTaskCollector({ entries, engine, services, warn = () => {} }) {
+// 任务收尾：本次执行落到 running 时登记一次核对，等待引擎的 driver 终态通知与启动对账共同收口。
+// 按 entry.target 定向找 store，按目标 + command_id 去重，是否已采集从任务记录识别。
+export function createTaskCollector({ entries, storeFor, engine, services, warn = () => {} }) {
   const collecting = new Set();
-  // 本次进程内已采集过（成功、缺材料或失败）的尝试：之后的终态事件与补查不再读它的会话。
-  const collected = new Set();
-  const unmatched = new Set();
-  // 运行中的任务，以及前台等待已结算、尚无证据的任务。
-  const pending = t => ['running', 'evidence_incomplete'].includes(t.status) && !collected.has(t.command_id);
-  const holding = (store, operationId) => store.list().find(t => pending(t) && t.operation_id === operationId);
+  const keyOf = (ref, commandId) => `${ref}\0${commandId}`;
+  const pending = t => ['running', 'evidence_incomplete'].includes(t.status) && !t.evidence_collected;
+  const mark = (store, task) => {
+    if (!task || task.evidence_collected) return;
+    try { store.update(store.get(task.task_id), t => { t.evidence_collected = true; }); }
+    catch (error) { warn(error?.code ?? 'mark-failed'); }
+  };
   async function settle(ref, store, task, entry) {
-    if (collecting.has(task.command_id)) return false;
-    collecting.add(task.command_id);
+    const key = keyOf(ref, task.command_id);
+    if (collecting.has(key)) return false;
+    collecting.add(key);
     try {
       store.settle(task.operation_id, entry, { ...entry, status: entry.state ?? entry.status });
       // 采集期间若已换到新尝试，旧执行的结论与证据都留在历史尝试里，不写进当前尝试。
-      const live = store.list().find(t => t.task_id === task.task_id);
-      if (live?.command_id !== task.command_id || live.status !== 'evidence_incomplete') return false;
+      const live = store.get(task.task_id);
+      if (live?.command_id !== task.command_id || live.status !== 'evidence_incomplete' || live.evidence_collected) return false;
       await handleTask(store, 'zcode_task_inspect', { task_id: task.task_id, view: 'evidence' }, services(ref));
+      mark(store, store.get(task.task_id));
       return true;
     } catch (error) {
-      // 采集失败的任务停在 evidence_incomplete，原 inspect 调用会重新采集。
+      // 采集失败也留标识：不在每次终态事件里反复读会话，恢复走原 inspect。
       warn(error?.code ?? 'unavailable');
+      mark(store, store.get(task.task_id));
       return false;
-    } finally { collected.add(task.command_id); collecting.delete(task.command_id); }
+    } finally { collecting.delete(key); }
   }
-  let reconciling = false;
+  async function check(operationId, ref, store = storeFor(ref)) {
+    const entry = engine.get(operationId);
+    if (!finished(entry)) return;
+    if (!store) { warn('target-store-missing'); return; }
+    const task = store.list().find(t => pending(t) && t.operation_id === operationId
+      && (!entry.session_id || t.session_id === entry.session_id));
+    if (task) await settle(ref, store, task, entry);
+  }
+  // 启动一次性对账：仍在运行、执行却已结束且没有证据的记录。每个目标独立隔离。
   async function reconcile() {
-    if (reconciling) return;
-    reconciling = true;
-    try {
-      for (const { ref, store } of entries())
+    for (const { ref, store } of entries()) {
+      try {
         for (const task of store.list()) {
-          if (!task.operation_id || !pending(task) || collecting.has(task.command_id)) continue;
+          if (!task.operation_id || !pending(task) || collecting.has(keyOf(ref, task.command_id))) continue;
           const entry = engine.get(task.operation_id);
           if (finished(entry)) await settle(ref, store, task, entry);
         }
-    } catch (error) { warn(error?.code ?? 'unavailable'); } finally { reconciling = false; }
+      } catch (error) { warn(error?.code ?? 'unavailable'); }
+    }
   }
   async function onTerminal(operationId) {
-    let found = false;
-    for (const { ref, store } of entries()) {
-      const task = holding(store, operationId);
-      if (!task) continue;
-      found = true;
-      const entry = engine.get(operationId);
-      if (finished(entry)) await settle(ref, store, task, entry);
-    }
-    // 执行先于任务登记句柄结束：稍后补查一次，不轮询。
-    if (!found && !unmatched.has(operationId)) {
-      unmatched.add(operationId);
-      setTimeout(() => { if (unmatched.delete(operationId)) void reconcile(); }, 3000).unref?.();
+    const entry = engine.get(operationId);
+    if (!finished(entry)) return;
+    // 正常路径按句柄目标定向；旧句柄没带 target 时只在已登记目标里按 operation_id 找。
+    const targets = entry.target ? [{ ref: entry.target }] : entries();
+    for (const { ref, store } of targets) {
+      try { await check(operationId, ref, store); }
+      catch (error) { warn(error?.code ?? 'unavailable'); }
     }
   }
-  return { onTerminal, reconcile };
+  // 终态可能早于任务登记句柄：本次尝试第一次落到 running 后补查一次，不轮询。
+  function onRunning(ref, task) {
+    if (!task?.operation_id) return;
+    setTimeout(() => { void check(task.operation_id, ref).catch(error => warn(error?.code ?? 'unavailable')); }, 0).unref?.();
+  }
+  return { onTerminal, onRunning, reconcile };
 }

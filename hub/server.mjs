@@ -31,8 +31,11 @@ import {handleTask,driveQueue} from '../lib/collaboration/service.mjs';
 import {createTaskCollector} from './task-evidence.mjs';
 import { clientCredentials } from './client-credentials.mjs';
 const stores = new Map();
+let onRunningTask = () => {};
 function tasksFor({ref, target}) {
-  if (!stores.has(ref)) stores.set(ref, taskStore(DATA_DIR, ['hub', ref, target.deviceMid, 'codex']));
+  if (!stores.has(ref)) stores.set(ref, taskStore(DATA_DIR, ['hub', ref, target.deviceMid, 'codex'], {
+    onRunning: task => onRunningTask(ref, task),
+  }));
   return stores.get(ref);
 }
 const VERSION = '0.18.5';
@@ -552,8 +555,10 @@ const handleDeleteTarget = url => {
 // waiter 的读取走后台优先级 + 同 key 合并（DEV-09）：多个 waiter / 页面刷新共享一次上游读取，
 // 不占调度独占位、不做 full 历史轮询。句柄落盘 DATA_DIR/operations.json——hub 重启后按原句柄续等
 // （发送回执未确认的句柄载入为 unknown，绝不自动重发）。等待时机在 HTTP 处理层（队列外）。
-const waitEngine = createExecutionWait({ file: path.join(DATA_DIR, 'operations.json') });
-const hubEngine = createHubWaitEngine({
+let hubEngine; // onSettled 在 hubEngine 构造前可能触发（重启载入的终态句柄），惰性转发。
+const waitEngine = createExecutionWait({ file: path.join(DATA_DIR, 'operations.json'),
+  onSettled: (operationId, outcome) => hubEngine?.notifyTerminal(operationId, outcome) });
+hubEngine = createHubWaitEngine({
   waitEngine,
   // service 此时尚未定义：经闭包惰性引用（首次调用发生在初始化完成之后）
   service: {
@@ -995,11 +1000,17 @@ const taskServices=ctx=>({
 // 任务收尾跟随等待引擎的终态事件（前台等待与后台推进），不再定时读取整份任务历史。
 const taskEvidence = createTaskCollector({
   entries: () => targetStore.list().map(target => ({ ref: target.ref, store: tasksFor({ target, ref: target.ref }) })),
+  storeFor: ref => {
+    const target = targetStore.get(ref);
+    return target ? tasksFor({ target, ref }) : null;
+  },
   engine: hubEngine,
   services: ref => taskServices(contextFor(ref)),
+  warn: code => process.stderr.write(`[task-evidence] ${code}\n`),
 });
 hubEngine.onTerminal(operationId => taskEvidence.onTerminal(operationId));
-// 重启或重连后：仍在运行、执行却已结束且没有证据的记录补一次对账。
+onRunningTask = (ref, task) => taskEvidence.onRunning(ref, task);
+// 启动时一次性对账：仍在运行、执行却已结束且没有证据的记录。
 void taskEvidence.reconcile();
 
 // ---------- HTTP ----------
@@ -1266,8 +1277,6 @@ const server = http.createServer(async (req, res) => {
       }
       const ctx=await requestContext(url,body);
       const result=await handleTask(tasksFor(ctx),taskName,{...body,device:ctx.deviceReceipt?.device_ref??ctx.ref},taskServices(ctx));
-      // 对账成功、排队派发等刚登记句柄的任务，执行可能已结束：按元数据补查，命中才读取。
-      void taskEvidence.reconcile();
       if (taskName === 'zcode_task_submit' && explicit && !url.searchParams.has('inherited')) {
         try { clients.remember(req.clientKey, ctx.deviceReceipt.device_ref, result); }
         catch { result.preference_error = 'device-preference-save-failed'; }
