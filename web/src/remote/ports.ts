@@ -10,26 +10,6 @@ import type { WebAuthService } from "../../../web/src/auth/contract.js";
 import type { WebRemoteControlDeviceListAccount } from "../../../web/src/web-remote-control/contract.js";
 import { api, ApiError, clearToken, getToken } from "../api";
 
-// 当前 ws2 连接绑定的目标 ref：Hub 队列 REST 必须带同一个 ref，否则会读/改到默认电脑。
-// 极简外部 store + useSyncExternalStore 上下文，避免为一次目标传递引入整层状态管理。
-let currentTicketRef: string | null = null;
-const ticketRefListeners = new Set<() => void>();
-
-export function getHubTicketRef(): string | null {
-  return currentTicketRef;
-}
-
-export function subscribeHubTicketRef(listener: () => void): () => void {
-  ticketRefListeners.add(listener);
-  return () => { ticketRefListeners.delete(listener); };
-}
-
-function setHubTicketRef(ref: string | null): void {
-  if (currentTicketRef === ref) return;
-  currentTicketRef = ref;
-  for (const listener of [...ticketRefListeners]) listener();
-}
-
 // ---------- devices/token 端口（hub HTTP -> 官方形状/官方错误语义） ----------
 
 /** hub 设备行 → 官方 relay 记录（每个在线窗口连接一条）。
@@ -91,14 +71,14 @@ function selectedDeviceFromUrl(): { sid?: string | null; mid?: string | null } {
  * ws2 ticket：GET /v1/ws-ticket?sid=&mid= 返回 {token, expires_in}；401 语义同上。
  * ticket 绑定到所选设备的目标（DEV-04）：连接只走该设备的上游，未登记设备由 hub 拒绝。
  */
-export function createHubTicketPort(): (jwt: string, signal: AbortSignal) => Promise<string> {
+export function createHubTicketPort(onRef: (ref: string | null) => void): (jwt: string, signal: AbortSignal) => Promise<string> {
   return async (jwt, signal) => {
     try {
       return await withWebRemoteControlHttpSignal(signal, async () => {
         if (jwt !== getToken()) throw new WebRemoteControlV2ConnectionError("auth-required");
         const result = await api.wsTicket(selectedDeviceFromUrl());
-        // ticket 的目标就是这条连接的设备；队列入口按它读写，切设备时旧状态由上下文清空。
-        setHubTicketRef(result.ref ?? null);
+        // ticket 的目标就是这条连接的设备；连接已换代时丢弃旧请求的 ref。
+        if (!signal.aborted) onRef(result.ref ?? null);
         return result.token;
       });
     } catch (error) {
@@ -117,6 +97,8 @@ export function createHubTicketPort(): (jwt: string, signal: AbortSignal) => Pro
 export interface HubAuthPortOptions {
   /** 入口要求开始登录（未登录/切账号）时回调；宿主渲染 hub 登录门。 */
   requestLoginView(): void;
+  /** 登出时清空当前实例的连接目标；下一次连接会带新的 ref。 */
+  clearQueueTarget(): void;
 }
 
 export function createHubAuthPort(options: HubAuthPortOptions): Pick<
@@ -162,7 +144,7 @@ export function createHubAuthPort(options: HubAuthPortOptions): Pick<
     },
     logout: async () => {
       clearToken();
-      setHubTicketRef(null);
+      options.clearQueueTarget();
       notify();
     },
   };

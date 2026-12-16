@@ -550,9 +550,9 @@ export default [
   },
   {
     id: 'PW-D11', env: '受控；运行中会话（REST 排队）', modes: ['controlled'], devId: 'R29-6',
-    setup: '会话运行中，浮层关闭且队列为空；经 phone 令牌 REST 排队制造条目',
-    summary: '空闲不轮询：关闭+空队列 60 秒 0 次 hub-queue 请求；打开浮层见登记位置，取消中间项后剩余位置标签即时重排',
-    expected: '排队回执带 queue_position；浮层打开前列表 0 请求；取消第 2 项后第 3 项标签由"第 3 位"即时变"第 2 位"；关闭浮层后 60 秒 0 次 hub-queue 请求',
+    setup: '会话运行中，面板关闭且队列为空；经 phone 令牌 REST 排队制造条目',
+    summary: '空闲不轮询：关闭+空队列 60 秒 0 次 hub-queue 请求；打开面板见登记位置，取消中间项后剩余位置标签即时重排',
+    expected: '排队回执带 queue_position；面板打开前列表 0 请求；取消第 2 项后第 3 项标签由"第 3 位"即时变"第 2 位"；关闭面板后 60 秒 0 次 hub-queue 请求',
     stackOptions: {
       channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
       hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '30000' }, // 位置只能来自登记/取消路径，不能来自派发 tick
@@ -590,7 +590,7 @@ export default [
       t.ev.observe('d11.stillZeroWhileClosed', true);
       // 阶段三：打开浮层 → 刷新拿到三条与登记位置；此刻起浮层打开，轮询开启（允许）
       const toggle = page.getByTestId('hub-queue-toggle');
-      await t.tap(toggle, 'Hub 队列浮钮');
+      await t.tap(toggle, '待发消息入口');
       await page.getByTestId('hub-queue-panel').waitFor({ timeout: 10_000 });
       await t.until(async () => (await page.getByTestId('hub-queue-item').count()) === 3, { timeout: 10_000, what: '浮层出现三条排队项' });
       const labels = await page.getByTestId('hub-queue-item').allInnerTexts();
@@ -614,7 +614,7 @@ export default [
       for (let round = 0; round < 2; round += 1) {
         await t.tap(page.getByTestId('hub-queue-item').first().getByTestId('hub-queue-cancel'), '取消剩余项');
       }
-      await page.getByText('当前没有 Hub 排队项。', { exact: true }).waitFor({ timeout: 10_000 });
+      await page.getByText('暂无待发消息', { exact: true }).waitFor({ timeout: 10_000 });
       t.ev.observe('d11.queueDrained', true);
       const openPhaseRequests = queueRequests.length;
       await t.tap(toggle, '关闭浮层');
@@ -630,10 +630,10 @@ export default [
     },
   },
   {
-    id: 'PW-D12', env: '受控；运行中会话 + 浮层打开', modes: ['controlled'], devId: 'R29-6',
+    id: 'PW-D12', env: '受控；运行中会话 + 面板打开', modes: ['controlled'], devId: 'R29-6',
     setup: '会话运行中且有 1 条排队项；390×844 与 1280×860 两个视口各验一次',
-    summary: '输入正文使发送键可用，浮层打开时对发送键中心点做 elementFromPoint 命中检查',
-    expected: '两个视口下发送键中心点命中的都是发送键自身（浮钮/浮层不遮挡输入区）',
+    summary: '输入正文使发送键可用，面板打开时对发送键中心点做 elementFromPoint 命中检查',
+    expected: '两个视口下发送键中心点命中的都是发送键自身（工具栏入口/面板不遮挡输入区）',
     stackOptions: {
       channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
       hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '30000' },
@@ -698,29 +698,14 @@ export default [
       t.ev.observe('d12.desktopHit', desktop.probe);
       if (!desktop.probe.hitIsSend) throw new Error(`1280×860 发送键中心点未命中发送键：${JSON.stringify(desktop.probe)}`);
       await desk.shot('d12-desktop-hit');
-      // 宽屏浅色主题：画布同样不能透明，入口仍在工具栏里可见。
-      // 宽屏浅色外观：预置与主题菜单同一个用户偏好键后重载，核对根画布不透明。
-      await desk.page.evaluate(() => localStorage.setItem('zcode-theme', 'zai-light'));
-      await desk.page.reload({ waitUntil: 'domcontentloaded' });
-      await desk.page.waitForTimeout(1200);
-      const deskCanvas = await desk.page.evaluate(() => ({
-        surface: document.documentElement.getAttribute('data-zcode-browser-theme-surface'),
-        html: getComputedStyle(document.documentElement).backgroundColor,
-        body: getComputedStyle(document.body).backgroundColor,
-        root: getComputedStyle(document.getElementById('root')).backgroundColor,
-      }));
-      t.ev.observe('d12.desktopLightCanvas', deskCanvas);
-      if (/rgba\([^)]*,\s*0\)/.test(deskCanvas.html + deskCanvas.body + deskCanvas.root)) {
-        throw new Error(`宽屏浅色画布不应透明：${JSON.stringify(deskCanvas)}`);
-      }
-      await desk.shot('d12-desktop-light');
+      // 深浅画布与真实主题切换由 PW-D14 覆盖，这里只保留两种宽度的命中验证。
     },
   },
   {
     id: 'PW-D13', env: '受控；运行中会话排队被拒', modes: ['controlled'], devId: '0.11.1',
-    setup: '运行中会话排队一条夹具确定性拒收的文本 → 会话空闲派发时被拒 → 派发永久失败，浮层出现失败项',
-    summary: '失败项带失败原因、「重新发送」与「忽略」两个操作；点忽略后条目从浮层移除、句柄保持 failed',
-    expected: '失败项可见原因与两个操作键；忽略后浮层空态、REST 队列清空，GET operations 仍 failed（事实不改写）',
+    setup: '运行中会话排队一条夹具确定性拒收的文本；面板先看到排队中，再转空闲派发被拒',
+    summary: '面板不点刷新也自动把失败项转为可重试；失败原因只显示一次，忽略后条目移除、句柄保持 failed',
+    expected: '排队中→发送失败自动更新；失败原因无重复码与两个操作键；忽略后面板空态、REST 队列清空，GET operations 仍 failed',
     stackOptions: {
       channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
       hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '1000' },
@@ -744,26 +729,39 @@ export default [
       }).then(res => res.json());
       t.ev.observe('d13.delivery', send.delivery);
       if (send.delivery !== 'deferred') throw new Error(`排队回执应 deferred：${JSON.stringify(send).slice(0, 200)}`);
+      // 先打开面板看到排队中，再让会话转空闲触发派发失败；全程不点刷新。
+      const toggle = page.getByTestId('hub-queue-toggle');
+      await t.tap(toggle, '打开待发消息面板');
+      const item = page.getByTestId('hub-queue-item').first();
+      await item.waitFor({ timeout: 10_000 });
+      await t.until(async () => (await item.getAttribute('data-state')) === 'working', {
+        timeout: 10_000, what: '面板先看到排队中条目',
+      });
+      t.ev.observe('d13.queuedLabel', (await item.innerText()).split('\n')[0]);
       t.stack.state.setPhase('sess_ddgroup11', 'completedSuccess');
+      await t.until(async () =>
+        (await page.getByTestId('hub-queue-item').first().getAttribute('data-state')) === 'failed',
+      { timeout: 12_000, what: '空闲派发失败后面板自动转为可重试' });
       await t.until(async () => {
         const listed = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
           headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
         }).then(res => res.json());
         return listed.items?.some(row => row.state === 'failed' && row.text === text) ? listed : null;
-      }, { timeout: 20_000, what: '派发失败项进入队列列表' });
-      // 打开浮层：失败项带原因与「重新发送」「忽略」两个操作键
-      const toggle = page.getByTestId('hub-queue-toggle');
-      await t.tap(toggle, '打开 Hub 队列浮层');
-      const item = page.getByTestId('hub-queue-item').first();
-      await item.waitFor({ timeout: 10_000 });
+      }, { timeout: 10_000, what: '失败事实进入队列列表' });
+      // 失败项带原因与「重新发送」「忽略」两个操作键
       await item.getByTestId('hub-queue-resend').waitFor({ timeout: 5000 });
       await item.getByTestId('hub-queue-dismiss').waitFor({ timeout: 5000 });
       await item.getByTestId('hub-queue-failure').waitFor({ timeout: 5000 });
-      t.ev.observe('d13.failureText', (await item.getByTestId('hub-queue-failure').innerText()).trim());
+      const failureLine = (await item.getByTestId('hub-queue-failure').innerText()).trim();
+      t.ev.observe('d13.failureText', failureLine);
+      const code = 'fixture_admission_rejected';
+      if (failureLine.split(code).length - 1 !== 1) {
+        throw new Error(`失败码应只显示一次：${failureLine}`);
+      }
       await t.shot('failed-item-two-actions');
-      // 忽略 → 条目从浮层移除（句柄事实保持 failed）
+      // 忽略 → 条目从面板移除（句柄事实保持 failed）
       await t.tap(item.getByTestId('hub-queue-dismiss'), '忽略失败项');
-      await page.getByText('当前没有 Hub 排队项。', { exact: true }).waitFor({ timeout: 10_000 });
+      await page.getByText('暂无待发消息', { exact: true }).waitFor({ timeout: 10_000 });
       const listedAfter = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
         headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
       }).then(res => res.json());
@@ -780,8 +778,8 @@ export default [
   {
     id: 'PW-D14', env: '受控；运行中会话 + 模拟键盘可视区', modes: ['controlled'], devId: 'WEB-VV-01',
     setup: '进入会话后按真实 visualViewport 几何模拟键盘：高度收缩、非零 offsetTop，再收起',
-    summary: '不透明主题画布、单个工具栏入口、队列请求带当前连接 ref、输入区贴合可见底边且草稿保留、深浅主题外观',
-    expected: 'html/body/#root 非透明；可见的待发消息入口恰好一个；hub-queue 请求 target=ws-ticket 的 ref；键盘态 #root 顶边=offsetTop、底边=可见底边且输入框不被裁；收起恢复 dvh 且草稿原样',
+    summary: '不透明主题画布与面板、单个工具栏入口、队列请求带当前连接 ref；键盘态/收起态都核对输入区到可见底边的原始间距与草稿保留；深浅主题外观',
+    expected: 'html/body/#root 与面板均非透明；可见入口恰好一个；hub-queue target=ws-ticket 的 ref；键盘态 #root 顶边=offsetTop、底边=可见底边，输入表单存在且到可见底边的间距接近原始值；收起恢复 dvh、间距与草稿原样',
     stackOptions: {
       channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
       hubEnv: { ZCODE_HUB_DEFER_FLUSH_MS: '30000' },
@@ -853,11 +851,29 @@ export default [
       if (!queueUrls.some(url => url.includes(`target=${encodeURIComponent(ref)}`))) {
         throw new Error(`hub-queue 请求未带当前连接 ref：${JSON.stringify(queueUrls)}`);
       }
+      const panelBg = await page.getByTestId('hub-queue-panel').evaluate(node => getComputedStyle(node).backgroundColor);
+      t.ev.observe('d14.panelBg', panelBg);
+      if (!panelBg || /rgba\([^)]*,\s*0\)/.test(panelBg)) {
+        throw new Error(`面板主题表面不应透明：${panelBg}`);
+      }
       await t.shot('d14-panel-target');
 
       // 真实触摸聚焦输入草稿，再模拟 iOS 键盘：innerHeight 不变、visualViewport 变矮且带偏移。
       const marker = `QA_D14 草稿 ${Date.now().toString(36)}`;
       await t.type(marker);
+      const baseline = await page.evaluate(() => {
+        const form = document.querySelector('[data-testid="v4-composer-input"]')?.closest('form');
+        const vv = window.visualViewport;
+        return {
+          formExists: Boolean(form),
+          gap: form ? (vv.offsetTop + vv.height) - form.getBoundingClientRect().bottom : null,
+        };
+      });
+      const baselineGap = baseline.gap;
+      t.ev.observe('d14.baselineGap', baselineGap);
+      if (!baseline.formExists || baselineGap == null || baselineGap < 4 || baselineGap > 40) {
+        throw new Error(`应能测到输入表单到可见底边的原始间距（约 16px）：${JSON.stringify(baseline)}`);
+      }
       const native = await page.evaluate(() => ({
         height: window.visualViewport.height,
         offsetTop: window.visualViewport.offsetTop,
@@ -882,10 +898,12 @@ export default [
         const rootBox = document.getElementById('root').getBoundingClientRect();
         const form = document.querySelector('[data-testid="v4-composer-input"]')?.closest('form');
         const draftNode = document.querySelector('[data-testid="v4-composer-input"]');
+        const visibleBottom = window.visualViewport.offsetTop + window.visualViewport.height;
         return {
-          top: rootBox.top, bottom: rootBox.bottom,
-          visibleBottom: window.visualViewport.offsetTop + window.visualViewport.height,
+          top: rootBox.top, bottom: rootBox.bottom, visibleBottom,
+          formExists: Boolean(form),
           formBottom: form?.getBoundingClientRect().bottom ?? null,
+          gap: form ? visibleBottom - form.getBoundingClientRect().bottom : null,
           draft: draftNode ? (draftNode.value ?? draftNode.textContent ?? '') : '',
         };
       });
@@ -893,8 +911,11 @@ export default [
       if (Math.abs(keyboard.top - 70) > 2 || Math.abs(keyboard.bottom - keyboard.visibleBottom) > 2) {
         throw new Error(`外壳未贴合可见区：${JSON.stringify(keyboard)}`);
       }
-      if (keyboard.formBottom != null && keyboard.formBottom > keyboard.visibleBottom + 2) {
-        throw new Error(`输入区被键盘裁切：${JSON.stringify(keyboard)}`);
+      if (!keyboard.formExists || keyboard.gap == null) {
+        throw new Error(`键盘态输入表单必须存在：${JSON.stringify(keyboard)}`);
+      }
+      if (Math.abs(keyboard.gap - baselineGap) > 6) {
+        throw new Error(`键盘态输入区到可见底边的间距应保持在原始值附近（${baselineGap}px）：${JSON.stringify(keyboard)}`);
       }
       if (!keyboard.draft.includes(marker)) throw new Error(`键盘变化不应改写草稿：${JSON.stringify(keyboard)}`);
       await t.shot('d14-keyboard-fit');
@@ -910,15 +931,22 @@ export default [
       await page.waitForTimeout(300);
       const restored = await page.evaluate(() => {
         const rootBox = document.getElementById('root').getBoundingClientRect();
+        const form = document.querySelector('[data-testid="v4-composer-input"]')?.closest('form');
         const draftNode = document.querySelector('[data-testid="v4-composer-input"]');
+        const vv = window.visualViewport;
         return {
           top: rootBox.top, height: rootBox.height, innerHeight: window.innerHeight,
+          formExists: Boolean(form),
+          gap: form ? (vv.offsetTop + vv.height) - form.getBoundingClientRect().bottom : null,
           draft: draftNode ? (draftNode.value ?? draftNode.textContent ?? '') : '',
         };
       });
       t.ev.observe('d14.restored', restored);
       if (Math.abs(restored.top) > 2 || Math.abs(restored.height - restored.innerHeight) > 2) {
         throw new Error(`收起后布局未复原：${JSON.stringify(restored)}`);
+      }
+      if (!restored.formExists || restored.gap == null || Math.abs(restored.gap - baselineGap) > 6) {
+        throw new Error(`收起后输入区间距应回到原始值（${baselineGap}px）：${JSON.stringify(restored)}`);
       }
       if (!restored.draft.includes(marker)) throw new Error(`收起后草稿丢失：${JSON.stringify(restored)}`);
       await t.shot('d14-keyboard-restored');
@@ -937,7 +965,7 @@ export default [
   {
     id: 'PW-D15', env: '受控；失败项重新发送', modes: ['controlled'], devId: 'R29-0',
     setup: '失败条目仍在面板里；解除夹具拒收后点「重新发送」，同一输入重新排队并可取消',
-    summary: '失败原因可见 → 重新发送回到排队态 → 取消后队列清空、句柄事实不被忽略改写',
+    summary: '失败原因可见 → 重新发送回到排队态 → 取消后队列清空、句柄事实不改写',
     expected: '重发后条目离开 failed 并显示队列位置；取消后面板空态且 REST 队列为空',
     stackOptions: {
       channelsFactory: withTasks(DEFAULT_TASKS.map((item, index) => index === 0 ? { ...item, phase: 'running', liveStatus: 'running' } : item)),
@@ -987,7 +1015,7 @@ export default [
       await t.shot('d15-resent-queued');
 
       await t.tap(page.getByTestId('hub-queue-item').first().getByTestId('hub-queue-cancel'), '取消重发项');
-      await page.getByText('当前没有 Hub 排队项。', { exact: true }).waitFor({ timeout: 10_000 });
+      await page.getByText('暂无待发消息', { exact: true }).waitFor({ timeout: 10_000 });
       const listedAfter = await fetch(`${t.stack.baseUrl}/v1/hub-queue?session_id=sess_ddgroup11`, {
         headers: { authorization: `Bearer ${t.stack.tokens.phone}` },
       }).then(res => res.json());

@@ -149,9 +149,16 @@ export function createRemoteSession(
 ): RemoteSessionHandle {
   const viewRoot: ReactRoot = createRoot(container);
   let disposed = false;
+  // 当前连接绑定的队列目标只活在这个会话实例里；换代/登出即清空，不跨连接共享。
+  let queueTarget: string | null = null;
+  const setQueueTarget = (ref: string | null) => { queueTarget = ref; };
+  const getQueueTarget = () => queueTarget;
 
   // 官方入口装配（main.tsx:395-435 的 hub 版）：设备/令牌端口来自 hub，登录门为 hub 令牌页。
-  const hubAuth = createHubAuthPort({ requestLoginView: options.requestLoginView });
+  const hubAuth = createHubAuthPort({
+    requestLoginView: options.requestLoginView,
+    clearQueueTarget: () => setQueueTarget(null),
+  });
   const remoteEntry = new WebRemoteControlEntry({
     auth: hubAuth,
     getHref: () => window.location.href,
@@ -166,12 +173,12 @@ export function createRemoteSession(
       document.addEventListener("visibilitychange", onVisibilityChange);
       return () => document.removeEventListener("visibilitychange", onVisibilityChange);
     },
-    token: createHubTicketPort(),
+    token: createHubTicketPort(setQueueTarget),
     connect: connection => {
       void bootstrapExternalRelayWebRemoteControl(connection, viewRoot, remoteEntry, () => {
         options.requestLoginView();
         return true;
-      });
+      }, getQueueTarget);
     },
     onView: view => {
       if (view.kind === "callback" || view.kind === "login") {
@@ -363,6 +370,7 @@ async function bootstrapExternalRelayWebRemoteControl(
   viewRoot: ReactRoot,
   remoteEntry: WebRemoteControlEntry,
   requestLogin: () => boolean,
+  getQueueTarget: () => string | null,
 ): Promise<void> {
   if (connection.signal.aborted) return;
   const { params: relayParams, getToken } = connection;
@@ -1106,7 +1114,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     document.title = "ZCode - Web Remote Control";
     viewRoot.render(
       <AppErrorBoundary key={bridge.bridgeSessionId}>
-        <HubQueueProvider>
+        <HubQueueProvider target={getQueueTarget()}>
         <ZCodeIntlProvider
           settingService={services.settingService}
           broadcastService={services.broadcastService}
@@ -1239,7 +1247,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     ready = true;
     viewRoot.render(
       <AppErrorBoundary key={`home-only-${workspaceKey}`}>
-        <HubQueueProvider>
+        <HubQueueProvider target={getQueueTarget()}>
         <ZCodeIntlProvider>
           <Root
             composerClientNamespace={`mobile:${relayParams.deviceMid ?? relayParams.deviceSid}`}

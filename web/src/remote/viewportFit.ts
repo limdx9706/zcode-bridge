@@ -22,6 +22,11 @@ export function installKeyboardViewportFit(): void {
 
   const measure = () => {
     frame = 0;
+    // 只贴合远控会话：登录门等非 composer 输入区不能被整屏裁切。
+    if (!document.querySelector('[data-testid="v4-composer-input"]')) {
+      clear();
+      return;
+    }
     const vv = window.visualViewport;
     // 缩放中的页面由浏览器自己按 visual viewport 布局；这里再扣一次会双重收缩。
     if (!vv || Math.abs((vv.scale || 1) - 1) > 0.001) {
@@ -53,6 +58,13 @@ export function installKeyboardViewportFit(): void {
 
   window.addEventListener("resize", schedule);
   window.addEventListener("orientationchange", schedule);
+  // 焦点进入非 composer 的输入框（登录门）时立刻撤掉贴合。
+  document.addEventListener("focusin", event => {
+    const node = event.target;
+    if (node instanceof HTMLElement && !node.closest('[data-testid="v4-composer-input"]')) {
+      schedule();
+    }
+  });
   window.visualViewport?.addEventListener("resize", schedule);
   window.visualViewport?.addEventListener("scroll", schedule);
   schedule();

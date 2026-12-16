@@ -1,12 +1,14 @@
 import "./bridge-styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { applyTheme } from "@/useTheme.js";
 import { resolveWebRemoteControlInitialTheme } from "../../web/src/web-remote-control/index.js";
 import { App } from "./app";
 import { setToken } from "./api";
 import { installKeyboardViewportFit } from "./remote/viewportFit";
 
-// 官方 main.tsx 模块级主题块等价：默认 Zai dark，后续由 Root 的 useTheme 接管。
+// 首屏主题偏好解析沿用官方 seed；class 切换、浏览器主题属性和原生 meta 同步
+// 全部交给上游 useTheme.applyTheme，不再在本页重复一套解析。
 {
   const saved = (() => {
     try {
@@ -18,31 +20,7 @@ import { installKeyboardViewportFit } from "./remote/viewportFit";
       return "zai-dark" as const;
     }
   })();
-  const resolved =
-    saved === "system"
-      ? window.matchMedia("(prefers-color-scheme: dark)").matches
-        ? "dark"
-        : "light"
-      : saved === "dark" || saved === "zai-dark"
-        ? "dark"
-        : "light";
-  const appliedTheme =
-    saved === "system"
-      ? resolved === "dark"
-        ? "zai-dark"
-        : "zai-light"
-      : saved === "dark"
-        ? "zai-dark"
-        : saved === "light"
-          ? "zai-light"
-          : saved;
-  document.documentElement.classList.toggle("dark", resolved === "dark");
-  document.documentElement.classList.toggle("theme-zai-light", appliedTheme === "zai-light");
-  document.documentElement.classList.toggle("theme-zai-dark", appliedTheme === "zai-dark");
-  // 上游 useTheme 的浏览器画布同步：属性已由 index.html 提前写好，这里保持一致，
-  // Root 挂载后的主题切换会由 useTheme 继续更新这个属性与原生 meta。
-  document.documentElement.setAttribute("data-zcode-browser-theme-surface", resolved);
-  document.documentElement.style.colorScheme = resolved;
+  applyTheme(saved);
 }
 
 installKeyboardViewportFit();
