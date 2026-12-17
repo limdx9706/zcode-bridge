@@ -110,7 +110,7 @@ test('A02 doctor 在临时 HOME 完成真实握手，报告版本/指令/六工�
   assert.equal(check.config.ok, true);
   assert.deepEqual(check.config.differences, []);
   assert.equal(check.skill.ok, true);
-  assert.equal(check.skill.files.length, 6, 'SKILL.md + 5 个 references 全查');
+  assert.equal(check.skill.files.length, 9, 'SKILL.md + 5 个 references + 3 个元数据/图标文件 全查');
   assert.ok(check.skill.files.every(item => item.status === 'ok'));
   assert.equal(check.mcp.ok, true);
   const pkgVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -239,7 +239,7 @@ test('A03 OpenCode：真正写入 mcp.servers 的 local 条目、command 数组/
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.startsWith('opencode.json.bak-')), backups);
 });
 
-test('A03 OpenCode 的 doctor 自检通过：配置比对、5 个引用与真实握手全绿', async t => {
+test('A03 OpenCode 的 doctor 自检通过：配置比对、9 个 Skill 文件与真实握手全绿', async t => {
   const { home, cleanup } = await tmpHome();
   t.after(cleanup);
   assert.equal(run(home, ['setup', '--client', 'opencode']).status, 0);
@@ -251,7 +251,7 @@ test('A03 OpenCode 的 doctor 自检通过：配置比对、5 个引用与真实
   assert.deepEqual(check.config.differences, []);
   assert.equal(check.config.actual.type, 'local');
   assert.equal(check.config.actual.timeout, 10_860_000);
-  assert.equal(check.skill.files.length, 6);
+  assert.equal(check.skill.files.length, 9);
   assert.equal(check.skill.ok, true);
   assert.equal(check.mcp.ok, true);
   assert.equal(check.mcp.toolCount, 5);
@@ -267,4 +267,69 @@ test('doctor 按相同的 profile/policy 比对安装参数，避免把正确安
   const right = run(home, ['doctor', '--client', 'claude-code', '--profile', 'full', '--policy', 'guided']);
   assert.equal(right.status, 0, `${right.stdout}\n${right.stderr}`);
   assert.deepEqual(JSON.parse(right.stdout).checks[0].config.differences, []);
+});
+
+test('A04 旧版安装（无元数据/图标）补齐三文件且 PNG 原字节一致；重复安装无变化；无元数据的旧 fixture 仍可安装', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const skillDir = path.join(home, '.codex', 'skills', 'zcode-bridge');
+  const assets = ['agents/openai.yaml', 'assets/zcode-bridge-small.svg', 'assets/zcode-bridge.png'];
+  // 旧版安装形态：只有 SKILL.md + references
+  fs.mkdirSync(path.join(skillDir, 'references'), { recursive: true });
+  for (const name of fs.readdirSync(path.join(sourceDir, 'references'))) {
+    fs.copyFileSync(path.join(sourceDir, 'references', name), path.join(skillDir, 'references', name));
+  }
+  fs.copyFileSync(path.join(sourceDir, 'SKILL.md'), path.join(skillDir, 'SKILL.md'));
+
+  const preview = output(run(home, ['setup', '--client', 'codex', '--dry-run']));
+  assert.equal(preview.skill.changed, true);
+  assert.deepEqual(preview.skill.files.filter(item => item.changed).map(item => item.file), assets);
+  assert.equal(fs.existsSync(path.join(skillDir, 'assets')), false, '预览不写盘');
+
+  const applied = output(run(home, ['setup', '--client', 'codex']));
+  assert.equal(applied.skill.changed, true);
+  for (const name of assets) {
+    assert.ok(fs.readFileSync(path.join(skillDir, name)).equals(fs.readFileSync(path.join(sourceDir, name))), `${name} 原字节`);
+  }
+  assert.ok(fs.readFileSync(path.join(skillDir, 'assets', 'zcode-bridge.png')).subarray(1, 4).equals(Buffer.from('PNG')), 'PNG 未被当作文本改写');
+
+  const snapshot = () => assets.concat(['SKILL.md']).map(name => fs.readFileSync(path.join(skillDir, name)));
+  const before = snapshot();
+  const again = output(run(home, ['setup', '--client', 'codex']));
+  assert.equal(again.skill.changed, false);
+  assert.deepEqual(snapshot(), before);
+  const walk = dir => fs.readdirSync(dir, { recursive: true }).flatMap(name => {
+    const full = path.join(dir, name);
+    return fs.statSync(full).isDirectory() ? walk(full) : [full];
+  });
+  assert.equal(walk(skillDir).some(name => name.includes('.bak-')), false, '幂等不产生备份');
+
+  const healthy = output(run(home, ['doctor', '--client', 'codex']));
+  assert.equal(healthy.checks[0].skill.ok, true);
+  assert.equal(healthy.checks[0].skill.files.length, 9);
+
+  fs.rmSync(path.join(skillDir, 'assets', 'zcode-bridge.png'));
+  fs.writeFileSync(path.join(skillDir, 'agents', 'openai.yaml'), 'interface: damaged\n');
+  const broken = JSON.parse(run(home, ['doctor', '--client', 'codex']).stdout);
+  assert.equal(broken.ok, false);
+  assert.deepEqual(broken.checks[0].skill.missing, ['assets/zcode-bridge.png']);
+  assert.deepEqual(broken.checks[0].skill.mismatched, ['agents/openai.yaml']);
+  const repaired = output(run(home, ['setup', '--client', 'codex']));
+  assert.equal(repaired.skill.changed, true);
+  const bak = fs.readdirSync(path.join(skillDir, 'agents')).filter(name => name.includes('.bak-'));
+  assert.equal(bak.length, 1, '覆盖前保留一份备份');
+  assert.equal(fs.readFileSync(path.join(skillDir, 'agents', bak[0]), 'utf8'), 'interface: damaged\n');
+  assert.equal(output(run(home, ['doctor', '--client', 'codex'])).checks[0].skill.ok, true, '重装修复');
+
+  // 无元数据的旧 fixture：清单只含 SKILL.md(+references)，安装不报错、不凭空生成文件
+  const legacy = await mkdtemp(path.join(os.tmpdir(), 'zcode-legacy-skill-'));
+  t.after(() => rm(legacy, { recursive: true, force: true }));
+  fs.copyFileSync(path.join(sourceDir, 'SKILL.md'), path.join(legacy, 'SKILL.md'));
+  const { skillFiles, installSkill } = await import(new URL('../lib/mcp-config.mjs', import.meta.url));
+  assert.deepEqual(skillFiles(legacy), ['SKILL.md']);
+  const legacyHome = await mkdtemp(path.join(os.tmpdir(), 'zcode-legacy-home-'));
+  t.after(() => rm(legacyHome, { recursive: true, force: true }));
+  const installed = installSkill({ client: 'claude-code', sourceDir: legacy, homeDir: legacyHome });
+  assert.equal(installed.changed, true);
+  assert.deepEqual(fs.readdirSync(installed.dir), ['SKILL.md']);
 });
