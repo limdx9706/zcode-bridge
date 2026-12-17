@@ -8,6 +8,7 @@ import {readiness} from '../lib/integration/readiness.mjs';
 import { createReceipts,nextAction } from '../lib/presentation/receipts.mjs';
 import { historyPage } from '../lib/presentation/history.mjs';
 import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
 import { createBridge, validateTool } from '../lib/bridge.mjs';
 import {profileTools,instructions} from './profiles.mjs';
 import {views} from '../lib/collaboration/tools.mjs';
@@ -17,7 +18,16 @@ import { negotiateTasks, serverCapability, missingCapabilityError, createTasksAd
 // modern era 协议日期（SEP-2663 tasks 扩展所在；参照固定源码 fastmcp 789e5b88
 // fastmcp_tasks/extension.py:79 _TASK_METHOD_VERSIONS = MODERN_PROTOCOL_VERSIONS）。
 // 旧日期继续支持且不宣告扩展——tools/call 一律普通返回，tasks/* 一律 method-not-found。
-const SUPPORTED = ['2026-07-28', '2025-06-18', '2025-03-26', '2024-11-05'];
+// 2025-11-25 起 serverInfo 可带离线图标；更早的协议日期握手内容不变。按协商结果的日期判断。
+const SUPPORTED = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const ICON_SIZES = ['64x64'];
+const ICON_PROTOCOLS = ['2026-07-28', '2025-11-25'];
+let iconSource = null;
+/** 随包 64x64 PNG 的 data URI（assets/zcode-bridge-logo.png 经 sips 等比缩小），首次用到才读盘。 */
+export function serverIcons() {
+  iconSource ??= `data:image/png;base64,${fs.readFileSync(new URL('./zcode-bridge-icon-64.png', import.meta.url)).toString('base64')}`;
+  return [{ source: iconSource, mimeType: 'image/png', sizes: ICON_SIZES }];
+}
 const rpcError = (id, code, message, data = undefined) => ({
   jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined ? { data } : {}) },
 });
@@ -58,6 +68,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
         capabilities: { tools: {} }, serverInfo: { name: 'zcode-bridge', version: '0.18.7' },
         // 跨工具工作流（send→wait→不轮询）。Codex 会注入到每个工具的 description；其他客户端按协议读取。
         instructions: instructions(profile) };
+      if (ICON_PROTOCOLS.includes(result.protocolVersion)) result.serverInfo.icons = serverIcons();
       // W07 协商（extension.py:282-296 同语义）：仅 modern era + 客户端在 capabilities.extensions
       // 声明扩展才启用；pre-2026 握手忽略扩展。服务端以 optional 模式宣告——
       // 未逐请求 _meta opt-in 的 tools/call 照常内联返回（老客户端零变化）。

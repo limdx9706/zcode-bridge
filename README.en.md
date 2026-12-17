@@ -10,7 +10,7 @@ zcode-bridge login --link '<official desktop remote-control URL>'
 zcode-bridge mcp-config --transport direct
 ```
 
-After npm installation, setup and mcp-config use `npx -y zcode-bridge@latest mcp`. Each MCP launch resolves latest. Keep Node.js and npx on the host PATH. Repeat installation and setup to refresh the global CLI and Skill. Source checkouts launch their own code. Deploy the Hub separately.
+After npm installation, setup and mcp-config use `npx -y zcode-bridge@latest mcp`. Each MCP launch resolves latest. Keep Node.js and npx on the host PATH. Repeat installation and setup to refresh the global CLI and Skill. Source checkouts launch their own code. Deploy the Hub separately. The MCP server returns an offline icon in `serverInfo.icons` of the `initialize` result (a 64x64 color PNG data URI shipped in the package, scaled proportionally from `assets/zcode-bridge-logo.png`). It is included for the 2025-11-25 and 2026-07-28 protocol versions; handshakes for 2025-06-18 and earlier are unchanged.
 
 ### For AI agents
 
