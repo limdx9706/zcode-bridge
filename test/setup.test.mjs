@@ -15,7 +15,8 @@ async function tmpHome() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-setup-'));
   return { home: dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
-const envOf = home => ({ ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), ZCODE_REMOTE_HOME: path.join(home, 'remote'),
+// Windows 上 os.homedir() 取 USERPROFILE 而非 HOME：一起覆盖，子进程才只读写临时目录。
+const envOf = home => ({ ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), ZCODE_REMOTE_HOME: path.join(home, 'remote'),
   ZCODE_HUB_URL: '', ZCODE_HUB_TOKEN: '', ZCODE_TRANSPORT: '', ZCODE_WAIT_MAX_MS: '' });
 const run = (home, args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', env: envOf(home), timeout: 15_000 });
 const { codexCommand } = await import(new URL('../lib/integration/codex-plugin.mjs', import.meta.url));
