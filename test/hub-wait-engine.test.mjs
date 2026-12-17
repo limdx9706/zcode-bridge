@@ -502,3 +502,14 @@ test('静默失效③b：上游不认订阅 id（not-owned）→ feed recovering
   assert.equal(handle.status().subState, 'live');
   handle.dispose();
 });
+
+test('静默订阅停在前台成功、后台运行时，以真实后台状态决定何时交付', async () => {
+  const job = { workId: 'job', kind: 'bash', status: 'running' };
+  const fx = makeSilentBroker({ inspectAt: n => ({ ...idleView(), background: n === 1 ? [job] : [] }) });
+  fx.feed.rawState = () => ({ control: { phase: 'completedSuccess', activeWorks: [] }, backgroundWorks: [job] });
+  const out = await fx.hubEngine.wait(null, fx.op.operation_id, { budgetMs: 2500, callerWait: true });
+  assert.equal(out.status, 'completed');
+  assert.equal(out.result.text, 'hub 面结果');
+  assert.ok(fx.inspected.length >= 2);
+  assert.ok(fx.invalidations.includes('authoritative-contradiction'));
+});
