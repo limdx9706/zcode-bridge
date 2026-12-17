@@ -11,7 +11,7 @@
         "url": "https://github.com/limdx9706/zcode-bridge.git"
       },
       "description": "把 ZCode 桌面对话接到 Codex 等 MCP 客户端：派发开发任务、跟踪执行、独立审查并在原会话里接手。",
-      "version": "0.18.7",
+      "version": "0.18.8",
       "category": "Developer Tools",
       "author": {
         "name": "limdx9706"
