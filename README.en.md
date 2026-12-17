@@ -28,14 +28,16 @@ Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, 
 
 ### Install as a plugin (Codex and Claude Code)
 
-The repository ships a plugin manifest and a marketplace, so it can be installed as a plugin and shows up with its icon in the Codex `@` menu and the Claude Code `/plugin` browser. The plugin bundles the MCP server (`npx -y zcode-bridge@latest mcp`, tool timeout 10860 seconds), the same Skill and the icon, so setup is not needed. The icon is the bridge mark from the film; the vector file is `assets/zcode-bridge-icon.svg`.
+The repository ships a plugin manifest and a marketplace, so it can be installed as a plugin and shows up with its icon in the Codex `@` menu and the Claude Code `/plugin` browser. The plugin bundles the MCP server (`npx -y zcode-bridge@latest mcp`, tool timeout 10860 seconds), the same Skill and the icon, so setup is not needed. The icon is the color PNG `assets/zcode-bridge-logo.png` (vector source: `assets/zcode-bridge-icon.svg`).
+
+The Codex `@` menu hides skills that a plugin already bundles, so `setup --client codex` and `mcp-config --client codex --apply` install the same plugin: a persistent marketplace is generated at `~/.codex/zcode-bridge-market` (manifest, icon, bundled Skill), then `codex plugin marketplace add <absolute dir>` and `codex plugin add zcode-bridge@zcode-bridge-local` run. This local copy ships no MCP server; the host's `zcode_bridge` entry provides it. An existing `zcode-bridge-local` marketplace, or the same plugin enabled from another marketplace, is reused instead of registering a second copy. After a successful install the old `~/.codex/skills/zcode-bridge` is moved to `~/.codex/skills-backup/`; on any failure it stays untouched, and `doctor --client codex` reports the plugin, its icon and a leftover standalone skill.
 
 ```sh
 codex plugin marketplace add limdx9706/zcode-bridge
 codex plugin add zcode-bridge@zcode-bridge
 ```
 
-In Claude Code run `/plugin marketplace add limdx9706/zcode-bridge`, then `/plugin install zcode-bridge@zcode-bridge`. Sign in once with `npx zcode-bridge@latest login --link '<remote-control URL>'`. Choose either the plugin or `setup --client codex|claude-code`; installing both gives you two sets of MCP tools and two copies of the Skill. When moving from setup to the plugin, remove the setup copy under `~/.codex/skills/zcode-bridge` or `~/.claude/skills/zcode-bridge`.
+In Claude Code run `/plugin marketplace add limdx9706/zcode-bridge`, then `/plugin install zcode-bridge@zcode-bridge`. Sign in once with `npx zcode-bridge@latest login --link '<remote-control URL>'`. Choose either a marketplace install (bundles the MCP server) or `setup`; installing both gives you two sets of MCP tools. When moving Claude Code from setup to the plugin, remove the setup copy under `~/.claude/skills/zcode-bridge`.
 
 Presentation for Codex (name, descriptions, default prompts, icons) lives in `.codex-plugin/plugin.json`, for Claude Code in `.claude-plugin/plugin.json`, and the shared marketplace in `.claude-plugin/marketplace.json`. MCP configuration is per client: Claude Code reads `.mcp.json` at the root, Codex reads `.codex-mcp.json`.
 

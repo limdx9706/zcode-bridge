@@ -26,7 +26,7 @@
       "恢复上次中断的任务，继续等待执行结果"
     ],
     "brandColor": "#70f2bf",
-    "composerIcon": "./assets/zcode-bridge-icon.svg",
+    "composerIcon": "./assets/zcode-bridge-logo.png",
     "logo": "./assets/zcode-bridge-logo.png"
   }
 }

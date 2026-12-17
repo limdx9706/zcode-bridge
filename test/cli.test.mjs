@@ -215,7 +215,7 @@ test('CLI resolve：重复 --option 合并为 options；mcp / mcp-config 的 --d
   assert.equal((await run(['mcp-config', '--transport', 'hub', '--format', 'toml'])).stdout.includes('--device'), false);
 });
 
-test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路径回显、幂等重跑不写）；--client 预览不落盘', () => {
+test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路径回显、幂等重跑不写）；--client 预览不落盘', async () => {
   const { mkdtempSync, existsSync, readFileSync, rmSync } = fsSync;
   const home = mkdtempSync(path.join(os.tmpdir(), 'zcode-mcp-cli-'));
   try {
@@ -230,15 +230,19 @@ test('P4 CLI：mcp-config --client --apply 真实进程写入 $HOME（备份路�
     assert.equal(existsSync(previewOut.file), false, '预览不写文件');
     assert.equal(previewOut.entry.command, process.execPath, '预览给出将要写入的条目');
 
-    const applied = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
-    assert.equal(applied.status, 0, applied.stderr);
+    const applied = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 30_000 });
+    // Codex 随 --apply 安装本地插件，需要本机有 codex CLI；没有时配置照写、插件步骤报 codex-not-found
+    const { codexCommand } = await import(new URL('../lib/integration/codex-plugin.mjs', import.meta.url));
+    assert.equal(applied.status, codexCommand() ? 0 : 1, applied.stderr);
     const out = JSON.parse(applied.stdout);
     assert.equal(out.changed, true);
     assert.equal(out.backup, null, '新文件无备份');
     assert.match(readFileSync(out.file, 'utf8'), /tool_timeout_sec = 10860/, '三小时加一分钟收尾');
 
-    const again = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
+    assert.equal(codexCommand() ? out.plugin.ok : out.plugin.error, codexCommand() ? true : 'codex-not-found');
+    const again = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'codex', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 30_000 });
     assert.equal(JSON.parse(again.stdout).changed, false, '幂等：无变化不写');
+    assert.equal(JSON.parse(again.stdout).plugin.changed, false, '重复 --apply 插件无变化');
     const bad = spawnSync(process.execPath, [bin, 'mcp-config', '--client', 'vscode', '--apply', '--transport', 'auto'], { encoding: 'utf8', env, timeout: 8000 });
     assert.equal(bad.status, 1);
     assert.equal(JSON.parse(bad.stderr).ok, false);
