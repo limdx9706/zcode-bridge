@@ -525,7 +525,8 @@ test('B03 安装步骤调用真实子命令（市场绝对目录、插件全名�
   fs.copyFileSync(path.join(sourceDir, 'SKILL.md'), path.join(legacy, 'SKILL.md'));
   const calls = [];
   const spawnImpl = (command, args, options) => { calls.push({ command, args, home: options.env.HOME, codexHome: options.env.CODEX_HOME }); return { status: 1, stderr: 'Error: boom' }; };
-  const failed = installCodexPlugin({ sourceDir, homeDir: home, spawnImpl });
+  // 假 CLI：PATH 与 ChatGPT 自带路径都没有 codex 的环境（发布 CI）也能走到子命令断言
+  const failed = installCodexPlugin({ sourceDir, homeDir: home, spawnImpl, commandOverride: 'codex' });
   assert.equal(failed.ok, false);
   assert.match(failed.step, /^plugin marketplace add /);
   assert.match(failed.message, /boom/);
@@ -533,7 +534,12 @@ test('B03 安装步骤调用真实子命令（市场绝对目录、插件全名�
   assert.equal(calls[0].args[3], path.join(home, '.codex', 'zcode-bridge-market'), '绝对目录');
   assert.deepEqual([calls[0].home, calls[0].codexHome], [home, path.join(home, '.codex')]);
   assert.equal(fs.readFileSync(path.join(legacy, 'SKILL.md'), 'utf8'), fs.readFileSync(path.join(sourceDir, 'SKILL.md'), 'utf8'), '失败保留旧技能');
-  const missing = installCodexPlugin({ sourceDir, homeDir: home, spawnImpl: () => ({ error: new Error('ENOENT'), status: null }) });
+  const absent = installCodexPlugin({ sourceDir, homeDir: home, spawnImpl, commandOverride: null });
+  assert.equal(absent.ok, false);
+  assert.equal(absent.error, 'codex-not-found');
+  assert.equal(calls.length, 1, '找不到 codex 时不启动子进程');
+  assert.equal(previewCodexPlugin({ sourceDir, homeDir: home }).legacySkill.present, true, '找不到 codex 不丢旧技能');
+  const missing = installCodexPlugin({ sourceDir, homeDir: home, spawnImpl: () => ({ error: new Error('ENOENT'), status: null }), commandOverride: 'codex' });
   assert.equal(missing.ok, false);
   assert.match(missing.message, /ENOENT/);
   assert.equal(previewCodexPlugin({ sourceDir, homeDir: home }).legacySkill.present, true);
