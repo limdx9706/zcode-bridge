@@ -11,7 +11,7 @@ import { createBridge, errorResult } from '../lib/bridge.mjs';
 import { runUpgrade, collectUpgradeStatus } from '../lib/upgrade.mjs';
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, CLIENTS } from '../lib/mcp-config.mjs';
-import { availableClients, selectClient, previewSetup, applySetup, installAddon, addonKey } from '../lib/integration/setup.mjs';
+import { availableClients, selectClient, previewSetup, applySetup, installAddon, addonKey, codexConfigGuard } from '../lib/integration/setup.mjs';
 import { checkClient } from '../lib/integration/doctor.mjs';
 import { startMcpServer } from '../mcp/server.mjs';
 
@@ -51,7 +51,7 @@ const HELP = {
   wait: 'wait --operation <op_句柄> [--timeout-ms 250..10800000] [--device 设备ID] [--transport auto|direct|hub]\n等待一次已投递执行结束（标准路径：send --wait 0 → 保存 operation_id → wait）。只在完成/失败/取消/需要输入/预算耗尽/checkpoint/stalled 时返回；预算耗尽执行仍在跑，用同一句柄续等，绝不重新发送。timeout_ms 默认 45000，上限默认 10800000（3 小时，环境变量 ZCODE_WAIT_MAX_MS 可调）——长任务单次等待挂满全程。completed 的含义：回合结束且没有本次任务留下的在途工作（后台 shell / 子智能体 / Goal）；后台仍在跑时返回 checkpoint=background-running（working，续等同一句柄），后台已结束未被唤醒处理时返回 stalled（发一条简短消息提醒会话后续等同一句柄）。需要输入时返回 pending，用 resolve 作答后续等。等待绑定句柄的发起设备：不带 --device 完全按句柄目标；带 --device 只做核对（不一致报 operation-device-mismatch）。',
   resolve: 'resolve --session <sess_ID> --interaction <交互ID> (--option <选项> [--option …] | --text <回答> | --action accept|decline|cancel) [--device 设备ID] [--transport auto|direct|hub]\n回答待处理的提问/审批；答案三选一：--option（可重复，用于多选题或多题表单）、--text、--action。permission 用选项 optionId，表单题用选项 value（多题间值重复时写 题号:选项）。交互 ID 与可选项见 history --state 的 pending。',
   mcp: 'mcp [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off] [--device 设备ID] [--transport auto|direct|hub]\n启动 stdio MCP。stdout 只输出 JSON-RPC；stdin 关闭即释放连接。--device 写入桥启动默认（本进程内全部会话工具的默认设备；不写入任何持久配置）。',
-  'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli|opencode] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--device 作为启动 args 的真实一部分（--device <ID>）写入条目；ZCODE_REMOTE_HOME 真实写入 env。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/env/工具超时），保留其他配置、env 键与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。Codex 同时安装本地插件 zcode-bridge@zcode-bridge-local（工作说明与图标随插件，MCP 只来自本条配置；旧的 ~/.codex/skills/zcode-bridge 移到 ~/.codex/skills-backup 备份），Claude Code 同时安装 Skill。超时与等待上限同源（默认 3 小时）。',
+  'mcp-config': 'mcp-config [--client codex|claude-code|cursor|gemini-cli|opencode] [--apply] [--device 设备ID] [--transport auto|direct|hub] [--format json|toml]\n输出本机可直接使用的 MCP 配置（不含认证 token）。--device 作为启动 args 的真实一部分（--device <ID>）写入条目；ZCODE_REMOTE_HOME 真实写入 env。--client 指定客户端时打印该客户端的目标文件与条目；加 --apply 直接写入：只更新本工具字段（command/args/env/工具超时），保留其他配置、env 键与注释，写前备份 <file>.bak-<时间戳>，幂等可重跑（无变化不写）。Codex 同时安装本地插件 zcode-bridge@zcode-bridge-local（工作说明与图标随插件，MCP 只来自本条配置；旧的 ~/.codex/skills/zcode-bridge 移到 ~/.codex/skills-backup 备份），Claude Code 同时安装 Skill，OpenCode 等其他客户端只写配置。已启用的 Bridge 插件自带 MCP、或同时启用多个时，Codex 不写配置，回执 ok:false 并说明原因。超时与等待上限同源（默认 3 小时）。',
   setup: 'setup [--client codex|claude-code|cursor|gemini-cli|opencode] [--dry-run] [--device 设备ID] [--transport auto|direct|hub] [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off]\n新 Agent 的安装入口：写入 MCP 配置并安装工作说明（Codex 是本地插件 zcode-bridge@zcode-bridge-local，MCP 只来自宿主配置，旧独立 Skill 移到 ~/.codex/skills-backup 备份；Claude Code / OpenCode 是独立 Skill）。--dry-run 只预览不写。无 --client 时列出本机已有客户端（交互终端可选择）。复用 mcp-config 的保留其他键、写前备份与幂等逻辑；JSONC 无法安全改写时给出明确提示。',
   doctor: 'doctor [--client codex|claude-code|cursor|gemini-cli|opencode] [--transport auto|direct|hub] [--device 设备ID] [--profile collaboration|full|minimal|readonly] [--policy strict|guided|off]\n只读自检：读取实际配置与预期条目比对，核对 Codex 已启用的插件及其图标、Skill 的 SKILL.md 与全部 references，安全启动本仓库自带的 Bridge 做真实 stdio initialize 与 tools/list（绝不执行配置里的命令）。报告版本、指令、工具、等待预算；无法验证的能力明确标为未知。',
   pair: 'pair --hub <https://hub地址> [--code]\n--code 使用服务器生成的一次性授权码配对；交互终端会提示输入，也支持从标准输入读取。不加 --code 保留原有管理令牌配对方式。',
@@ -285,11 +285,16 @@ async function main() {
       }
       const fields = { client, command: launcher, args: cliArgs, timeoutMs: waitMaxBudgetMs()+60000, env };
       if (args.apply) {
-        const applied = applyMcpConfig(fields);
+        // 已启用的 Bridge 插件自带 MCP、或同时启用多个：不再写第二份配置
+        const guard = client === 'codex' ? codexConfigGuard() : { blocked: false };
+        const applied = guard.blocked
+          ? { ok: false, client, changed: false, error: guard.error, managedBy: guard.plugin ?? null, message: guard.message }
+          : applyMcpConfig(fields);
         // 工作说明随 --apply 一起装：Codex 是本地插件，claude-code 是 Skill，其余客户端只装 MCP
-        const addon = installAddon({ client, sourceDir: fileURLToPath(new URL('../skills/zcode-bridge', import.meta.url)), homeDir: os.homedir() });
+        const addon = client === 'codex' || client === 'claude-code'
+          ? installAddon({ client, sourceDir: fileURLToPath(new URL('../skills/zcode-bridge', import.meta.url)), homeDir: os.homedir() }) : null;
         emit({ command, ...applied, [addonKey(client)]: addon, env });
-        if (addon?.ok === false) process.exitCode = 1;
+        if (applied.ok === false || addon?.ok === false) process.exitCode = 1;
       } else {
         emit({ command, ...previewMcpConfig(fields), env });
       }

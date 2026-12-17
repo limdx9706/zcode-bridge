@@ -20,6 +20,28 @@ const envOf = home => ({ ...process.env, HOME: home, CODEX_HOME: path.join(home,
 const run = (home, args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', env: envOf(home), timeout: 15_000 });
 const { codexCommand } = await import(new URL('../lib/integration/codex-plugin.mjs', import.meta.url));
 const realCodex = Boolean(codexCommand()); // 真实 codex CLI 只在装了它的机器上跑插件用例
+// 假的插件缓存（不调 codex）：<市场>/zcode-bridge/0.0.1，清单来自本工具生成的那份，图标/Skill/mcpServers 可选
+const { codexPluginFiles } = await import(new URL('../lib/integration/codex-plugin.mjs', import.meta.url));
+const pngBytes = () => fs.readFileSync(new URL('../assets/zcode-bridge-logo.png', import.meta.url));
+function fakePlugin(home, { market, icon = true, mcp = false } = {}) {
+  const dir = path.join(home, '.codex', 'plugins', 'cache', market, 'zcode-bridge', '0.0.1');
+  const manifest = JSON.parse(codexPluginFiles({ sourceDir }).find(item => item.file === 'bridge/.codex-plugin/plugin.json').content);
+  if (mcp) manifest.mcpServers = './.codex-mcp.json';
+  const write = (file, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), content);
+  };
+  write('.codex-plugin/plugin.json', JSON.stringify(manifest));
+  if (icon) write('assets/zcode-bridge-logo.png', pngBytes());
+  write('skills/zcode-bridge/SKILL.md', fs.readFileSync(path.join(sourceDir, 'SKILL.md')));
+  return dir;
+}
+const legacyOf = home => {
+  const legacy = path.join(home, '.codex', 'skills', 'zcode-bridge');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.copyFileSync(path.join(sourceDir, 'SKILL.md'), path.join(legacy, 'SKILL.md'));
+  return legacy;
+};
 const output = result => {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.equal(result.stderr, '');
@@ -392,37 +414,106 @@ test('B02 Codex 旧独立技能迁移：安装失败原样保留；成功后移�
     assert.equal(output(run(home, ['doctor', '--client', 'codex'])).ok, true);
   });
 
-test('B02 已启用其他市场（如官方市场）里的同名插件：不再注册第二份，旧独立技能在确认插件缓存带 Skill 后移走', async t => {
+test('B02 已启用其他市场（如官方市场）里的同名插件：不再注册第二份；缓存图标是仓库 PNG 才移走旧技能，缺图/字节不符则失败保留',
+  async t => {
+    const { home, cleanup } = await tmpHome();
+    t.after(cleanup);
+    const codexHome = path.join(home, '.codex');
+    const cache = fakePlugin(home, { market: 'openai-example' });
+    const legacy = legacyOf(home);
+    const before = `[plugins."zcode-bridge@openai-example"]\nenabled = true\n`;
+    fs.writeFileSync(path.join(codexHome, 'config.toml'), before);
+    const preview = output(run(home, ['setup', '--client', 'codex', '--dry-run']));
+    assert.equal(preview.plugin.changed, true, '待迁移旧技能');
+    assert.equal(preview.plugin.legacySkill.present, true);
+    const applied = JSON.parse(run(home, ['setup', '--client', 'codex']).stdout);
+    assert.equal(applied.plugin.ok, true);
+    assert.deepEqual(applied.plugin.enabledElsewhere, ['zcode-bridge@openai-example']);
+    assert.equal(fs.existsSync(path.join(codexHome, 'zcode-bridge-market')), false, '不生成第二份');
+    assert.equal(fs.existsSync(legacy), false);
+    // 夹具缓存里只放了 SKILL.md：doctor 如实列出其余缺的文件，但插件身份与来源识别正确
+    const check = JSON.parse(run(home, ['doctor', '--client', 'codex']).stdout).checks[0];
+    assert.equal(check.plugin.installedPath, cache);
+    assert.deepEqual(check.plugin.enabledElsewhere, ['zcode-bridge@openai-example']);
+    assert.equal(check.plugin.problems.includes('legacy-skill'), false);
+    assert.ok(check.plugin.problems.includes('references/review.md'));
+    assert.equal(check.plugin.problems.includes('icon-missing'), false);
+
+    for (const [mutate, error] of [[() => fs.writeFileSync(path.join(cache, 'assets', 'zcode-bridge-logo.png'), 'not a png'), 'icon-mismatch'],
+      [() => fs.rmSync(path.join(cache, 'assets', 'zcode-bridge-logo.png')), 'icon-missing']]) {
+      mutate();
+      legacyOf(home);
+      const kept = JSON.parse(run(home, ['setup', '--client', 'codex']).stdout);
+      assert.equal(kept.plugin.ok, false);
+      assert.equal(kept.plugin.error, error);
+      assert.equal(kept.plugin.legacySkill.status, 'kept');
+      assert.equal(fs.existsSync(path.join(legacy, 'SKILL.md')), true, `${error} 不丢旧技能`);
+    }
+  });
+
+test('B04 同时启用多个 Bridge 插件：setup 与 mcp-config --apply 不注册、不写配置并报重复；doctor 报告重复', async t => {
   const { home, cleanup } = await tmpHome();
   t.after(cleanup);
   const codexHome = path.join(home, '.codex');
-  const cache = path.join(codexHome, 'plugins', 'cache', 'openai-example', 'zcode-bridge', '0.0.1');
-  const { codexPluginFiles } = await import(new URL('../lib/integration/codex-plugin.mjs', import.meta.url));
-  const manifest = codexPluginFiles({ sourceDir }).find(item => item.file === 'bridge/.codex-plugin/plugin.json').content;
-  for (const [file, content] of [['.codex-plugin/plugin.json', manifest], ['skills/zcode-bridge/SKILL.md', fs.readFileSync(path.join(sourceDir, 'SKILL.md'))]]) {
-    fs.mkdirSync(path.dirname(path.join(cache, file)), { recursive: true });
-    fs.writeFileSync(path.join(cache, file), content);
-  }
-  const legacy = path.join(codexHome, 'skills', 'zcode-bridge');
-  fs.mkdirSync(legacy, { recursive: true });
-  fs.copyFileSync(path.join(sourceDir, 'SKILL.md'), path.join(legacy, 'SKILL.md'));
+  fakePlugin(home, { market: 'openai-example' });
+  fakePlugin(home, { market: 'zcode-bridge-local' });
+  const legacy = legacyOf(home);
+  const before = `[plugins."zcode-bridge@zcode-bridge-local"]\nenabled = true\n[plugins."zcode-bridge@openai-example"]\nenabled = true\n`;
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), before);
+  const dry = output(run(home, ['setup', '--client', 'codex', '--dry-run']));
+  assert.equal(dry.config.wouldWrite, false);
+  assert.equal(dry.config.error, 'plugin-duplicate');
+  const applied = JSON.parse(run(home, ['setup', '--client', 'codex']).stdout);
+  assert.equal(applied.ok, false);
+  assert.equal(applied.config.changed, false);
+  assert.equal(applied.config.error, 'plugin-duplicate');
+  assert.equal(applied.plugin.error, 'plugin-duplicate');
+  assert.match(applied.plugin.message, /zcode-bridge@zcode-bridge-local、zcode-bridge@openai-example/);
+  const viaMcp = run(home, ['mcp-config', '--client', 'codex', '--transport', 'auto', '--apply']);
+  assert.equal(viaMcp.status, 1);
+  assert.equal(JSON.parse(viaMcp.stdout).error, 'plugin-duplicate');
+  assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), before, '配置原样');
+  assert.equal(fs.existsSync(path.join(codexHome, 'zcode-bridge-market')), false, '不注册');
+  assert.equal(fs.existsSync(legacy), true, '冲突未解决前不动旧技能');
+  const check = JSON.parse(run(home, ['doctor', '--client', 'codex']).stdout).checks[0];
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.plugin.plugins, ['zcode-bridge@zcode-bridge-local', 'zcode-bridge@openai-example']);
+  assert.ok(check.plugin.problems.includes('duplicate-plugin'));
+});
+
+test('B05 已启用的 Bridge 插件自带 MCP：setup 与 mcp-config --apply 写配置前拦下，说明由插件管理，不报配置成功', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const codexHome = path.join(home, '.codex');
+  fakePlugin(home, { market: 'openai-example', mcp: true });
   const before = `[plugins."zcode-bridge@openai-example"]\nenabled = true\n`;
   fs.writeFileSync(path.join(codexHome, 'config.toml'), before);
-  const preview = output(run(home, ['setup', '--client', 'codex', '--dry-run']));
-  assert.equal(preview.plugin.changed, true, '待迁移旧技能');
-  assert.equal(preview.plugin.legacySkill.present, true);
-  const applied = output(run(home, ['setup', '--client', 'codex']));
-  assert.equal(applied.plugin.ok, true);
-  assert.deepEqual(applied.plugin.enabledElsewhere, ['zcode-bridge@openai-example']);
-  assert.equal(fs.existsSync(path.join(codexHome, 'zcode-bridge-market')), false, '不生成第二份');
-  assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8').includes('[marketplaces.'), false);
-  assert.equal(fs.existsSync(legacy), false);
-  // 夹具缓存里只放了 SKILL.md：doctor 如实列出其余缺的文件，但插件身份与来源识别正确
+  const dry = output(run(home, ['setup', '--client', 'codex', '--dry-run']));
+  assert.equal(dry.config.wouldWrite, false);
+  assert.equal(dry.config.managedBy, 'zcode-bridge@openai-example');
+  const applied = JSON.parse(run(home, ['setup', '--client', 'codex']).stdout);
+  assert.equal(applied.ok, false);
+  assert.equal(applied.config.ok, false);
+  assert.equal(applied.config.changed, false);
+  assert.equal(applied.config.error, 'mcp-managed-by-plugin');
+  assert.equal(applied.plugin.error, 'mcp-managed-by-plugin');
+  const viaMcp = run(home, ['mcp-config', '--client', 'codex', '--transport', 'auto', '--apply']);
+  assert.equal(viaMcp.status, 1);
+  assert.equal(JSON.parse(viaMcp.stdout).managedBy, 'zcode-bridge@openai-example');
+  assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), before, '不写第二份 MCP');
   const check = JSON.parse(run(home, ['doctor', '--client', 'codex']).stdout).checks[0];
-  assert.equal(check.plugin.installedPath, cache);
-  assert.deepEqual(check.plugin.enabledElsewhere, ['zcode-bridge@openai-example']);
-  assert.equal(check.plugin.problems.includes('legacy-skill'), false);
-  assert.ok(check.plugin.problems.includes('icon-missing') && check.plugin.problems.includes('references/review.md'));
+  assert.ok(check.plugin.problems.includes('bundled-mcp'));
+  assert.match(check.plugin.hint, /由插件 zcode-bridge@openai-example 提供/);
+});
+
+test('B06 mcp-config --apply：OpenCode 只写配置、不装 Skill；Claude Code 仍随配置装 Skill', async t => {
+  const { home, cleanup } = await tmpHome();
+  t.after(cleanup);
+  const opencode = output(run(home, ['mcp-config', '--client', 'opencode', '--transport', 'auto', '--apply']));
+  assert.equal(opencode.skill, null);
+  assert.equal(fs.existsSync(path.join(home, '.config', 'opencode', 'skills', 'zcode-bridge')), false);
+  const claude = output(run(home, ['mcp-config', '--client', 'claude-code', '--transport', 'auto', '--apply']));
+  assert.equal(claude.skill.ok, true);
 });
 
 test('B03 安装步骤调用真实子命令（市场绝对目录、插件全名），子进程带隔离 HOME/CODEX_HOME；找不到 codex 时明确报错且不丢旧技能', async t => {

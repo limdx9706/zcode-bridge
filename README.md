@@ -44,7 +44,7 @@ zcode-bridge doctor --client codex --transport hub
 
 仓库自带插件清单和 marketplace，可以直接以插件形式安装，在 Codex 的 `@` 菜单和 Claude Code 的 `/plugin` 里带图标出现。插件自带 MCP 服务（`npx -y zcode-bridge@latest mcp`，工具超时 10860 秒）、同一套 Skill 和图标，不需要再执行 setup。图标是彩色 PNG `assets/zcode-bridge-logo.png`（矢量文件 `assets/zcode-bridge-icon.svg`）。
 
-Codex 的 `@` 菜单会自动隐藏插件内已有的技能，所以 `setup --client codex` 和 `mcp-config --client codex --apply` 装的也是同一套插件：在 `~/.codex/zcode-bridge-market` 生成持久的市场目录（清单、图标、内置 Skill），执行 `codex plugin marketplace add <绝对目录>` 与 `codex plugin add zcode-bridge@zcode-bridge-local`。这份本地插件不带 MCP 服务，由宿主的 `zcode_bridge` 条目提供，避免双份。本机已登记 `zcode-bridge-local` 市场或已启用其他市场里的同名插件时直接沿用，不再注册第二份。安装成功后，旧的 `~/.codex/skills/zcode-bridge` 移到 `~/.codex/skills-backup/` 备份；任一步失败则原样保留，`doctor --client codex` 会报告插件、图标与残留的独立技能。
+Codex 的 `@` 菜单会自动隐藏插件内已有的技能，所以 `setup --client codex` 和 `mcp-config --client codex --apply` 装的也是同一套插件：在 `~/.codex/zcode-bridge-market` 生成持久的市场目录（清单、图标、内置 Skill），执行 `codex plugin marketplace add <绝对目录>` 与 `codex plugin add zcode-bridge@zcode-bridge-local`。这份本地插件不带 MCP 服务，由宿主的 `zcode_bridge` 条目提供，避免双份。本机已登记 `zcode-bridge-local` 市场或已启用其他市场里的同名插件时直接沿用，不再注册第二份。已启用的同名插件自带 MCP 时，`setup` 与 `mcp-config --apply` 不再写 `config.toml`（回执 `ok:false`、`mcp-managed-by-plugin`，MCP 由插件管理）；同时启用多个 Bridge 插件时报 `plugin-duplicate`，不注册也不写配置，`doctor` 同样报告重复。安装成功后，旧的 `~/.codex/skills/zcode-bridge` 移到 `~/.codex/skills-backup/` 备份（迁移前核对插件缓存的 `composerIcon` 是仓库里的彩色 PNG 且字节一致）；任一步失败则原样保留，`doctor --client codex` 会报告插件、图标与残留的独立技能。
 
 ```sh
 codex plugin marketplace add limdx9706/zcode-bridge
