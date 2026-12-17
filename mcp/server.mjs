@@ -26,7 +26,7 @@ let iconSource = null;
 /** 随包 64x64 PNG 的 data URI（assets/zcode-bridge-logo.png 经 sips 等比缩小），首次用到才读盘。 */
 export function serverIcons() {
   iconSource ??= `data:image/png;base64,${fs.readFileSync(new URL('./zcode-bridge-icon-64.png', import.meta.url)).toString('base64')}`;
-  return [{ source: iconSource, mimeType: 'image/png', sizes: ICON_SIZES }];
+  return [{ src: iconSource, mimeType: 'image/png', sizes: ICON_SIZES }];
 }
 const rpcError = (id, code, message, data = undefined) => ({
   jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined ? { data } : {}) },

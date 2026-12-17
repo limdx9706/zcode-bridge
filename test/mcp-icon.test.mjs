@@ -11,12 +11,12 @@ const ICON_FILE = fs.readFileSync(new URL('../mcp/zcode-bridge-icon-64.png', imp
 
 test('MCP 图标：data URI 是随包 64x64 彩色 PNG，内容与源 logo 一致', () => {
   const [icon] = serverIcons();
-  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(icon.source);
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(icon.src);
   assert.ok(match, '离线 PNG data URI');
   assert.equal(icon.mimeType, 'image/png');
   const png = Buffer.from(match[1], 'base64');
   assert.ok(png.equals(ICON_FILE), '与随包文件字节一致');
-  assert.ok(icon.source.length < 16 * 1024, `握手不超长（${icon.source.length} 字符）`);
+  assert.ok(icon.src.length < 16 * 1024, `握手不超长（${icon.src.length} 字符）`);
   const small = decodePng(png);
   assert.deepEqual(icon.sizes, [`${small.width}x${small.height}`], 'sizes 与真实像素一致');
   assert.equal(icon.sizes[0], '64x64');
@@ -79,6 +79,7 @@ test('MCP 图标：2025-11-25 与 2026-07-28 握手带 icons，2025-06-18 及更
     assert.deepEqual(Object.keys(result.serverInfo).sort(), ['icons', 'name', 'version']);
     assert.equal(result.serverInfo.version, pkgVersion);
     assert.deepEqual(result.serverInfo.icons, serverIcons());
+    assert.match(result.serverInfo.icons[0].src, /^data:image\/png;base64,/);
     assert.deepEqual(result.capabilities, { tools: {} }, '不带扩展声明时不协商 Tasks');
     const { tools } = (await handle(request('tools/list'))).result;
     assert.equal(tools.length, 5);
@@ -89,6 +90,7 @@ test('MCP 图标：2025-11-25 与 2026-07-28 握手带 icons，2025-06-18 及更
     const { result } = await handle(request('initialize', { protocolVersion }));
     assert.equal(result.protocolVersion, protocolVersion);
     assert.deepEqual(result, { ...baseline.result, protocolVersion }, `${protocolVersion} 握手不带 icons`);
+    assert.equal('icons' in result.serverInfo, false, `${protocolVersion} serverInfo 无 icons`);
   }
   const fallback = await handle(request('initialize', { protocolVersion: '2024-01-01' }));
   assert.equal(fallback.result.protocolVersion, '2026-07-28');
