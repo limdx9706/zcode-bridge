@@ -9,7 +9,7 @@ import { loadAuth, loadLink, localLink, loadHub, saveHub, saveHubAddress, saveCo
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, CLIENTS } from '../lib/mcp-config.mjs';
 
-const VERSION = '0.18.8';
+const VERSION = '0.19.0';
 // npm 安装使用发布通道，源码工作区直接启动当前检出版本。
 function mcpLaunch(args) {
   const bin = fileURLToPath(import.meta.url);
