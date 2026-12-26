@@ -23,6 +23,11 @@ export default defineConfig({
         find: /^@\/web-remote-control\/WebRemoteControlDeviceHeader\.js$/,
         replacement: resolve(HERE, "src/remote/deviceHeaderAdapter.tsx"),
       },
+      // 手机工作台在面板首次挂载时加载设置及终端。组件实现和会话状态由原面板持有。
+      {
+        find: /^@\/(?:SettingsPage|terminal\/TerminalSession)\.js$/,
+        replacement: resolve(HERE, "src/remote/deferredPanels.tsx"),
+      },
       // 与 packages/web 相同：@zcode/ui 源码里的 @/ 导入由消费方 vite 解析到 ui/src。
       { find: "@", replacement: resolve(HERE, "../ui/src") },
       // 官方 web 包源码（web-remote-control / platform）用相对路径导入（见 remote/*.ts）。
