@@ -17,14 +17,25 @@
 
 项目根目录：`/Users/lidongxin/Desktop/杂事/zcode-remote-bridge`（下称 `$ROOT`）。
 
-## 1. 现有检查与构建（PRE-11 基线）
+## 1. 手机页构建与链路检查
 
 ```sh
 cd $ROOT
-npm test                 # 20 项，~8s
+node --test test/hub-mobile.test.mjs
 node bin/zcode-remote.mjs status
-bash web/build-web.sh    # 把 web/ 同步进官方工作区构建 bridge-mobile（产物 hub/web-dist 不自动更新）
+bash web/build-web.sh    # 从 bridge-mobile 构建并同步至 hub/web-dist/
 ```
+
+登录页和设备选择先加载。工作区会在设备列表可用时开始预加载，语言包随工作区一起加载。检查 `/build-info.json` 中的 Bridge 提交和 UI 提交是否匹配本次构建。
+
+在设置了 `ZCODE_PHONE_TOKEN` 的环境中运行下列命令，用设备名和专用验收会话的唯一标题替换示例。
+
+```sh
+node tools/perf-timeline.mjs --device 'Mac' --search 'QA_SESSION' --label conversation
+node tools/perf-timeline.mjs --device 'Mac' --file 'AGENTS.md' --search 'QA_SESSION' --label file
+```
+
+手机搜索默认选中会话。脚本等待第一条任务和聊天页输入框实际可见，检查单次握手、会话搜索的文件查询为零、文件搜索使用 Host 限量匹配。完整时间线和截图在 `.local/perf/`。加 `--file` 时选择当前工作区存在的文件名，单独记录文件首次建索引的耗时。
 
 ## 2. 候选 hub（隔离端口/数据/令牌）
 

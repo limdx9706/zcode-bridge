@@ -23,7 +23,7 @@ else
     echo "错误：${REPO} 在分支 ${ACTUAL_BRANCH}，应为 ${FORK_BRANCH}；删除该目录或用 ZCODE_REPO 指向干净检出" >&2
     exit 1
   fi
-  git -C "${REPO}" pull --ff-only origin "${FORK_BRANCH}" 2>/dev/null || true
+  git -C "${REPO}" pull --ff-only origin "${FORK_BRANCH}"
   echo "==> 来源校验通过：${REPO} @ ${FORK_BRANCH} $(git -C "${REPO}" rev-parse --short HEAD)"
 fi
 PROTOCOL_REV="$(python3 -c "import json;print(json.load(open('${ROOT}/vendor/codex-mobile-bridge/zcode-official/vendor/manifest.json'))['revision'])")"
@@ -35,7 +35,8 @@ rsync -a --delete --exclude node_modules --exclude dist "${ROOT}/web/" "${REPO}/
 
 echo "==> pnpm install（workspace 链接）"
 cd "${REPO}"
-pnpm install --prefer-offline
+# 远控入口直接引用 packages/web 的适配层，构建需要两个包和各自的依赖。
+pnpm --filter @zcode/bridge-mobile... --filter @zcode/web... install --prefer-offline --ignore-scripts --no-frozen-lockfile
 
 echo "==> vite build"
 pnpm --filter @zcode/bridge-mobile build

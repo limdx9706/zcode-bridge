@@ -8,7 +8,12 @@ import { withWebRemoteControlHttpSignal } from "../../../web/src/web-remote-cont
 import type { WebRemoteControlRelayV2Device } from "@zcode/shared/web-remote-relay";
 import type { WebAuthService } from "../../../web/src/auth/contract.js";
 import type { WebRemoteControlDeviceListAccount } from "../../../web/src/web-remote-control/contract.js";
-import { api, ApiError, clearToken, getToken } from "../api";
+import { api, ApiError, clearToken, getToken, type DevicesResult } from "../api";
+
+export const webRemoteControlStorage: Pick<Storage, "getItem" | "setItem"> = {
+  getItem: key => window.localStorage.getItem(key),
+  setItem: (key, value) => window.localStorage.setItem(key, value),
+};
 
 // ---------- devices/token 端口（hub HTTP -> 官方形状/官方错误语义） ----------
 
@@ -17,22 +22,18 @@ import { api, ApiError, clearToken, getToken } from "../api";
  *  在线 SID 不能合并成一个任意的连接目标（webRemoteControlDeviceGroups.ts 同注）。
  *  hub 的 /v1/devices 按 MID 合并成一行、窗口列在 connections 里；这里按 connections 展开，
  *  没有多个连接的行原样透传（is_default 只留在 hub 选中的那条上）。 */
-function toRelayDeviceRecords(rows: Array<Record<string, unknown>>): WebRemoteControlRelayV2Device[] {
-  return rows.flatMap(row => {
-    const { connections, ...record } = row;
-    const sids = Array.isArray(connections)
-      ? connections.flatMap(connection => {
-          const sid = (connection as { device_sid?: unknown } | null)?.device_sid;
-          return typeof sid === "string" && sid ? [sid] : [];
-        })
-      : [];
-    if (sids.length <= 1) return [record as WebRemoteControlRelayV2Device];
-    return sids.map(device_sid => ({
+function toRelayDeviceRecords(rows: DevicesResult["devices"]): WebRemoteControlRelayV2Device[] {
+  return rows.flatMap(({ connections, ...record }) => {
+    if (connections.length <= 1) {
+      // 只保存了名称的设备仍可在名称管理页编辑，连接入口需要真实 SID。
+      return record.device_sid ? [{ ...record, device_sid: record.device_sid }] : [];
+    }
+    return connections.map(({ device_sid }) => ({
       ...record,
       device_sid,
       online: true,
-      is_default: Boolean(row.is_default) && device_sid === row.device_sid,
-    })) as WebRemoteControlRelayV2Device[];
+      is_default: record.is_default && device_sid === record.device_sid,
+    }));
   });
 }
 

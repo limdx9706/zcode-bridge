@@ -1,11 +1,6 @@
-// 候选页远控编排：官方 packages/web/src/main.tsx 手机分支（bootstrapExternalRelayWebRemoteControl，
-// a4b44451）的 hub 适配版。结构、状态机、恢复链路与官方逐段对应；差异只在端口与少量 hub 事实：
-//   1. relayWsUrl 指向 hub 的 /ws2/terminal（官方是 /api/v1/remote/ws2）；ticket 经 getToken 注入。
-//   2. auth/devices/token 端口来自 ./ports.ts（hub 手机令牌 + /v1 接口），登录门为 hub 令牌页。
-//   3. checkVersionOnRecovery 沿官方规则按路径推导：候选页路由为 /，与官方非 v4 路径行为一致。
-//   4. OAuth 回调/分享页分支不存在于 hub 站点，onView 的 callback 视图渲染登录门兜底。
-import { StrictMode } from "react";
-import { createRoot, type Root as ReactRoot } from "react-dom/client";
+// 手机工作区会话。入口负责登录、选设备和加载界面，配对后的连接使用 Hub 的
+// /ws2/terminal 与一次性 ticket。会话持有服务、订阅、任务视图和恢复生命周期。
+import type { Root as ReactRoot } from "react-dom/client";
 import type { ComponentProps } from "react";
 import {
   AppErrorBoundary,
@@ -46,7 +41,7 @@ import {
   mobilePluginDiscoveryTelemetrySchema,
 } from "@zcode/shared";
 import {
-  WebRemoteControlEntry,
+  type WebRemoteControlEntry,
   type WebRemoteControlEntryConnection,
   createWebRemoteControlBridgeRecoveryRunner,
   acceptWebRemoteControlBridgeInvalidation,
@@ -61,10 +56,8 @@ import {
   collectWebRemoteControlMobileDeviceInfo,
 } from "../../../web/src/web-remote-control/index.js";
 import {
-  WebRemoteControlDeviceListPage,
   WebRemoteControlLoadingScreen,
   type WebRemoteControlConnectingDevice,
-  WebRemoteControlFailureScreen,
   resolveWebRemoteControlScreenLocale,
   showWebRemoteControlVersionNotice,
 } from "../../../web/src/web-remote-control/views.js";
@@ -88,10 +81,8 @@ import {
   createWebRemoteControlVersionGuard,
 } from "../../../web/src/web-remote-control/app/webRemoteControlVersion.js";
 import { createWebPlatform } from "../../../web/src/platform/index.js";
-import { LoginGate } from "../pages/LoginGate";
-import { DeviceListPageWithNaming } from "../pages/DeviceNameManager";
 import { HubQueueProvider } from "./HubQueuePanel";
-import { createHubAuthPort, createHubDevicePort, createHubTicketPort } from "./ports";
+import { webRemoteControlStorage } from "./ports";
 import { createHomeOnlyWebRemoteControlServices } from "./homeOnlyServices";
 
 // 与官方一致：版本恢复校验按路由推导；候选站远控在 /，恢复时同样校验桌面版本
@@ -111,12 +102,6 @@ function toWebRemoteControlFailure(
 }
 const toFailure = toWebRemoteControlFailure;
 
-// 官方 webRemoteControlStorage 等价：访问 localStorage 本身可能抛错，交给调用方兜底。
-const webRemoteControlStorage: Pick<Storage, "getItem" | "setItem"> = {
-  getItem: key => window.localStorage.getItem(key),
-  setItem: (key, value) => window.localStorage.setItem(key, value),
-};
-
 // 官方模块级初始化：首次渲染前就有稳定流式 clientId。
 {
   setStreamClientId(generateMobileDeviceFingerprint());
@@ -126,152 +111,6 @@ type RootServices = Parameters<typeof Root>[0]["services"];
 type WebRemoteControlWorkspaceListUpdateListener = (
   result: WebRemoteControlWorkspaceListResult,
 ) => void;
-
-function isZhLocale(): boolean {
-  return /^zh\b/i.test(navigator.language);
-}
-
-// ---------- 会话宿主：一个独立 React root 承载入口视图 / 配对加载页 / 桥接后的官方 Root ----------
-
-export interface RemoteSessionOptions {
-  /** 入口要求登录（未登录/切账号）时回调；宿主切回 hub 登录门。 */
-  requestLoginView(): void;
-}
-
-export interface RemoteSessionHandle {
-  start(): void;
-  dispose(): void;
-}
-
-export function createRemoteSession(
-  container: HTMLElement,
-  options: RemoteSessionOptions,
-): RemoteSessionHandle {
-  const viewRoot: ReactRoot = createRoot(container);
-  let disposed = false;
-  // 当前连接绑定的队列目标只活在这个会话实例里；换代/登出即清空，不跨连接共享。
-  let queueTarget: string | null = null;
-  const setQueueTarget = (ref: string | null) => { queueTarget = ref; };
-  const getQueueTarget = () => queueTarget;
-
-  // 官方入口装配（main.tsx:395-435 的 hub 版）：设备/令牌端口来自 hub，登录门为 hub 令牌页。
-  const hubAuth = createHubAuthPort({
-    requestLoginView: options.requestLoginView,
-    clearQueueTarget: () => setQueueTarget(null),
-  });
-  const remoteEntry = new WebRemoteControlEntry({
-    auth: hubAuth,
-    getHref: () => window.location.href,
-    replaceHref: href => window.history.replaceState(window.history.state, "", href),
-    storage: webRemoteControlStorage,
-    locale: resolveWebRemoteControlScreenLocale(navigator.language),
-    devices: createHubDevicePort(),
-    subscribeVisible: listener => {
-      const onVisibilityChange = () => {
-        if (document.visibilityState === "visible") listener();
-      };
-      document.addEventListener("visibilitychange", onVisibilityChange);
-      return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-    },
-    token: createHubTicketPort(setQueueTarget),
-    connect: connection => {
-      void bootstrapExternalRelayWebRemoteControl(connection, viewRoot, remoteEntry, () => {
-        options.requestLoginView();
-        return true;
-      }, getQueueTarget);
-    },
-    onView: view => {
-      if (view.kind === "callback" || view.kind === "login") {
-        renderLoginGate(viewRoot, remoteEntry, options);
-      } else if (view.kind === "devices") {
-        document.title = "ZCode - Web Remote Control";
-        // R20-F：官方设备页 + 本项目命名入口包装（官方页面与连接选择弹层原样保留；
-        // 改名成功后经 refreshDevices 刷新列表——同源 display_name，不重建桥）。
-        const screenLocale = resolveWebRemoteControlScreenLocale(navigator.language);
-        viewRoot.render(
-          <DeviceListPageWithNaming
-            locale={screenLocale.toLowerCase().startsWith("zh") ? "zh" : "en"}
-            onRenamed={() => {
-              void remoteEntry.refreshDevices();
-            }}
-          >
-            <WebRemoteControlDeviceListPage
-              view={view}
-              onSelect={sid => remoteEntry.selectDevice(sid)}
-              onRefresh={() => {
-                void remoteEntry.refreshDevices();
-              }}
-              onSwitchAccount={() => {
-                void remoteEntry.switchAccount();
-              }}
-              locale={screenLocale}
-            />
-          </DeviceListPageWithNaming>,
-        );
-      } else if (view.kind === "failure") {
-        renderFailure(viewRoot, remoteEntry, view.failure);
-      }
-    },
-  });
-
-  return {
-    start() {
-      void remoteEntry.start();
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      remoteEntry.dispose();
-      setTimeout(() => viewRoot.unmount(), 0);
-    },
-  };
-}
-
-function renderLoginGate(
-  viewRoot: ReactRoot,
-  remoteEntry: WebRemoteControlEntry,
-  options: RemoteSessionOptions,
-): void {
-  document.title = "ZCode - Web Remote Control";
-  viewRoot.render(
-    <StrictMode>
-      <LoginGate
-        onReady={() => {
-          options.requestLoginView();
-          // 登录门通过后回到官方入口状态机（令牌已在 localStorage，入口按已登录重启）。
-          void remoteEntry.start();
-        }}
-      />
-    </StrictMode>,
-  );
-}
-
-function renderFailure(
-  viewRoot: ReactRoot,
-  remoteEntry: WebRemoteControlEntry,
-  failure: WebRemoteControlFailure,
-): void {
-  document.title = "ZCode - Web Remote Control";
-  viewRoot.render(
-    <WebRemoteControlFailureScreen
-      failure={failure}
-      locale={resolveWebRemoteControlScreenLocale(navigator.language)}
-      primaryActionLabel={
-        failure.reason === "device-not-owned" ? (isZhLocale() ? "切换账号" : "Switch account") : undefined
-      }
-      secondaryAction={{
-        label: isZhLocale() ? "选择其他设备" : "Choose another device",
-        onClick: () => {
-          void remoteEntry.chooseOtherDevice();
-        },
-      }}
-      onReload={() => {
-        if (failure.reason === "device-not-owned") void remoteEntry.switchAccount();
-        else window.location.reload();
-      }}
-    />,
-  );
-}
 
 // ---------- 配对后的会话编排（官方 bootstrapExternalRelayWebRemoteControl 的 hub 版） ----------
 
@@ -292,10 +131,7 @@ async function markCurrentWebRemoteControlBridgeTaskRead({
   task: WebRemoteControlTaskTarget;
 }): Promise<void> {
   const taskWorkspaceKey = resolveWebRemoteControlWorkspaceKey(task);
-  if (
-    bridge.kind === "external" &&
-    resolveWebRemoteControlWorkspaceKey(bridge) !== taskWorkspaceKey
-  ) {
+  if (taskWorkspaceKey !== bridge.workspaceKey) {
     return;
   }
   if (typeof task.unreadAt !== "number") {
@@ -365,7 +201,7 @@ function resolveHubRelayWsUrl(): string {
   });
 }
 
-async function bootstrapExternalRelayWebRemoteControl(
+export async function bootstrapExternalRelayWebRemoteControl(
   connection: WebRemoteControlEntryConnection,
   viewRoot: ReactRoot,
   remoteEntry: WebRemoteControlEntry,
@@ -402,7 +238,6 @@ async function bootstrapExternalRelayWebRemoteControl(
   const PAIRED_REOPEN = "paired-reopen:";
   let ready = false;
   let terminated = false;
-  let isPageUnloading = false;
   let terminalTransportState: WebRemoteControlTerminalTransportState = "idle";
   let currentWorkspaceKey: string | undefined;
   let currentTaskId: string | undefined;
@@ -560,7 +395,7 @@ async function bootstrapExternalRelayWebRemoteControl(
   };
 
   const scheduleBridgeRecoveryRetry = (): void => {
-    if (bridgeRecoveryRetryTimer || terminated || isPageUnloading || versionGuard.isBlocked()) return;
+    if (bridgeRecoveryRetryTimer || terminated || versionGuard.isBlocked()) return;
     const delay = getWebRemoteControlBridgeRecoveryRetryDelay(bridgeRecoveryRetryAttempt);
     if (delay === null) {
       renderBootstrapFailure(
@@ -580,7 +415,7 @@ async function bootstrapExternalRelayWebRemoteControl(
   };
 
   const recoverVisibleSession = createWebRemoteControlBridgeRecoveryRunner(async reason => {
-    if (isPageUnloading || terminated || versionGuard.isBlocked()) {
+    if (terminated || versionGuard.isBlocked()) {
       return;
     }
     const preferredWorkspaceKey = currentWorkspaceKey;
@@ -644,9 +479,9 @@ async function bootstrapExternalRelayWebRemoteControl(
           error instanceof Error ? error.message : String(error),
         );
       }
-      if (!terminated && !isPageUnloading && transportRecovered && requiresBridgeRebuild) {
+      if (!terminated && transportRecovered && requiresBridgeRebuild) {
         scheduleBridgeRecoveryRetry();
-      } else if (!terminated && !isPageUnloading) {
+      } else if (!terminated) {
         transport.recoverInBackground();
       }
     } finally {
@@ -1414,13 +1249,8 @@ async function bootstrapExternalRelayWebRemoteControl(
       void recoverVisibleSession(reason);
     },
   });
-  window.addEventListener("beforeunload", () => {
-    isPageUnloading = true;
-  });
   window.addEventListener("beforeunload", disposeConnection, { once: true });
   connection.signal.addEventListener("abort", disposeConnection, { once: true });
   transport.start();
 }
-
-// ---------- 官方常量（与 main.tsx 一致） ----------
 

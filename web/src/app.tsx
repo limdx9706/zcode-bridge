@@ -1,9 +1,8 @@
-// 候选页 App：hub 手机令牌门 → 官方远控入口（设备列表 → 配对 → 官方 Root）。
-// 旧简化列表/聊天页已下线（git 历史保留）；业务全部走官方组件 + hub 桥。
+// 先验证手机令牌，交给远控入口选择设备并启动会话。
 import { useEffect, useRef, useState } from "react";
 import { getToken, api } from "./api";
 import { LoginGate } from "./pages/LoginGate";
-import { createRemoteSession, type RemoteSessionHandle } from "./remote/remoteSession";
+import { createRemoteSession, type RemoteSessionHandle } from "./remote/entry";
 
 // 首次挂载时校验令牌有效性（不通过则回登录门），通过后把页面交给官方入口状态机。
 export function App() {

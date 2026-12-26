@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "lib": ["ES2025", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
@@ -12,5 +13,5 @@
       "@/*": ["../ui/src/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "../ui/src/*.d.ts"]
 }

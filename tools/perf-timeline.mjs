@@ -4,7 +4,7 @@
 // 只读流程（不发消息；--send 才发一条）。证据落 .local/perf/（含会话结构，保持本地）。
 //
 // 用法：ZCODE_PHONE_TOKEN=… node tools/perf-timeline.mjs [--site <url>] [--device <名称正则>]
-//        [--task <标题正则>] [--label before|after] [--send "<文本>"] [--settle-ms 1500]
+//        [--task <标题正则>] [--search <搜索文本> [--file <文件名>]] [--label before|after] [--send "<文本>"] [--settle-ms 1500]
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -17,10 +17,13 @@ const { chromium } = require('playwright');
 const argv = process.argv.slice(2);
 const argOf = (name, fallback = null) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback; };
 const TOKEN = process.env.ZCODE_PHONE_TOKEN;
-if (!TOKEN) { console.error('用法：ZCODE_PHONE_TOKEN=… node tools/perf-timeline.mjs [--site <url>] [--device <正则>] [--task <正则>] [--label <名>] [--send <文本>]'); process.exit(1); }
+if (!TOKEN) { console.error('用法：ZCODE_PHONE_TOKEN=… node tools/perf-timeline.mjs [--site <url>] [--device <正则>] [--task <正则>] [--search <搜索文本> [--file <文件名>]] [--label <名>] [--send <文本>]'); process.exit(1); }
 const SITE = argOf('--site', 'https://zcode-bridge.ldx9706.cloud').replace(/\/+$/, '');
 const DEVICE_RX = argOf('--device');
 const TASK_RX = argOf('--task');
+const SEARCH = argOf('--search');
+const FILE = argOf('--file');
+if (FILE && !SEARCH) throw new Error('--file 需要配合 --search');
 const LABEL = argOf('--label', 'run');
 const SEND = argOf('--send');
 const SETTLE_MS = Number(argOf('--settle-ms', 1500));
@@ -238,7 +241,10 @@ try {
   await card.tap();
   await page.mouse.move(0, 0);
   await page.getByText('任务列表', { exact: true }).first().waitFor({ timeout: 90_000 });
-  mark('首页任务列表可见', { since: now() - homeMark });
+  mark('首页标题可见', { since: now() - homeMark });
+  const taskRows = page.locator('[data-task-item-key]:visible');
+  await taskRows.first().waitFor({ timeout: 90_000 });
+  mark('首页首条任务可见', { since: now() - homeMark });
   report.homeSettle = await settle(homeMark, 90_000, 'home');
   mark('首页首轮加载落定', { since: now() - homeMark, ...report.homeSettle });
   const homeRpcs = rpcs.size;
@@ -246,7 +252,20 @@ try {
 
   // 3. 打开会话 → 输入框 → 会话首轮加载落定
   let row = null;
-  if (TASK_RX) {
+  if (SEARCH) {
+    await page.getByTestId('sidebar-search-open').tap();
+    const dialog = page.getByRole('dialog');
+    const input = dialog.locator('input').first();
+    if (FILE) {
+      const fileMark = mark('搜索文件');
+      await input.fill('@' + FILE);
+      await dialog.locator('[cmdk-item]').filter({ hasText: FILE }).first().waitFor({ timeout: 90_000 });
+      mark('文件结果可见', { since: now() - fileMark });
+    }
+    mark('搜索会话');
+    await input.fill(SEARCH);
+    row = dialog.getByText(TASK_RX ? new RegExp(TASK_RX) : SEARCH).first();
+  } else if (TASK_RX) {
     row = page.getByText(new RegExp(TASK_RX)).first();
     for (let round = 0; round < 20 && !(await row.count()); round += 1) {
       const more = page.getByRole('button', { name: /显示更多/ }).first();
@@ -254,14 +273,16 @@ try {
       await more.tap(); await page.mouse.move(0, 0); await page.waitForTimeout(250);
     }
   } else {
-    row = page.getByRole('listitem').getByText(/./).first();
+    row = taskRows.first();
   }
   await row.waitFor({ timeout: 30_000 });
   report.openedRow = (await row.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 40);
   const sessionMark = mark('点击任务');
   await row.tap();
   await page.mouse.move(0, 0);
-  await page.getByRole('textbox').first().waitFor({ timeout: 90_000 });
+  await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 30_000 });
+  const composer = page.locator('[data-mobile-page="chat"]').getByRole('textbox').first();
+  await composer.waitFor({ timeout: 45_000 });
   mark('会话输入框可见', { since: now() - sessionMark });
   report.sessionSettle = await settle(sessionMark, 90_000, 'session');
   mark('会话首轮加载落定', { since: now() - sessionMark, ...report.sessionSettle });
@@ -271,7 +292,7 @@ try {
   if (SEND) {
     const before = rpcs.size;
     const sendMark = mark('发送消息');
-    await page.getByRole('textbox').first().fill(SEND);
+    await composer.fill(SEND);
     await page.getByRole('button', { name: /^发送$/ }).last().tap().catch(async () => page.keyboard.press('Enter'));
     await page.mouse.move(0, 0);
     const deadline = Date.now() + 120_000;
@@ -351,11 +372,19 @@ report.summary = {
   http: http.map(h => ({ path: h.path.replace(/\/sessions\/sess_[A-Za-z0-9-]+/, '/sessions/:id'), host: h.host, ms: h.ms, failed: h.failed })),
   frames: { total: frames.filter(f => f.kind && f.kind !== 'ws-open' && f.kind !== 'ws-close').length, pageToHubBytes: bytesBy('page→hub'), hubToPageBytes: bytesBy('hub→page') },
   messages: { total: messages.length, decodeErrors: messages.filter(m => m.decodeError).length },
+  fileSearch: {
+    queries: list.filter(r => r.channel === 'file' && r.method === 'searchWorkspaceFiles').length,
+    indexReads: list.filter(r => r.channel === 'file' && /^listWorkspaceFiles(Length|Range)$/.test(r.method)).length,
+  },
   phases,
   send: report.sendAck || report.firstStreamFrame ? { ack: report.sendAck ?? null, firstStreamFrame: report.firstStreamFrame ?? null } : null,
 };
 delete report.sendAck; delete report.firstStreamFrame;
 report.handshakes = handshakes;
+if (report.error || (SEARCH && (handshakes.length !== 1 || report.summary.fileSearch.indexReads ||
+    (FILE ? report.summary.fileSearch.queries < 1 : report.summary.fileSearch.queries > 0)))) {
+  process.exitCode = 1;
+}
 report.frames = frames;
 report.rpcs = list;
 fs.writeFileSync(path.join(OUT_DIR, `${LABEL}.json`), JSON.stringify(report, null, 1));

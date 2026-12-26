@@ -90,7 +90,14 @@ export type WsTicketResult = {
 // 设备列表（候选页官方设备入口用；hub 登记的全部配对目标，含在线状态与设备名）
 export type DevicesResult = {
   ok: true;
-  devices: Array<Record<string, unknown>>;
+  devices: Array<DeviceRow & {
+    device_mid: string;
+    online: boolean;
+    created_at: number;
+    meta: { name: string; version?: string };
+    is_default: boolean;
+    connections: Array<{ device_sid: string }>;
+  }>;
   connected: boolean;
 };
 
