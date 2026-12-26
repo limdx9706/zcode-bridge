@@ -24,7 +24,7 @@ zcode-bridge doctor --client codex --transport hub
 
 Pair each Hub client separately and reload it. For clients sharing a token, pair each again once. A new task accepted with an explicit device sets that credential’s persistent default. Reads and rework preserve it. Existing tasks follow their original device. Specify the device for duplicate task IDs. Instance selection and device environment overrides take precedence.
 
-Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, configure the host for at least 10860 seconds and declare the effective limit via ZCODE_CLIENT_TIMEOUT_MS. Reload, check status and tools, then call zcode_task_inspect(view=probe, timeout_ms=1000) and confirm the returned ref with view=probe. Record the observed duration separately from the configured three-hour budget. Diagnose and repair constraints before reporting limitations.
+Use direct for one relay owner. For custom clients register `zcode-bridge mcp`, configure the host for at least 10860 seconds and declare the effective limit via ZCODE_CLIENT_TIMEOUT_MS. Reload, check view=device_status and tools, then call zcode_task_inspect(view=probe, timeout_ms=1000) and confirm the returned ref with view=probe. Record the observed duration separately from the configured three-hour budget. Diagnose and repair constraints before reporting limitations.
 
 ### Install as a plugin (Codex and Claude Code)
 
@@ -45,9 +45,9 @@ Presentation for Codex (name, descriptions, default prompts, icons) lives in `.c
 
 The plugin ships its working method in the MCP instructions, the tool descriptions and the installed skill. The lead agent researches the repository, compares approaches and writes a contract with intent, non-goals, requirements and a plan. ZCode implements, tests and summarizes. The lead agent reviews the full diff and the tests against the contract.
 
-1. Use `zcode_task_inspect` with view=list to recover work, with view=devices and view=sessions to find the target.
-2. Call `zcode_task_submit` once per stage with contract fields baseline, task, self_test and acceptance. The optional model and effort select the model and the thinking level of the run, with values from view=models. The optional goal=true runs it as a native Goal, with the model and thinking level of the session.
-3. Submit holds the call until the result and returns evidence.increment, execution history, output excerpts and gaps. That call is the whole wait: leave timeout_ms unset. Use wait=false for background work and resume with zcode_task_inspect(view=wait, task_id) in one call. Automatic compaction follows evidence capture.
+1. Use `zcode_task_inspect` with view=list for the five latest tasks (q filters IDs, open_only selects active work) or view=status with task_id. Use devices and sessions to find the target. In view=models, q filters model IDs or names and session_id shows that session’s selection.
+2. Call `zcode_task_submit` once per outcome with task_id, session_id, workspace, task, self_test and acceptance. Supply repository when the Git root differs from workspace. The optional model and effort select the model and the thinking level of the run, with values from view=models. The optional goal=true runs it as a native Goal, with the model and thinking level of the session.
+3. Submit holds the call until the result and returns evidence.increment, execution history, output excerpts and gaps. Leave timeout_ms unset to wait through completion. Use wait=false for background work and resume with zcode_task_inspect(view=wait, task_id) in one call. Automatic compaction follows evidence capture.
 4. Verify changes, assertions and outputs, tracing execution for concrete questions. At handoff check every original outcome against the final implementation. Record the judgment in review via zcode_task_review. Choose accepted to proceed or changes_requested with a concrete fix and rework=true to send the correction and wait.
 
 The default profile is collaboration with strict review. Profiles minimal, readonly and full are selected via `mcp --profile`. See [Bridge Spec](docs/TASK-CONTRACT.md) and the [review protocol](docs/REVIEW-PROTOCOL.md).

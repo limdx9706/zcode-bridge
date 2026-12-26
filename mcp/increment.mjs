@@ -29,21 +29,22 @@ async function mark(root, file) {
 }
 async function snapshot(root) {
   const head = (await git(root, 'rev-parse', 'HEAD')).trim();
-  const dirty = paths(
-    await git(
-      root,
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-renames',
-      '--name-only',
-      '-z',
-      head,
-      '--',
-    ),
-  );
-  const fresh = paths(await git(root, 'ls-files', '--others', '--exclude-standard', '-z'));
-  return { head, dirty: [...dirty, ...fresh], fresh };
+  const [tracked, untracked] = await Promise.all([
+    git(root, 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', head, '--'),
+    git(root, 'ls-files', '--others', '--exclude-standard', '-z'),
+  ]);
+  const fresh = paths(untracked);
+  return { head, dirty: [...paths(tracked), ...fresh], fresh };
+}
+
+async function fingerprints(root, files) {
+  const marks = new Map();
+  for (let i = 0; i < Math.min(files.length, 100); i += 4) {
+    const batch = files.slice(i, i + 4);
+    const values = await Promise.all(batch.map(file => mark(root, file)));
+    batch.forEach((file, index) => marks.set(file, values[index]));
+  }
+  return marks;
 }
 export async function startIncrement(baseline) {
   const dir = baseline?.repository || baseline?.workspace;
@@ -53,8 +54,7 @@ export async function startIncrement(baseline) {
     if ((await realpath((await git(root, 'rev-parse', '--show-toplevel')).trim())) !== root) return;
     const start = await snapshot(root);
     if (baseline.head !== undefined && (!/^[0-9a-f]{7,64}$/.test(baseline.head) || !start.head.startsWith(baseline.head))) return;
-    start.marks = new Map();
-    for (const f of start.dirty.slice(0,100)) start.marks.set(f, await mark(root,f));
+    start.marks = await fingerprints(root, start.dirty);
     return { root, ...start };
   } catch {
     return;
@@ -122,22 +122,21 @@ export async function finishIncrement(start) {
     const end = await snapshot(root);
     if (head !== end.head) await git(root, 'merge-base', '--is-ancestor', head, end.head);
     const options = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color'];
-    const changed = paths(await git(root, ...options, '--name-only', '-z', head, '--'));
-    const files = [...new Set([...changed, ...end.fresh])].filter((f) => !dirty.includes(f));
-    const overlaps = [];
-    for (const file of dirty) {
-      const prior = start.marks.get(file);
-      if (prior === undefined || prior !== await mark(root,file)) overlaps.push(file);
-    }
+    const [diff, after] = await Promise.all([
+      git(root, ...options, '--name-only', '-z', head, '--'),
+      fingerprints(root, dirty),
+    ]);
+    const existing = new Set(dirty);
+    const fresh = new Set(end.fresh);
+    const files = [...new Set([...paths(diff), ...fresh])].filter(file => !existing.has(file));
+    const overlaps = dirty.filter(file => start.marks.get(file) === undefined || start.marks.get(file) !== after.get(file));
     const rank = (f) => (/\.(md|rst|txt)$/i.test(f) ? 2 : /test|spec/i.test(f) ? 1 : 0);
-    const previews = [];
-    for (const file of files
-      .filter((f) => rank(f) < 2 && !end.fresh.includes(f))
-      .sort((a, b) => rank(a) - rank(b))
-      .slice(0, 6)) {
-      const patch = await git(root, ...options, '-U1', head, '--', file);
-      previews.push({ file, text: patch.slice(0, 1200), more: patch.length > 1200 });
-    }
+    const candidates = files.filter(f => rank(f) < 2 && !fresh.has(f))
+      .sort((a, b) => rank(a) - rank(b)).slice(0, 6);
+    const patches = await Promise.allSettled(candidates.map(file =>
+      git(root, ...options, '-U1', head, '--', file)));
+    const previews = patches.flatMap((patch, i) => patch.status === 'fulfilled'
+      ? [{ file: candidates[i], text: patch.value.slice(0, 1200), more: patch.value.length > 1200 }] : []);
     if ((await git(root, 'rev-parse', 'HEAD')).trim() !== end.head) return unavailable;
     // What the previews did not show in full still has to be read before review.
     const shown = new Set(previews.filter((p) => !p.more).map((p) => p.file));
@@ -146,7 +145,7 @@ export async function finishIncrement(start) {
       action: 'read_full_diff',
       files: unread.slice(0, 80),
       omitted: Math.max(0, unread.length - 80),
-      instruction: 'Read the full diff for these files from increment.from in increment.repository before review. Inspect overlaps separately: they had prior edits and may contain mixed changes. Open untracked files directly. For omitted paths list the full increment with git diff --name-only and git ls-files --others --exclude-standard.',
+      instruction: 'Use git diff from the starting commit, open untracked files and separate prior edits in overlaps.',
     } : undefined;
     return redact({
       source: 'local-git',
@@ -157,7 +156,7 @@ export async function finishIncrement(start) {
       total: files.length,
       preexisting: dirty.slice(0, 30),
       overlaps: overlaps.slice(0,80), overlap_count: overlaps.length,
-      untracked: end.fresh.filter((f) => files.includes(f)).slice(0, 30),
+      untracked: end.fresh.filter((f) => !existing.has(f)).slice(0, 30),
       previews,
       ...(review && { review }),
       status: files.length ? 'observed' : 'inspect_repository',

@@ -11,7 +11,8 @@ import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import { createBridge, validateTool } from '../lib/bridge.mjs';
 import {profileTools,instructions} from './profiles.mjs';
-import {views} from '../lib/collaboration/tools.mjs';
+import { inspection, submission } from '../lib/collaboration/tools.mjs';
+import { missing } from '../lib/collaboration/contract.mjs';
 import { negotiateTasks, serverCapability, missingCapabilityError, createTasksAdapter,
   TASKS_EXTENSION_ID } from './tasks-2663.mjs';
 
@@ -101,17 +102,26 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
     }
     else if (method === 'tools/call') {
       if(params?.arguments===null||Array.isArray(params?.arguments)||typeof (params?.arguments??{})!=='object') return rpcError(id,-32602,'invalid arguments');
-      if(!tools.some(t=>t.name===params?.name))return rpcError(id,-32602,'Tool unavailable in this profile');
-      let {detail=detailDefault,...args}=params.arguments??{};
-      let name=params.name;
-      if(profile==='readonly'&&!tools[0].inputSchema.properties.view.enum.includes(args.view))return rpcError(id,-32602,'Read-only view required');
-      if(name==='zcode_task_submit'){
-        if('policy' in args)return rpcError(id,-32602,'Policy is configured at startup');
-        args.policy=policy;
+      const tool = tools.find(item => item.name === params?.name);
+      if (!tool) return rpcError(id, -32602, 'Tool unavailable in this profile');
+      let { detail = detailDefault, ...args } = params.arguments ?? {};
+      let name = params.name;
+      const schema = tool.inputSchema;
+      if (name === 'zcode_task_submit' || name === 'zcode_task_review') {
+        const unknown = Object.keys(args).filter(key => !Object.hasOwn(schema.properties, key));
+        if (unknown.length) return rpcError(id, -32602, 'Unexpected ' + unknown.join(', ') + '. Fields: ' + Object.keys(schema.properties).join(', '));
       }
-      if(name==='zcode_task_inspect'&&Object.hasOwn(views,args.view)){
-        name=views[args.view];
-        delete args.view;
+      if (name === 'zcode_task_submit') {
+        args = submission(args, policy);
+        const gaps = missing(args.contract);
+        if (gaps.length) return rpcError(id, -32602, 'Check ' + gaps.map(field => field.replace(/^baseline\./, '')).join(', '));
+      }
+      if (name === 'zcode_task_inspect') {
+        if (!schema.properties.view.enum.includes(args.view))
+          return rpcError(id, -32602, 'Available views: ' + schema.properties.view.enum.join(', '));
+        try { ({ name, args } = inspection(args)); }
+        catch (error) { return rpcError(id, -32602, error.message); }
+        if (args.view === 'list' && detail === 'compact') args.limit ??= 5;
       }
       if(name==='zcode_task_inspect'&&args.view==='probe'){
         const controller=new AbortController();

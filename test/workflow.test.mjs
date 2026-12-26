@@ -17,7 +17,7 @@ test('one submit waits and delivers evidence, optional background, recovery neve
     names.push(name);
     if(name==='zcode_task_submit')return {ok:true,task_id:'a',operation_id:'op_x'};
     if(name==='zcode_wait')return {ok:true,status:'completed'};
-    if(args.view==='evidence')return {ok:true,task_id:'a',review_id:'rev',status:'ready_for_review',evidence:{counts:{bash:1},missing:[],refs:{},failed:{}}};
+    if(args.view==='evidence')return {ok:true,task_id:'a',operation_id:'op_x',review_id:'rev',status:'ready_for_review',evidence:{counts:{bash:1},missing:[],refs:{},failed:{}}};
     throw Error('unexpected');
   }};
   const submit=args=>workflow(bridge,'zcode_task_submit',args,{ready:true});
@@ -38,7 +38,7 @@ test('direct background delivery collects evidence after returning the receipt',
   const bridge={selectedTransport:()=> 'direct',async call(name,args){
     calls.push(args.view??name);
     if(name==='zcode_wait'){await gate;return {ok:true,status:'completed'}}
-    if(args.view==='evidence')return {ok:true,task_id:'bg',review_id:'rev',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
+    if(args.view==='evidence')return {ok:true,task_id:'bg',operation_id:'op_x',review_id:'rev',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
     return {ok:true,task_id:'bg',status:'running',operation_id:'op_x'};
   }};
   const receipt=await workflow(bridge,'zcode_task_submit',{wait:false},{ready:false});
@@ -46,7 +46,7 @@ test('direct background delivery collects evidence after returning the receipt',
   assert.ok(!calls.includes('evidence'));
   finish();
   await new Promise(r=>setImmediate(r));
-  assert.deepEqual(calls,['zcode_task_submit','contract','zcode_wait','evidence']);
+  assert.deepEqual(calls,['zcode_task_submit','status','zcode_wait','evidence']);
 });
 
 import {execFileSync} from 'node:child_process';
@@ -64,10 +64,12 @@ test('local increments separate existing edits and include source after large do
   git('add','.');git('commit','-qm','start');
   const baseline={workspace:cwd,head:git('rev-parse','HEAD')};
   write('existing','mine');
+  let operation_id;
   const bridge={async call(name){
     if(name==='zcode_wait')return {ok:true,status:'completed'};
     if(name==='zcode_list_devices')return localDevices();
-    if(name==='zcode_task_inspect')return {ok:true,evidence:{}};
+    if(name==='zcode_task_inspect')return {ok:true,operation_id,evidence:{missing:[]}};
+    operation_id = name;
     if(name==='zcode_task_submit')write('existing','mixed');
     write('a.md','a'.repeat(9000));write('query.sql',name.repeat(140));
     git('add','a.md','query.sql');git('commit','-qm',name);
@@ -86,6 +88,18 @@ test('local increments separate existing edits and include source after large do
   assert.equal(second.previews[0].text.length,1200);
 });
 
+test('a waiter never receives the evidence or review id of a subsequent attempt', async () => {
+  const bridge = {selectedTransport: () => 'direct', async call(name) {
+    if (name === 'zcode_task_submit') return {ok:true, task_id:'a', operation_id:'op_1'};
+    if (name === 'zcode_wait') return {ok:true, status:'completed'};
+    return {ok:true, task_id:'a', operation_id:'op_2', review_id:'rev2', evidence:{missing:[]}};
+  }};
+  const result = await workflow(bridge,'zcode_task_submit',{task_id:'a'},{ready:true});
+  assert.equal(result.error, 'operation-mismatch');
+  assert.equal(result.review_id, undefined);
+  assert.equal(result.evidence, undefined);
+});
+
 test('review waits on the correction and identifies repository unavailable to MCP',async()=>{
   const calls=[];
   const bridge={async call(name,args){
@@ -93,7 +107,7 @@ test('review waits on the correction and identifies repository unavailable to MC
     calls.push(name);
     if(name==='zcode_task_review')return {task_id:'t',ok:true,operation_id:'retry'};
     if(name==='zcode_wait')return {status:'completed',ok:true};
-    return {ok:true,task_id:'t',review_id:'rev2',status:'ready_for_review',evidence:{edited_paths:['src/x.js'],missing:[],refs:{},failed:{}}};
+    return {ok:true,task_id:'t',operation_id:'retry',review_id:'rev2',status:'ready_for_review',evidence:{edited_paths:['src/x.js'],missing:[],refs:{},failed:{}}};
   }};
   const r=await workflow(bridge,'zcode_task_review',{task_id:'t',decision:'changes_requested',rework:true},{ready:true});
   assert.deepEqual(calls,['zcode_task_review','zcode_wait','zcode_task_inspect']);
@@ -177,8 +191,8 @@ test('a wait that ran out of budget is resumed with the whole budget on a host c
   const budgets=[];let done=false;
   const bridge={async call(name,args){
     if(name==='zcode_wait'){budgets.push(args.timeout_ms);return done?{ok:true,status:'completed'}:{ok:true,status:'working',wait_timed_out:true}}
-    if(args.view==='contract')return {ok:true,task_id:'t',status:'running',operation_id:'op'};
-    if(args.view==='evidence')return {ok:true,task_id:'t',review_id:'rev',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
+    if(args.view==='status')return {ok:true,task_id:'t',status:'running',operation_id:'op'};
+    if(args.view==='evidence')return {ok:true,task_id:'t',operation_id:'op',review_id:'rev',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
     throw Error('unexpected '+name);
   }};
   const ready={ready:true};
@@ -207,7 +221,7 @@ test('a task the wait engine stopped following is rebuilt from the session, and 
   const bridge={async call(name,args){
     calls.push(args.view??name);
     if(name==='zcode_wait')return {ok:true,status:'completed',timeout:args.timeout_ms};
-    if(args.view==='contract')return {ok:true,task_id:'lost',operation_id:'op_lost',status:'tracking_lost'};
+    if(args.view==='status')return {ok:true,task_id:'lost',operation_id:'op_lost',status:'tracking_lost'};
     if(args.view==='evidence')return busy-->0
       ?{ok:false,error:'tracking-lost',reason:'active-or-pending',next_action:'resume_wait'}
       :{ok:true,task_id:'lost',operation_id:'op_lost',review_id:'rev9',status:'ready_for_review',evidence:{missing:[],refs:{},failed:{}}};
@@ -215,7 +229,7 @@ test('a task the wait engine stopped following is rebuilt from the session, and 
   timing.lostPollMs=20;
   try{
     const out=await workflow(bridge,'zcode_task_inspect',{view:'wait',task_id:'lost'},{ready:true});
-    assert.deepEqual(calls,['contract','evidence','evidence']);
+    assert.deepEqual(calls,['status','evidence','evidence']);
     assert.equal(out.status,'completed');
     assert.equal(out.review_id,'rev9');
     assert.equal(out.verdict_source,'task-history');

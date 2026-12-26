@@ -84,7 +84,7 @@ test('真实CLI stdio进程经HTTP hub列模型/创建/读写，stdout纯JSON且
   assert.equal((await call('tools/list')).result.tools.length, 15);
   for (const [name, args] of [
     ['zcode_task_inspect', {view:'models',}],
-    ['zcode_task_inspect', {view:'history', session_id: 'sess_12345678' }], ['zcode_task_submit',{wait:false,task_id:'T1',session_id:'sess_12345678',contract:{}}],
+    ['zcode_task_inspect', {view:'history', session_id: 'sess_12345678' }], ['zcode_task_submit',{wait:false,task_id:'T1',session_id:'sess_12345678',workspace:'/tmp',task:'run',self_test:'check',acceptance:'review'}],
     ['zcode_resolve_interaction', { session_id: 'sess_12345678', interaction_id: 'it-fixture', option_id: 'continue' }],
     ['zcode_task_inspect', {view:'devices',}], ['zcode_stop_session', { session_id: 'sess_12345678' }],
     ['zcode_archive_sessions', { session_ids: ['sess_12345678'] }], ['zcode_pin_session', { session_id: 'sess_12345678' }],
@@ -111,7 +111,7 @@ test('stdio EOF取消挂起HTTP请求并退出，后端不会收到重复发送'
   const url = await server(t, (_req, _res) => { count++; seen(); });
   const { child } = cli(t, ['mcp','--profile','full', '--transport', 'hub'], { ...baseEnv, ZCODE_REMOTE_HOME: home, ZCODE_HUB_URL: url, ZCODE_HUB_TOKEN: 'fixture-token' });
   const exited = once(child, 'exit');
-  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zcode_task_inspect', arguments:{view:'status'} } }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'zcode_task_inspect', arguments:{view:'device_status'} } }) + '\n');
   await arrived; child.stdin.end();
   const [code] = await exited; assert.equal(code, 0); assert.equal(count, 1);
 });

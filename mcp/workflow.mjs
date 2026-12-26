@@ -95,6 +95,16 @@ export async function completeEvidence(bridge, pack, args = {}) {
   };
 }
 
+// Another reviewer can start a correction while a waiter is reconnecting.
+// Only the operation that produced the delivery can supply its review token.
+function evidenceForOperation(task, pack) {
+  if (pack.ok && pack.operation_id !== task.operation_id) {
+    return { ok: false, error: 'operation-mismatch', task_id: task.task_id,
+      operation_id: task.operation_id, next_action: 'inspect_status' };
+  }
+  return pack;
+}
+
 export async function workflow(bridge, name, args, report) {
   const retry = name === 'zcode_task_review' && args.rework === true;
   const submit = name === 'zcode_task_submit' || retry;
@@ -117,15 +127,15 @@ export async function workflow(bridge, name, args, report) {
   let task = args;
   if (submit) {
     // A Goal keeps the model and thinking level of its session.
-    if (!args.goal && (args.model !== undefined || args.effort !== undefined)) {
-      const catalog = await call('zcode_list_models', {});
+    if (!args.goal && args.model !== undefined) {
+      const catalog = await call('zcode_list_models', { q: args.model });
       if (catalog?.ok === false) return catalog;
-      const chosen = args.model === undefined ? undefined : catalog?.models?.find((m) => m.id === args.model);
-      if (args.model !== undefined && !chosen)
+      const chosen = catalog?.models?.find(m => m.id === args.model);
+      if (!chosen)
         return { ok: false, error: 'model-not-found', model: args.model, next_action: 'inspect_models' };
       // A thinking level is one the named model lists. A level given alone is
       // checked against the model of the session when the input is sent.
-      if (chosen && args.effort !== undefined && !(chosen.efforts ?? []).includes(args.effort))
+      if (args.effort !== undefined && !(chosen.efforts ?? []).includes(args.effort))
         return { ok: false, error: 'invalid-effort', model: chosen.id, effort: args.effort,
           efforts: chosen.efforts ?? [], next_action: 'inspect_models' };
     }
@@ -171,7 +181,7 @@ export async function workflow(bridge, name, args, report) {
       return task;
     }
   } else if (resume && args.task_id) {
-    task = await call(name, { view: 'contract', task_id: args.task_id });
+    task = await call(name, { view: 'status', task_id: args.task_id });
     if (!task.ok) return task;
     if (args.operation_id && args.operation_id !== task.operation_id)
       return { ok: false, error: 'operation-mismatch' };
@@ -179,14 +189,14 @@ export async function workflow(bridge, name, args, report) {
   while (task.status === 'queued' || (task.status === 'prepared' && task.queued_at)) {
     if (Date.now() + 2000 >= deadline) return { ...task, wait_timed_out: true, next_action: 'resume_wait' };
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    task = await call('zcode_task_inspect', { view: 'contract', task_id: task.task_id });
+    task = await call('zcode_task_inspect', { view: 'status', task_id: task.task_id });
     if (!task.ok) return task;
   }
   if (task.status === 'tracking_lost') {
     // The wait engine stopped following this attempt, so Bridge rebuilds its
     // outcome from the session. While the desktop is still busy this call keeps waiting.
     for (;;) {
-      const pack = await call('zcode_task_inspect', {view:'evidence', task_id:task.task_id});
+      const pack = evidenceForOperation(task, await call('zcode_task_inspect', {view:'evidence', task_id:task.task_id}));
       if (pack.ok)
         return { ...await completeEvidence(bridge, pack), structured:true, status:'completed',
           verdict_source:'task-history' };
@@ -220,12 +230,13 @@ export async function workflow(bridge, name, args, report) {
     ['boundary-scrolled-out','state-unconfirmed','no-progress'].includes(result.unknown_reason);
   if ((!lost && result.status !== 'completed') || !final.task_id) return final;
   try {
-    const pack = await bridge.call('zcode_task_inspect', {
+    const pack = evidenceForOperation(identity, await bridge.call('zcode_task_inspect', {
       view: 'evidence',
       task_id: final.task_id,
       device: task.device ?? device,
-    });
-    if (lost && (!pack.ok || !pack.review_id || pack.operation_id !== operation_id)) {
+    }));
+    if (pack.error === 'operation-mismatch') return pack;
+    if (lost && (!pack.ok || !pack.review_id)) {
       return { ...identity, ...pack, structured:true, unknown_reason:result.unknown_reason };
     }
     if (lost) {

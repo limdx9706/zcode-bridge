@@ -230,7 +230,7 @@ test('W05 结果截断：长文本截断并声明完整性，指引读取全文'
   assert.equal(out.result.truncated, true);
   assert.equal(out.result.text.length, 50);
   assert.equal(out.result.totalChars, 500);
-  assert.match(out.result.fullTextHint, /zcode_read_session/);
+  assert.match(out.result.fullTextHint, /zcode_task_inspect\(view=history/);
 });
 
 test('R1 相位映射：completedInterrupted → cancelled；error → failed 带 last_error；不再误报 completed', async () => {
@@ -699,7 +699,7 @@ test('R15 边界滚出：inputId 与 afterId 都不在窗口 → 一个预算内
   const out = await engine.wait(readers, handle.operation_id, { budgetMs: 2000 });
   assert.equal(out.status, 'unknown', `边界滚出应转 unknown：${JSON.stringify(out).slice(0, 200)}`);
   assert.equal(out.unknown_reason, 'boundary-scrolled-out');
-  assert.match(out.message, /zcode_read_session/);
+  assert.match(out.message, /zcode_task_inspect\(view=history/);
   assert.match(out.message, /不要重新发送/);
   const entry = engine.get(handle.operation_id);
   assert.equal(entry.state, 'unknown');

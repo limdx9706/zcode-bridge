@@ -65,8 +65,8 @@ test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置
   } });
   const tools = (await call('tools/list')).result.tools.map(tool => tool.name).sort();
   assert.ok(tools.includes('zcode_task_submit'));
-  const stage={session_id:'sess_fixture-a',task_id:'E2E1',contract:{
-    task:'QA_060',self_test:'verify',acceptance:'review response',baseline:{workspace:'/tmp/fixture-workspace'}}};
+  const stage={session_id:'sess_fixture-a',task_id:'E2E1',workspace:'/tmp/fixture-workspace',
+    task:'QA_060',self_test:'verify',acceptance:'review response'};
   const invoke = async (name, args) => {
     const row = await call('tools/call', { name, arguments: args });
     assert.ok(row.result, `${name} 无 result：${JSON.stringify(row).slice(0, 300)} ${stderr.slice(-300)}`);
@@ -96,6 +96,11 @@ test('stdio MCP e2e（受控 hub）：任务、等待 + 交互/设备/停止/置
   assert.equal(JSON.parse(reWait.result.content[0].text).status, 'completed');
   assert.equal(stack.state.commands.filter(envelope => envelope?.type === 'sendText').length, sendsTotal, '重复等待不重投');
 
+  const status = await invoke('zcode_task_inspect', { view: 'status', task_id: stage.task_id });
+  assert.equal(status.operation_id, sent.operation_id);
+  assert.equal(status.contract, undefined);
+  const open = await invoke('zcode_task_inspect', { view: 'list', q: 'e2e', open_only: true, session_id: stage.session_id });
+  assert.deepEqual(open.tasks.map(t => t.task_id), [stage.task_id]);
   const inspection=await invoke('zcode_task_inspect',{task_id:'E2E1',view:'evidence'});
   assert.equal(inspection.status,'ready_for_review');
   const blocked=await call('tools/call',{name:'zcode_task_submit',arguments:{...stage,task_id:'E2E2'}});

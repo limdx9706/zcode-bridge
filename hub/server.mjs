@@ -25,7 +25,7 @@ import { canonicalAccountId, deviceRefOf, normalizeAliasInput, resolveDisplayNam
   buildDeviceUniverse, resolveInUniverse, selectWindowForSession } from '../lib/device-directory.mjs';
 import { createDeviceMetadata } from '../lib/device-metadata.mjs';
 
-import {taskRoutes} from '../lib/collaboration/tools.mjs';
+import { modelQuery, taskRoutes } from '../lib/collaboration/tools.mjs';
 import {taskStore} from '../lib/collaboration/store.mjs';
 import {handleTask,driveQueue} from '../lib/collaboration/service.mjs';
 import {createTaskCollector} from './task-evidence.mjs';
@@ -699,7 +699,7 @@ const registerDeferred = (sessionId, text, ctx, targetSnapshot, routing = null, 
     inputId: commandId, operation_id: operation.operation_id, queue_position: registered.queue_position ?? null,
     ...(routing ? { routing } : {}),
     queue_item: queueItemOf(registered),
-    message: '已由 hub 排队；会话空闲后自动发送，用 zcode_wait 等同一 operation_id；可在手机 Hub 队列取消未派发项' }, ctx)];
+    message: '已由 hub 排队；会话空闲后自动发送，用 zcode_task_inspect(view=wait, operation_id) 等待；可在手机 Hub 队列取消未派发项' }, ctx)];
 };
 // R29-6：按会话重算未派发项的排队位置（登记/取消/派发归位后即时生效，序与 flushDeferred 的分组一致）。
 const normalizeDeferredPositions = () => {
@@ -1378,7 +1378,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === 'GET /v1/models') {
       const modelsCtx = await requestContext(url);
-      const modelsBody = await callFor(role, modelsCtx)(environment => service.models(environment));
+      const query = {};
+      for (const key of modelQuery) {
+        if (url.searchParams.has(key)) query[key] = key === 'limit' ? Number(url.searchParams.get(key)) : url.searchParams.get(key);
+      }
+      validateTool('zcode_list_models', query);
+      const modelsBody = await callFor(role, modelsCtx)(environment => service.models(environment, query));
       return send(res, 200, withDeviceReceipt(modelsBody, modelsCtx));
     }
     if (route === 'POST /v1/sessions') {
@@ -1619,7 +1624,7 @@ server.listen(PORT, '0.0.0.0', () => {
         const ctx=contextFor(target.ref);
         warmUpstream(ctx);
         const store=tasksFor(ctx);
-        for(const task of store.list())if(task.status==='queued')
+        for(const task of store.queued())
           driveQueue(store,task,async a=>(await handleSend(a.session_id,a,'codex',ctx,true))[1]);
       }
       catch (error) { process.stderr.write(`启动建连失败（${target.ref}）：${error?.message ?? error}\n`); }

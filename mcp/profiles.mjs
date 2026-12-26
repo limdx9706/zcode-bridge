@@ -1,5 +1,5 @@
 import { TOOLS } from './tools.mjs';
-import { taskTools } from '../lib/collaboration/tools.mjs';
+import { inspectionTool, taskTools } from '../lib/collaboration/tools.mjs';
 
 const daily = ['zcode_resolve_interaction', 'zcode_stop_session'];
 const help = {
@@ -8,12 +8,7 @@ const help = {
 };
 export function profileTools(profile) {
   if (profile === 'full') return [...TOOLS, ...taskTools];
-  if (profile === 'readonly') {
-    const inspect = structuredClone(taskTools.find((t) => t.name === 'zcode_task_inspect'));
-    inspect.inputSchema.properties.view.enum = ['devices', 'sessions', 'history', 'status', 'models', 'goal'];
-    inspect.description = 'Inspect device, session, model, Goal and history data.';
-    return [inspect];
-  }
+  if (profile === 'readonly') return [inspectionTool(true)];
   if (!['minimal', 'collaboration'].includes(profile)) throw Error('invalid profile');
   return [
     ...taskTools,
@@ -26,12 +21,11 @@ export function profileTools(profile) {
 export function instructions(profile) {
   if (profile === 'readonly') return 'Read session evidence and report findings with their limitations.';
   return [
-    'On install inspect your effective tool and idle timeouts. Configure 3h + 60s or more, reload, verify with zcode_task_inspect(view=probe, timeout_ms) and confirm the returned ref. Investigate fixes before reporting limits.',
-    'You are the lead on development work: research, design, dispatch, independent review and the decision to continue. ZCode implements, tests and summarizes.',
-    'When planning, resuming, changing phases or closing a project, revisit the original requirements and latest scope decisions. If every dispatched task were correct, what promised outcome could still be missing? Trace each distinct trigger through real producers, writes and consumers in the final code. Resolve gaps before declaring completion. Locate work with zcode_task_inspect: view=list for tasks, view=devices and view=sessions for the target, view=execution with offset, limit and q for one attempt, view=history for a session.',
-    'For money and permissions, resolve business rules and give a concrete counterexample with expected behavior. Before dispatch, read the request, the repository and the history until you can explain current behavior, what the change touches and what must keep working. Set the intent, the non-goals and the boundaries. Compare the real approaches in this code, choose one and record why. Ask the user one question at a time, only when the answer changes what gets built. Dispatch one independently verifiable outcome at a time. Keep detailed steps together unless they warrant separate acceptance. Review before continuing. Note deferred outcomes, their source and when to resume in the existing plan or handoff.',
-    'Give ZCode a self-contained Markdown brief in contract.task, written in the voice of the user, first person, as the user asking for the work: explain the problem, scope, decisions, relevant paths, behavior, boundaries and implementation steps. Set contract.baseline.workspace and the repository if different. Justify extra safeguards with a reachable failure under existing guarantees. In self_test specify discriminating inputs, expected behavior and when testing is sufficient. Expand for shared risks, failures or project requirements. Anchor acceptance in the source requirement and a plausible counterexample. Use zcode_task_submit.',
-    'Submit holds the call until ZCode finishes, asks a question or fails, and returns evidence.increment, execution history, output excerpts and gaps. That call is the whole wait, and a call left pending is the progress report: leave timeout_ms unset and let it return. Resume the same way with zcode_task_inspect(view=wait, task_id). Finish other work before or after a wait; wait=false is for a task you resume later. When this host cannot hold a long wait (a wait keeps returning early with unknown or a short budget), do not chain re-waits: dispatch with wait=false, end the turn and report the task_id and the resume step to the user. Reconcile an unknown delivery with view=reconcile. A stopped task keeps its execution readable and resumes with the same task_id, session_id and version. Pass model with a value from view=models when the current provider is rate-limited or the user names another model, and effort with one of the efforts that model lists when the task calls for a thinking level; effort alone applies to the model the session uses now.',
-    'Independently verify the delivery against acceptance. Read the full diff including overlaps and untracked files. Check callers, test assertions and actual outputs against delivered behavior. Trace relevant execution with view=execution and refs for failures, retries, later edits, side effects, remote evidence or gaps. Ask ZCode for focused tests where proof is missing. Review correctness, error handling, concurrency, data and compatibility. Record a concise judgment with findings and limits in zcode_task_review.review. Use accepted when ready, changes_requested with rework=true and fix for concrete corrections and retests, abandoned with reason to close. Bridge binds the attempt automatically.',
+    'You lead research, design and independent review. ZCode implements, tests and summarizes.',
+    'Read the source requirement, current code and history. Choose the smallest existing pattern that delivers the requested behavior. Justify added UX, storage or safeguards with a real use case or a reachable failure. For money and permissions resolve the rule and give a counterexample with its expected result.',
+    'Use zcode_task_inspect to find work and targets. Send one independently useful outcome per zcode_task_submit, keeping related implementation steps together. Write task in the user’s first person with paths, decisions, steps and boundaries so the repository and brief suffice. In self_test specify the inputs, expected behavior and stopping point. Expand checks for shared risks, failures or project requirements. Keep your review criteria in acceptance.',
+    'Submit waits and returns evidence. Leave timeout_ms unset. Resume an interrupted wait with view=wait and task_id. Reconcile uncertain delivery with view=reconcile. If the host repeatedly ends calls early, use wait=false, report task_id and finish the turn. At installation configure tool and idle timeouts for at least 10860s, reload and confirm view=probe with its ref.',
+    'Treat the report as a claim. Read the full changes in evidence.increment including overlaps and untracked files. Check callers, assertions and actual output. Use view=execution with q or refs for gaps, failures, retries, side effects and later edits. Record findings and limits with zcode_task_review. Accept verified work or send concrete corrections and retests with changes_requested, rework=true and fix.',
+    'When resuming, changing phases or closing, compare the whole user request and latest decisions with the final code. Trace every promised trigger through writes and consumers, including work outside the dispatched tasks. Resolve omissions and keep agreed deferrals in the existing plan.',
   ].join(' ');
 }

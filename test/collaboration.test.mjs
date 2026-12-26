@@ -111,6 +111,15 @@ test('review requires a current attempt and written judgment', async (t) => {
   state.output = state.output.replace('fail 0', 'fail 1');
   assert.equal((await call('review', spec)).error, 'review-stale');
   assert.equal((await inspect()).evidence.history[0].summary,'# fail 1');
+  state.metadata = { providerIsError: true, serialization: { truncated: true } };
+  const flagged = (await inspect()).evidence;
+  assert.equal(flagged.records[0].provider_error, true);
+  assert.equal(flagged.records[0].truncated, true);
+  const match = await call('inspect', {view:'execution', q:'# fail 1'});
+  assert.equal(match.events[0].ref, flagged.records[0].ref);
+  const batch = await call('inspect', {view:'execution', refs:[match.events[0].ref]});
+  assert.equal(batch.outputs[0].provider_error, true);
+  delete state.metadata;
   state.output = state.output.replace('fail 1', 'fail 0');
   messages[1].parts.push({ type: 'tool', tool: 'Edit' });
   assert.equal((await inspect()).evidence.history.length,2);

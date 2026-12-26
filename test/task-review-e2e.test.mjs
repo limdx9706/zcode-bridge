@@ -64,7 +64,7 @@ test('review after a fresh MCP process reads the attempt from Hub', { timeout: 1
   const first=tool(start());
   const task_id='REVIEW1';
   const receipt=await first('zcode_task_submit',{session_id:'sess_fixture-a',task_id,
-    contract:{task:'QA_170',self_test:'verify',acceptance:'review delivery',baseline:{workspace:'/tmp/fixture-workspace'}}});
+    task:'QA_170',self_test:'verify',acceptance:'review delivery',workspace:'/tmp/fixture-workspace'});
   assert.equal(receipt.review_status,'ready_for_review',JSON.stringify(receipt).slice(0,400));
   const later=tool(start());
   const decision={task_id,decision:'accepted',review:'Verified delivery and reply.'};

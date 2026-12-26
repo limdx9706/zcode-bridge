@@ -6,14 +6,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { loadAuth, loadLink, localLink, loadHub, saveHub, saveHubAddress, saveCodexToken, home } from '../lib/auth.mjs';
-import { login } from '../lib/login.mjs';
-import { createBridge, errorResult } from '../lib/bridge.mjs';
-import { runUpgrade, collectUpgradeStatus } from '../lib/upgrade.mjs';
 import { waitMaxBudgetMs } from '../lib/execution-wait.mjs';
 import { applyMcpConfig, previewMcpConfig, CLIENTS } from '../lib/mcp-config.mjs';
-import { availableClients, selectClient, previewSetup, applySetup, installAddon, addonKey, codexConfigGuard } from '../lib/integration/setup.mjs';
-import { checkClient } from '../lib/integration/doctor.mjs';
-import { startMcpServer } from '../mcp/server.mjs';
 
 const VERSION = '0.18.8';
 // npm 安装使用发布通道，源码工作区直接启动当前检出版本。
@@ -35,7 +29,7 @@ function mcpLaunch(args) {
 }
 
 const HELP = {
-  models: 'models [--device 设备ID] [--transport auto|direct|hub]\n列出所选桌面当前模型的 provider/model 标识与思考等级。',
+  models: 'models [--q 关键词] [--limit 条数] [--session 会话ID] [--device 设备ID] [--transport auto|direct|hub]\n按名称或 ID 筛选模型及其思考等级。传 --session 显示会话当前选择，默认显示桌面选择。',
   create: 'create --workspace <桌面工作区路径> --model <provider/model> --text <首条消息|-> [--effort 等级] [--request-id UUID] [--device 设备ID] [--transport auto|direct|hub]\n在所选设备创建持久会话并立即发送首条消息；不自动重试。先用 models 查准确模型 ID。',
   login: 'login --link <桌面官方远控链接> [--timeout 分钟] [--chrome 浏览器路径] [--port 端口] [--push]\n首次登录必给 --link；后续复用已保存链接。--push 同步到已配对 hub。',
   status: 'status [--device 设备ID] [--transport auto|direct|hub] [--json]\n检查所选传输与连接、实际 selected 设备与能力；尚未登录时显示配置状态。',
@@ -120,7 +114,7 @@ async function main() {
   if (!Object.hasOwn(HELP, command)) reject('unknown-command', `未知命令：${command || ''}；使用 --help 查看用法`);
   if (args._.length !== 1) reject('invalid-arguments', '多余的位置参数；使用 <命令> --help 查看用法');
   const allowed = {
-    models: [], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
+    models: ['q', 'limit', 'session'], create: ['workspace', 'model', 'text', 'effort', 'request-id'],
     login: ['link', 'timeout', 'chrome', 'port', 'push'], status: [], list: ['workspace', 'q', 'limit'],
     history: ['session', 'limit', 'full', 'state', 'workspace'], send: ['session', 'text', 'mode', 'wait', 'auto-approve', 'workspace'], stop: ['session'], archive: ['session', 'unarchive'], pin: ['session', 'unpin'],
     resolve: ['session', 'interaction', 'option', 'text', 'action'], reconcile: ['session', 'command-id'],
@@ -131,6 +125,7 @@ async function main() {
   for (const key of Object.keys(args)) if (!['_', 'json'].includes(key) && !allowed[command].includes(key) && !(business && ['transport', 'device'].includes(key))) reject('invalid-arguments', `${command} 不接受 --${key}`);
 
   if (command === 'login') {
+    const { login } = await import('../lib/login.mjs');
     const link = args.link || loadLink();
     if (!link) reject('link-required', '请用 --link 提供桌面端 Web 远控链接');
     const result = await login({ link: localLink(link).url, timeoutMs: positive(args.timeout, 15, 'timeout') * 60_000,
@@ -176,6 +171,7 @@ async function main() {
       hint: '接入 MCP：zcode-bridge mcp-config --client codex --apply（--client 可选 codex / claude-code / cursor / gemini-cli；幂等可重跑，详见该命令 --help）' }); return;
   }
   if (command === 'upgrade') {
+    const { runUpgrade, collectUpgradeStatus } = await import('../lib/upgrade.mjs');
     const hub = loadHub();
     if (!hub?.url || !hub.adminToken) reject('upgrade-incorrect-hub', '未配对 hub：先 zcode-bridge pair --hub <地址>（管理 token 从标准输入读）');
     const ssh = args.ssh || 'tencent';
@@ -221,6 +217,7 @@ async function main() {
     emit({ ok: true, command, link: `${hub.url}/#token=${token}` }); return;
   }
   if (command === 'setup') {
+    const { selectClient, previewSetup, applySetup } = await import('../lib/integration/setup.mjs');
     if (args.profile && !['full', 'collaboration', 'minimal', 'readonly'].includes(args.profile)) reject('invalid-arguments', 'invalid profile');
     if (args.policy && !['strict', 'guided', 'off'].includes(args.policy)) reject('invalid-arguments', 'invalid policy');
     const { command: launcher, args: cliArgs } = mcpLaunch(args);
@@ -243,6 +240,8 @@ async function main() {
     return;
   }
   if (command === 'doctor') {
+    const { availableClients } = await import('../lib/integration/setup.mjs');
+    const { checkClient } = await import('../lib/integration/doctor.mjs');
     if (args.client && !CLIENTS.includes(args.client)) reject('invalid-arguments', `--client 必须是 ${CLIENTS.join(' / ')} 之一`);
     if (args.profile && !['full', 'collaboration', 'minimal', 'readonly'].includes(args.profile)) reject('invalid-arguments', 'invalid profile');
     if (args.policy && !['strict', 'guided', 'off'].includes(args.policy)) reject('invalid-arguments', 'invalid policy');
@@ -267,11 +266,17 @@ async function main() {
   // 设备选择：--device 对 mcp 写入桥的环境默认（ZCODE_DEVICE，hub/direct 通用），mcp-config 写入
   // 启动 args；其余业务命令在下方逐次传入参数
   const bridgeEnv = args.device !== undefined ? { ...process.env, ZCODE_DEVICE: args.device } : process.env;
+  const { createBridge } = await import('../lib/bridge.mjs');
   const bridge = createBridge({ transport: args.transport, env: bridgeEnv });
   // 启动前检查选择值；mcp 模式不向 stdout 输出 CLI 摘要。
   bridge.selectedTransport();
-  if (command === 'mcp') { startMcpServer({ bridge,profile:args.profile,policy:args.policy }); return; }
+  if (command === 'mcp') {
+    const { startMcpServer } = await import('../mcp/server.mjs');
+    startMcpServer({ bridge, profile: args.profile, policy: args.policy });
+    return;
+  }
   if (command === 'mcp-config') {
+    const { installAddon, addonKey, codexConfigGuard } = await import('../lib/integration/setup.mjs');
     // R20-G：--device 是启动 args 的真实一部分；ZCODE_REMOTE_HOME 真实写入 env（保留用户其他 env 键）
     if(args.profile&&!['full','collaboration','minimal','readonly'].includes(args.profile))reject('invalid-arguments','invalid profile');
     if(args.policy&&!['strict','guided','off'].includes(args.policy))reject('invalid-arguments','invalid policy');
@@ -313,6 +318,11 @@ async function main() {
   if (args.workspace && ['history', 'send'].includes(command)) process.stderr.write('workspace 参数兼容保留；以桌面会话实际所属工作区为准。\n');
   const tool = { status: 'zcode_status', list: 'zcode_list_sessions', history: 'zcode_read_session', send: 'zcode_send_message', models: 'zcode_list_models', create: 'zcode_create_session', resolve: 'zcode_resolve_interaction', reconcile: 'zcode_reconcile_send', devices: 'zcode_list_devices', stop: 'zcode_stop_session', archive: 'zcode_archive_sessions', pin: 'zcode_pin_session', wait: 'zcode_wait', 'rename-device': 'zcode_rename_device' }[command];
   let params = {};
+  if (command === 'models') params = {
+    ...(args.q !== undefined ? { q: args.q } : {}),
+    ...(args.limit !== undefined ? { limit: Number(args.limit) } : {}),
+    ...(args.session !== undefined ? { session_id: args.session } : {}),
+  };
   if (command === 'create') params = { workspace: args.workspace, model: args.model,
     text: args.text === '-' ? fs.readFileSync(0, 'utf8') : args.text,
     ...(args.effort !== undefined ? { effort: args.effort } : {}), ...(args['request-id'] ? { request_id: args['request-id'] } : {}) };
@@ -344,4 +354,8 @@ async function main() {
     if (result.ok === false) process.exitCode = 1;
   } finally { bridge.close(); }
 }
-main().catch(error => { process.stderr.write(`${JSON.stringify(errorResult(error))}\n`); process.exitCode = 1; });
+main().catch(async error => {
+  const { errorResult } = await import('../lib/bridge.mjs');
+  process.stderr.write(JSON.stringify(errorResult(error)) + '\n');
+  process.exitCode = 1;
+});

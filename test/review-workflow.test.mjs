@@ -110,10 +110,8 @@ test('MCP reviews a real Git increment, waits for a correction and accepts its t
 
   const first = await call('submit', {
     session_id: 'sess_fixture-0001',
-    contract: {
-      baseline,
-      task:'count 为 1 时返回 false',self_test:command,acceptance:'独立核验',
-    },
+    workspace: baseline.workspace, head: baseline.head,
+    task:'count 为 1 时返回 false', self_test:command, acceptance:'独立核验',
   });
   assert.equal(first.compaction.state, 'accepted');
   assert.equal(first.evidence.history[0].exit,1);
