@@ -106,7 +106,7 @@ function evidenceForOperation(task, pack) {
 }
 
 export async function workflow(bridge, name, args, report) {
-  const retry = name === 'zcode_task_review' && args.rework === true;
+  const retry = name === 'zcode_task_review' && args.decision === 'rework';
   const submit = name === 'zcode_task_submit' || retry;
   const resume = name === 'zcode_task_inspect' && args.view === 'wait';
   const { device } = args;

@@ -163,7 +163,7 @@ export function createRpcHandler(bridge, { emitNotification = () => {}, profile=
         const paged = Object.keys(selectors).length>0;
         let raw=name==='zcode_task_inspect'&&args.view==='recall'?receipts.recall(args.ref,args.offset,args.limit):
           name==='zcode_task_inspect'&&args.view==='metrics'?{ok:true,metrics:receipts.metrics()}:
-          name==='zcode_task_submit'||(name==='zcode_task_review'&&args.rework===true)||(name==='zcode_task_inspect'&&args.view==='wait')?
+          name==='zcode_task_submit'||(name==='zcode_task_review'&&args.decision==='rework')||(name==='zcode_task_inspect'&&args.view==='wait')?
           await workflow(bridge,name,args,check().report()):
           name==='zcode_wait'?await hold(bridge,args,check().report()):
           await bridge.call(name,paged?{...args,limit:200,full:!!(args.full||selectors.tool_call_id||detail==='full')}:args);

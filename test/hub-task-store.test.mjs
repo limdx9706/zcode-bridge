@@ -186,7 +186,7 @@ test('the outcome of an earlier attempt never reaches the resubmitted one', asyn
   await r.collector.onTerminal('op_T1');
   const first = await handleTask(r.store, 'zcode_task_inspect', { task_id: 'T1', view: 'evidence' }, r.services());
   const rework = await handleTask(r.store, 'zcode_task_review', { task_id: 'T1', review_id: first.review_id,
-    decision: 'changes_requested', review: 'needs work', rework: true, fix: 'redo it' },
+    decision: 'rework', review: 'needs work', fix: 'redo it' },
     { ...r.services(), send: async () => { r.engine.set('op_2', { state: 'working' }); return { operation_id: 'op_2', inputId: 'input-1' }; } });
   assert.equal(rework.operation_id, 'op_2');
   await r.collector.onTerminal('op_T1');

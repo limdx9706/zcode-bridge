@@ -118,7 +118,7 @@ test('MCP reviews a real Git increment, waits for a correction and accepts its t
   assert.equal(first.acceptance,'独立核验');
   assert.ok(sent[0].includes(command) && sent[0].includes('count 为 1') && !sent[0].includes(first.acceptance));
   const next = await call('review', {
-    decision:'changes_requested', rework:true,review:'allow(1) 返回 true',fix:'第二笔退款应返回 false',
+    decision:'rework',review:'allow(1) 返回 true',fix:'第二笔退款应返回 false',
   });
   assert.equal(sent.length, 2);
   assert.match(sent[1],/第二笔退款/);

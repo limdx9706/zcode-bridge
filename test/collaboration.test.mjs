@@ -149,21 +149,21 @@ test('an unrelated history cannot pass review, rework uses a new attempt', async
       {
         getRun: () => ({ state: 'completed' }),
         history: async () => ({ messages: [] }),
+        send: async a => {
+          assert.match(a.text, /missing test/);
+          return { operation_id: 'op_2' };
+        },
       },
     );
   const inspection = await call('inspect', { view: 'evidence' });
   assert.equal(inspection.evidence.missing[0], 'input-outside-history');
-  const review = await call('review', {
-    review_id: inspection.review_id,
-    decision: 'changes_requested',
-    review:'missing test', fix:'missing test',
-  });
-  assert.equal(review.status, 'changes_requested');
-  const res = await store.submit({ ...args, version: review.version }, (a) => {
-    assert.match(a.text, /missing test/);
-    return { operation_id: 'op_2' };
-  });
+  const request = { review_id: inspection.review_id, decision: 'rework', review: 'missing test' };
+  assert.equal((await call('review', request)).error, 'invalid-review');
+  assert.equal((await call('review', { ...request, fix: 'x'.repeat(4001) })).error, 'contract-too-long');
+  assert.equal(store.get('T1').review_id, inspection.review_id);
+  const res = await call('review', { ...request, fix: 'Add the missing test' });
   assert.equal(res.attempt, 2);
+  assert.equal(store.get('T1').attempts[0].review.decision, 'rework');
   assert.notEqual(submitted.command_id, res.command_id);
 });
 
@@ -326,7 +326,7 @@ test('one review dispatches one focused correction with original test and privat
   const call=(name,data)=>handleTask(store,'zcode_task_'+name,{task_id:'T1',...data},services);
   await call('submit',args);
   const pack=await call('inspect',{view:'evidence'});
-  const request={review_id:pack.review_id,decision:'changes_requested',rework:true,
+  const request={review_id:pack.review_id,decision:'rework',
     review:'private',fix:'repair empty input'};
   const results=await Promise.all([call('review',request),call('review',request)]);
   assert.equal(results.filter(r=>r.status==='running').length,1);
@@ -337,7 +337,7 @@ test('one review dispatches one focused correction with original test and privat
   // The lead reviewed the second result itself and found another defect, with
   // a requirement and a test the correction must add.
   const second=await call('inspect',{view:'evidence'});
-  const corrected=await call('review',{decision:'changes_requested',review_id:second.review_id,rework:true,
+  const corrected=await call('review',{decision:'rework',review_id:second.review_id,
     fix:'相同退款单重放复用原记录。运行 node --test replay.test.mjs',review:'second refund posted'});
   assert.equal(corrected.status,'running');
   assert.match(sent[2],/repair empty input/);
@@ -346,7 +346,7 @@ test('one review dispatches one focused correction with original test and privat
   const third=await call('inspect',{view:'evidence'});
   const review={decision:'accepted',review_id:third.review_id,review:'verified empty input and replay'};
   assert.equal((await call('review',review)).status,'accepted');
-  const closed=await call('review',{...review,review_id:'x',rework:true,fix:'run npm test'});
+  const closed=await call('review',{...review,review_id:'x',decision:'rework',fix:'run npm test'});
   assert.equal(closed.error,'review-required');
 });
 
@@ -360,7 +360,7 @@ test('an interrupted task is closed with a reason, frees its session and stays u
   store.sync('op_1',{state:'unknown',unknown_reason:'stale'});
   assert.equal(store.get('T1').status,'interrupted');
   assert.equal((await call('submit',{...args,task_id:'T2'})).error,'review-required');
-  assert.equal((await call('review',{decision:'abandoned'})).error,'invalid-abandon');
+  assert.equal((await call('review',{decision:'abandoned'})).error,'invalid-review');
   const closed=await call('review',{decision:'abandoned',reason:'自测任务，随自测结束关闭'});
   assert.equal(closed.status,'abandoned');
   assert.equal(closed.next_action,'continue');
@@ -439,7 +439,7 @@ test('lost boundary survives restart and recovers only the idle, matching turn b
   assert.equal(pack.status,'ready_for_review');
   services.send=async()=>({operation_id:'op_2'});
   const retry=await handleTask(store,'zcode_task_review',{task_id:'T1',review_id:pack.review_id,
-    decision:'changes_requested',rework:true,review:'missing branch',fix:'handle missing branch'},services);
+    decision:'rework',review:'missing branch',fix:'handle missing branch'},services);
   assert.equal(retry.operation_id,'op_2');
   assert.equal(retry.attempt,2);
 });

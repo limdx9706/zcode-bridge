@@ -79,7 +79,7 @@ test('local increments separate existing edits and include source after large do
   const first=await run('submit',{contract:{baseline}});
   assert.deepEqual(first.preexisting,['existing']);
   assert.equal(first.previews[0].file,'query.sql');
-  const second=await run('review',{rework:true});
+  const second=await run('review',{decision:'rework',review:'checked query',fix:'revise query'});
   assert.equal(second.from,first.to);
   assert.deepEqual(second.files,['query.sql']);
   assert.deepEqual(first.overlaps,['existing']);
@@ -109,7 +109,7 @@ test('review waits on the correction and identifies repository unavailable to MC
     if(name==='zcode_wait')return {status:'completed',ok:true};
     return {ok:true,task_id:'t',operation_id:'retry',review_id:'rev2',status:'ready_for_review',evidence:{edited_paths:['src/x.js'],missing:[],refs:{},failed:{}}};
   }};
-  const r=await workflow(bridge,'zcode_task_review',{task_id:'t',decision:'changes_requested',rework:true},{ready:true});
+  const r=await workflow(bridge,'zcode_task_review',{task_id:'t',decision:'rework',review:'checked',fix:'correct x'},{ready:true});
   assert.deepEqual(calls,['zcode_task_review','zcode_wait','zcode_task_inspect']);
   assert.equal(r.review_id,'rev2');
   assert.equal(r.evidence.increment.status,'inspect_repository');
@@ -177,7 +177,7 @@ test('two sessions that reuse a task id keep their own increments, a remote devi
   assert.equal(second.evidence.increment.to,two.git('rev-parse','HEAD'));
   // A correction starts from the increment its own review looked at.
   const fix=await workflow(bridge,'zcode_task_review',{task_id:'t',device:'dev-local',review_id:reviews.get('sess_two'),
-    decision:'changes_requested',rework:true,fix:{requirements:['again']}},{ready:true});
+    decision:'rework',review:'checked',fix:'again'},{ready:true});
   assert.equal(fix.evidence.increment.from,second.evidence.increment.to);
   assert.deepEqual(fix.evidence.increment.files,['sess_two-2']);
   // The path exists here and the head matches, and the task still ran elsewhere.
