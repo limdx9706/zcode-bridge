@@ -50,6 +50,7 @@ export async function hold(bridge, args, report) {
 }
 
 function markSpent(bridge, operation) {
+  if (!operation) return;
   if (!spent.has(bridge)) spent.set(bridge, new Set());
   const set = spent.get(bridge);
   set.add(operation);
@@ -59,8 +60,10 @@ function markSpent(bridge, operation) {
 // engine stopped following the task.
 export const timing = { lostPollMs: 10_000 };
 
+const delivered = status => status === 'evidence_incomplete' || status === 'ready_for_review';
+
 export async function completeEvidence(bridge, pack, args = {}) {
-  const finished = ['evidence_incomplete', 'ready_for_review'].includes(pack.status);
+  const finished = delivered(pack.status);
   const stopped = ['blocked', 'interrupted'].includes(pack.status);
   // A stopped attempt still reports what it changed. Its next step comes from
   // its own status, since there is nothing to review yet.
@@ -187,8 +190,16 @@ export async function workflow(bridge, name, args, report) {
     if (args.operation_id && args.operation_id !== task.operation_id)
       return { ok: false, error: 'operation-mismatch' };
   }
+  // One budget covers the whole attempt, including the queue and history recovery.
+  // While queued, the command identifies the attempt before it has an operation.
+  const resumed = held(bridge, task.operation_id, report) || held(bridge, task.command_id, report);
+  const until = resumed ? Date.now() + waitMaxBudgetMs() : deadline;
+  const timedOut = state => {
+    markSpent(bridge, task.operation_id ?? task.command_id);
+    return { ...state, wait_timed_out: true, next_action: 'resume_wait' };
+  };
   while (task.status === 'queued' || (task.status === 'prepared' && task.queued_at)) {
-    if (Date.now() + 2000 >= deadline) return { ...task, wait_timed_out: true, next_action: 'resume_wait' };
+    if (Date.now() + 2000 >= until) return timedOut(task);
     await new Promise((resolve) => setTimeout(resolve, 2000));
     task = await bridge.call('zcode_task_inspect', { view: 'status', task_id: task.task_id, device: task.device ?? device });
     if (!task.ok) return task;
@@ -200,24 +211,24 @@ export async function workflow(bridge, name, args, report) {
       const pack = evidenceForOperation(task, await bridge.call('zcode_task_inspect', {
         view: 'evidence', task_id: task.task_id, device: task.device ?? device,
       }));
-      if (pack.ok)
-        return { ...await completeEvidence(bridge, pack), structured:true, status:'completed',
-          verdict_source:'task-history' };
-      if (pack.reason !== 'active-or-pending') return pack;
-      if (Date.now() + timing.lostPollMs >= deadline) {
-        markSpent(bridge, task.operation_id);
-        return { ...pack, wait_timed_out:true };
+      if (pack.ok) {
+        const complete = await completeEvidence(bridge, pack);
+        return {
+          ...complete, structured: true, verdict_source: 'task-history',
+          ...(delivered(complete.status) ? { status: 'completed', review_status: complete.status } : {}),
+        };
       }
+      if (pack.reason !== 'active-or-pending') return pack;
+      if (Date.now() + timing.lostPollMs >= until) return timedOut(pack);
       await new Promise(resolve => setTimeout(resolve, timing.lostPollMs));
     }
   }
   if (!task.operation_id) return { ...task, ok: false, error: task.last_error ?? 'operation-unavailable' };
   const { task_id, operation_id } = task;
   const identity = { task_id, operation_id };
-  const until = held(bridge, operation_id, report) ? Date.now() + waitMaxBudgetMs() : deadline;
   const left = until - Date.now();
-  if (left < 250) return { ok: true, ...identity, status: 'working', wait_timed_out: true };
-  let result = ['ready_for_review', 'evidence_incomplete'].includes(task.status)
+  if (left < 250 && !delivered(task.status)) return timedOut({ ok: true, ...identity, status: 'working' });
+  let result = delivered(task.status)
     ? { ok: true, status: 'completed' }
     : await hold(bridge, { operation_id, timeout_ms: left }, report);
   while (

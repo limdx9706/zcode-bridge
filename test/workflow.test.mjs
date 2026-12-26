@@ -246,7 +246,34 @@ test('a task the wait engine stopped following is rebuilt from the session, and 
     assert.equal(cut.next_action,'resume_wait');
     const again=await hold(bridge,{operation_id:'op_lost',timeout_ms:1000},{ready:true});
     assert.ok(again.timeout>1000,'the next wait on this operation uses the whole budget');
+    // The public resume path can still be rebuilding the conversation.
+    timing.lostPollMs=80;
+    busy=4;
+    const rebuilt=await workflow(bridge,'zcode_task_inspect',{view:'wait',task_id:'lost',timeout_ms:250},{ready:true});
+    assert.equal(rebuilt.status,'completed');
+    assert.equal(rebuilt.review_status,'ready_for_review');
+    assert.equal(rebuilt.review_id,'rev9');
   }finally{timing.lostPollMs=10_000;}
+});
+
+test('history recovery preserves the terminal state when the attempt stopped before delivery', async () => {
+  for (const [status, last_error, next_action] of [
+    ['interrupted', 'completedInterrupted', 'inspect_interruption'],
+    ['blocked', 'error', 'inspect_blocker'],
+  ]) {
+    const identity = { ok: true, task_id: 't', session_id: 's', operation_id: 'op' };
+    const bridge = { async call(name, args) {
+      assert.equal(name, 'zcode_task_inspect');
+      if (args.view === 'status') return { ...identity, status: 'tracking_lost' };
+      assert.equal(args.view, 'evidence');
+      return { ...identity, status, last_error, next_action, recovered_from: 'no-progress' };
+    }};
+    const result = await workflow(bridge, 'zcode_task_inspect', { view: 'wait', task_id: 't' }, { ready: true });
+    assert.equal(result.status, status);
+    assert.equal(result.last_error, last_error);
+    assert.equal(result.next_action, next_action);
+    assert.equal(result.review_id, undefined);
+  }
 });
 
 test('a wait that lost its boundary returns the evidence rebuilt from the session, or the reason it could not be',async()=>{

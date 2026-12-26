@@ -1,2 +1,13 @@
-# Recovery
-Recover task_id and operation_id from zcode_task_inspect(view=list) after compaction or restart. A task on another device is read with its device parameter. If send-unconfirmed use zcode_task_inspect(view=reconcile) with the session_id and command_id of the receipt before resubmission. Resume a wait with one call and timeout_ms unset. For terminal-replaced release competing connections and resume the same operation. For a provider quota or rate-limit error, read the stopped attempt with view=execution, then resubmit the same task_id, session_id and current version with model set to another entry from view=models. Read the current contract and accumulated fixes with view=contract. Preserve the project, self-test and acceptance goals. Treat cancelled, partial results, missing windows and unknown delivery as unresolved. Stop foreground execution only when intended. A cancelled wait leaves execution running. Follow queue hints separately from unconsumed background notifications. A task shown as tracking_lost resumes with the same call, zcode_task_inspect(view=wait, task_id): Bridge reads the finished turn from the session history, returns its evidence with recovered_from, and keeps waiting while the desktop is still busy. A receipt that gives a reason with next_action inspect_history names what could not be confirmed; read that session's history before deciding. When this host cannot hold a long wait (a wait keeps returning early with unknown or a short budget), do not chain re-waits: dispatch with wait=false, end the turn and report the task_id and the resume step to the user.
+# Recover a task
+
+Use `zcode_task_inspect`. Find unfinished work with `view=list, open_only=true`. Use `view=status, task_id` for one task. Include the device when two devices share its name.
+
+- **Working or tracking_lost** — Call `view=wait, task_id` once with the default budget. Bridge follows the operation or reconstructs the turn from its history. Check `recovered_from` and the returned state. An interrupted or blocked turn keeps that state.
+- **Wait cancelled** — Execution continues. Resume the same task. For terminal-replaced, release the competing connection first.
+- **task-result-unconfirmed** — Use the receipt’s `inspect` arguments to check the task before deciding whether to write again.
+- **send-unconfirmed** — Use `view=reconcile` with the receipt’s session_id and command_id.
+- **inspect_history** — Read the reason and relevant session history. Verify the input and last reply belong to this attempt.
+- **Provider limit** — Read `view=execution` and `view=contract`. Preserve the project, brief, accumulated fixes and checks. Resume with the same task_id, session_id, current version and a model from `view=models`.
+- **Delivery awaiting review** — Read `view=evidence` once to restore review binding after restart.
+
+If the host repeatedly ends calls early, report the existing task_id and resume step, then finish the turn. For future work on this host use `wait=false` until long calls are verified.
