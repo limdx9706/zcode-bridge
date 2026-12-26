@@ -183,8 +183,8 @@ export function createBridgeGateway({
   const OUTBOUND_BYTES_MAX = 4 * 1024 * 1024; // 计划 4.5：单下游事件待发送预算
   const flushOutbound = () => {
     while (!disposed && !session.tornDown && outboundQueue.length && broker.flowOf(pageConnectionId) !== 'saturated') {
-      const { listener, wire } = outboundQueue.shift();
-      outboundQueueBytes -= wire.__bytes ?? measureFrameBytes(wire);
+      const { listener, wire, bytes } = outboundQueue.shift();
+      outboundQueueBytes -= bytes;
       try { listener(wire); } catch (error) { log(`帧 sink 失败: ${error?.message}`); }
     }
   };

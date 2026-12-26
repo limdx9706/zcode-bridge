@@ -4,8 +4,7 @@ ENV NODE_ENV=production
 COPY lib ./lib
 COPY vendor ./vendor
 COPY hub ./hub
-# 手机端页面产物（web/build-web.sh 生成，随仓库提交）
-COPY hub/web-dist ./hub/web-dist
+RUN node hub/precompress.mjs
 USER node
 EXPOSE 18790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

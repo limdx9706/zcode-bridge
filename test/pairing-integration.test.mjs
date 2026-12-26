@@ -112,6 +112,11 @@ test('Hub credentials remember independent accepted devices across restart and p
     const headers={authorization:'Bearer '+token,'content-type':'application/json'};
     const contract=await fetch(base+'/v1/tasks/inspect',{method:'POST',headers,body:JSON.stringify({task_id:'T'+(1-i),view:'contract'})});
     assert.equal((await contract.json()).device,devices[1-i]);
+    const bound = await fetch(base+'/v1/tasks/inspect', { method: 'POST', headers,
+      body: JSON.stringify({task_id:'T'+(1-i), device:devices[1-i], view:'status'}) });
+    const brief = await bound.json();
+    assert.equal(brief.device, devices[1-i]);
+    assert.equal(brief.task, undefined);
     const status=await fetch(base+'/v1/status',{headers});
     assert.equal((await status.json()).device.device_ref,devices[i]);
   }

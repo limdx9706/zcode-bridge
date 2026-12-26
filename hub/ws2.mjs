@@ -312,6 +312,9 @@ class Ws2Session {
     this.outbound = this.outbound.then(async () => {
       this.pipelineBytes -= buffer.length;
       if (this.tornDown) return;
+      // Keep small control and acknowledgement messages in the same ordered
+      // pipeline, without allocating a new deflater for each one.
+      if (buffer.length < 256) return this.#write(encodeFrame(0x1, buffer));
       let compressed = null;
       try {
         compressed = await this.#deflate(buffer);

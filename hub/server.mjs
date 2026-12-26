@@ -11,6 +11,7 @@ import { desktopCompatibility } from '../lib/compat.mjs';
 import { summarizeMessage, publicSummary } from '../lib/terminal.mjs';
 import { Upstream, PRIORITY } from './upstream.mjs';
 import { validateTool } from '../lib/bridge.mjs';
+import { serveWeb } from './web.mjs';
 import { attachWs2Service } from './ws2-service.mjs';
 import { createSubscriptionBroker } from './subscription-broker.mjs';
 import { createTargetRegistry } from './target-registry.mjs';
@@ -244,6 +245,19 @@ const receiptForTarget = target => {
  * discovery_status/discovery_error——失败不当「没有设备/已经离线」。
  * 返回 { universe, accounts }（accounts: Map(accountId → { creds, rows })，自动登记用）。
  */
+const probes = new Map();
+function probeTarget(target) {
+  // Share only the in-flight relay lookup. Each request applies its own device
+  // preference and combines the result with the current local connections.
+  const { jwt } = target.creds;
+  const key = process.env.ZCODE_RELAY_FIXTURE_ORIGIN ? target.ref : jwt;
+  if (!probes.has(key)) {
+    probes.set(key, probeRelayDevices({ jwt }, relayDepsFor(target) ?? {})
+      .finally(() => probes.delete(key)));
+  }
+  return probes.get(key);
+}
+
 const deviceUniverse = async () => {
   const groups = new Map(); // canonical accountId → { accountId, source, lead, targets, creds, rows }
   for (const target of targetStore.list()) {
@@ -258,19 +272,15 @@ const deviceUniverse = async () => {
   const probed = await Promise.all(accounts.map(async account => {
     // 生产：每账号一次账号级探测（官方语义）。夹具模式（ZCODE_RELAY_FIXTURE_ORIGIN）下每个目标
     // 各有自己的 relay 端点且只答自己的行——按目标逐个探测再合并，保持 DEV-04 行为。
-    const probeOne = async (jwt, deps) => {
+    const targets = process.env.ZCODE_RELAY_FIXTURE_ORIGIN ? account.targets : [account.lead];
+    const results = await Promise.all(targets.map(async target => {
       try {
-        const rows = await probeRelayDevices({ jwt }, deps ?? {});
+        const rows = await probeTarget(target);
         return { rows: Array.isArray(rows) ? rows : [], error: null };
       } catch (error) {
         return { rows: [], error: error?.code ?? 'device-probe-failed' };
       }
-    };
-    const attempts = process.env.ZCODE_RELAY_FIXTURE_ORIGIN
-      ? account.targets.map(target => () => probeOne(target.creds.jwt, relayDepsFor(target)))
-      : [() => probeOne(account.creds.jwt, relayDepsFor(account.lead))];
-    const results = [];
-    for (const attempt of attempts) results.push(await attempt());
+    }));
     const okRows = results.flatMap(result => result.rows);
     const allFailed = results.every(result => result.error !== null);
     return { rows: okRows, error: allFailed ? (results[0]?.error ?? 'device-probe-failed') : null };
@@ -335,7 +345,7 @@ const autoRegisterDevice = async (sid, mid, rows = null, creds = null) => {
   const def = targetStore.get(targetStore.defaultRef());
   const source = creds ?? def?.creds ?? null;
   if (!source || !sid || !mid) return null;
-  const list = rows ?? await probeRelayDevices({ jwt: source.jwt }, def ? relayDepsFor(def) ?? {} : {}).catch(() => []);
+  const list = rows ?? (def && await probeTarget(def).catch(() => []));
   const row = (Array.isArray(list) ? list : []).find(item => item?.device_sid === sid && item?.device_mid === mid) ?? null;
   if (!row) return null;
   const put = targetStore.put({
@@ -373,8 +383,7 @@ const resolveContext = async (url, body = {}, preferred = null) => {
   const ref = url.searchParams.get('target') || body?.target || null;
   if (ref) {
     const ctx = contextFor(ref);
-    ctx.deviceReceipt = receiptForTarget(ctx.target);
-    return ctx;
+    return { ...ctx, deviceReceipt: receiptForTarget(ctx.target) };
   }
   const raw = url.searchParams.get('device') ?? (typeof body?.device === 'string' ? body.device : null);
   const device = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
@@ -382,14 +391,12 @@ const resolveContext = async (url, body = {}, preferred = null) => {
     const matches = preferred ? targetStore.list().filter(t => receiptForTarget(t).device_ref === preferred) : [];
     const target = preferred && (matches.length === 1 ? matches[0] : (await routeDevice(preferred)).target);
     const ctx = contextFor(target?.ref);
-    ctx.deviceReceipt = receiptForTarget(ctx.target);
-    return ctx;
+    return { ...ctx, deviceReceipt: receiptForTarget(ctx.target) };
   }
   const routed = await routeDevice(device);
   const ctx = contextFor(routed.target.ref);
   const { _probeSids, _targets, _liveSids, ...row } = routed.group;
-  ctx.deviceReceipt = { ...row, device_sid: routed.sid, requested_device: device };
-  return ctx;
+  return { ...ctx, deviceReceipt: { ...row, device_sid: routed.sid, requested_device: device } };
 };
 
 /** 会话类回执附带实际设备（R20-C）；send/wait 等业务错误回执同样附带。 */
@@ -400,10 +407,8 @@ const withDeviceReceipt = (payload, ctx) => {
 };
 
 // Codex 的调用走高优先级（数值小），手机的调用走默认。
-const PRIORITY_CODEX = 0;
-const PRIORITY_PHONE = 10;
-const codexCall = (ctx, task) => ctx.up.call(PRIORITY_CODEX, task);
-const phoneCall = (ctx, task) => ctx.up.call(PRIORITY_PHONE, task);
+const codexCall = (ctx, task) => ctx.up.call(PRIORITY.CODEX, task);
+const phoneCall = (ctx, task) => ctx.up.call(PRIORITY.PHONE, task);
 const callFor = (role, ctx) => (role === 'phone' ? phoneCall.bind(null, ctx) : codexCall.bind(null, ctx));
 
 // ---------- 处理器：返回 [状态码, 响应体] ----------
@@ -574,30 +579,31 @@ const service = createSessionService({ engine: hubEngine });
 // tasks/get 与 GET /v1/operations/:id 直读缓存快照）；间隔 ZCODE_WAIT_SWEEP_MS（默认 5s）
 hubEngine.startSweeper();
 process.once('exit', () => hubEngine.stopSweeper());
-const phoneReadCall = (ctx, key, task) => ctx.up.callRead(key, 20, task); // PRIORITY.PHONE_BACKGROUND（合并）
-const listTask = query => async environment => [200, await service.list(environment, {
-  workspace: query.get('workspace') || '', q: query.get('q') || '',
-  limit: Math.min(200, Math.max(1, Number(query.get('limit')) || 50)),
-})];
-const handleListSessions = (query, role, ctx) => (role === 'phone'
-  ? phoneReadCall(ctx, `sessions:${query.get('q') ?? ''}`, listTask(query)) // 后台级+合并（DEV-09）
-  : codexCall(ctx, listTask(query)));
+// Coalescing keys include every argument that changes the returned rows.
+const readFor = (ctx, role, method, args, run) => role === 'phone'
+  ? ctx.up.callRead(JSON.stringify([method, args]), PRIORITY.PHONE_BACKGROUND, run)
+  : codexCall(ctx, run);
+
+const handleListSessions = (query, role, ctx) => {
+  const args = {
+    workspace: query.get('workspace') || '', q: query.get('q') || '',
+    limit: Math.min(200, Math.max(1, Number(query.get('limit')) || 50)),
+  };
+  return readFor(ctx, role, 'sessions', args, async environment => [200, await service.list(environment, args)]);
+};
 
 const handleHistory = (sessionId, body, role, ctx) => {
   const includeState = body?.include_state === true;
-  const task = async environment => {
-    const history = publicSummary(await service.history(environment, {
-      session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true,
-    }));
+  const args = { session_id: sessionId, limit: Math.min(200, Math.max(1, Number(body?.limit) || 20)), full: body?.full === true };
+  return readFor(ctx, role, 'history', { ...args, includeState }, async environment => {
+    const history = publicSummary(await service.history(environment, args));
     if (!includeState) return [200, history];
     // 同一队列任务内附带权威状态（不二次入队）；状态不可得不影响历史读取
     let state;
     try { state = await service.state(environment, { session_id: sessionId }); }
     catch (error) { state = { ok: false, error: errorCode(error), message: String(error?.message || error).slice(0, 200) }; }
     return [200, { ...history, state }];
-  };
-  // 手机历史轮询：后台级 + 同会话合并（DEV-09）；Codex 保持前台优先
-  return role === 'phone' ? phoneReadCall(ctx, `history:${sessionId}:${body?.full === true ? 'full' : 'brief'}:${includeState ? 'state' : ''}`, task) : codexCall(ctx, task);
+  });
 };
 
 const handleSend = (sessionId, body, role, ctx, managed=false) => {
@@ -1075,48 +1081,14 @@ const httpError = error => {
   return [502, { ok: false, error: code, message: String(error?.message || error).slice(0, 300) }];
 };
 
-// ---------- 手机端静态页面（阶段 2-2）：页面本身公开分发，凭据由用户在页面里填入、API 强制鉴权 ----------
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.webmanifest': 'application/manifest+json',
-  '.map': 'application/json',
-  '.wasm': 'application/wasm',
-  '.mjs': 'text/javascript; charset=utf-8',
-};
-const serveStatic = (res, pathname) => {
-  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  const file = path.normalize(path.join(WEB_DIR, relative));
-  if (!file.startsWith(path.normalize(WEB_DIR + path.sep))) return send(res, 403, { ok: false, error: 'forbidden' });
-  let target = file;
-  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
-    // hash 路由之外的路径（如直接刷新 /assets 以外的深链）回退到入口页
-    target = path.join(WEB_DIR, 'index.html');
-    if (!fs.existsSync(target)) return send(res, 404, { ok: false, error: 'web-not-built' });
-  }
-  const body = fs.readFileSync(target);
-  const type = MIME[path.extname(target).toLowerCase()] || 'application/octet-stream';
-  // vite 产物带内容哈希，可长缓存；index.html 不缓存
-  const cache = target.endsWith('index.html') ? 'no-store' : 'public, max-age=31536000, immutable';
-  res.writeHead(200, { 'content-type': type, 'content-length': body.length, 'cache-control': cache });
-  res.end(body);
-};
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://hub');
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /healthz') return send(res, 200, { ok: true });
-    if (req.method === 'GET' && !url.pathname.startsWith('/v1/')) return serveStatic(res, url.pathname);
+    if (['GET', 'HEAD'].includes(req.method) && !url.pathname.startsWith('/v1/'))
+      return await serveWeb(WEB_DIR, req, res, url.pathname);
     if (route === 'POST /v1/pair/redeem') {
       const body = await readBody(req);
       if (!pairingCodes.redeem(body.code)) return send(res, 401, { ok: false, error: 'pairing-code-invalid-or-expired' });
@@ -1269,8 +1241,12 @@ const server = http.createServer(async (req, res) => {
       if(role!=='codex')return send(res,403,{ok:false,error:'forbidden'});
       validateTool(taskName,body);
       const explicit = body.device || url.searchParams.get('device') || url.searchParams.get('target');
-      if (body.task_id && !explicit) {
-        const matches = targetStore.list().filter(target => tasksFor({ref: target.ref, target}).has(body.task_id));
+      // A stored task is already pinned to a specific desktop window. A stable
+      // device_ref selects among those bindings without contacting the relay.
+      if (body.task_id && !url.searchParams.has('target')) {
+        const matches = targetStore.list().filter(target =>
+          tasksFor({ref: target.ref, target}).has(body.task_id) &&
+          (!explicit || receiptForTarget(target).device_ref === explicit));
         if (matches.length > 1) return send(res, 409, {ok:false, error:'task-device-ambiguous',
           devices: matches.map(t => receiptForTarget(t).device_ref), next_action:'specify_device'});
         if (matches.length) url.searchParams.set('target', matches[0].ref);
@@ -1372,9 +1348,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === 'GET /v1/sessions') {
       const listCtx = await requestContext(url);
-      const listResult = await handleListSessions(url.searchParams, role, listCtx);
-      listResult[1] = withDeviceReceipt(listResult[1], listCtx); // R20-C：回执附实际设备
-      return send(res, ...listResult);
+      const [code, payload] = await handleListSessions(url.searchParams, role, listCtx);
+      return send(res, code, withDeviceReceipt(payload, listCtx));
     }
     if (route === 'GET /v1/models') {
       const modelsCtx = await requestContext(url);
@@ -1552,9 +1527,8 @@ const server = http.createServer(async (req, res) => {
         }));
         return send(res, 200, withDeviceReceipt(result, ctx));
       }
-      const result = await (action === 'history' ? handleHistory(sessionId, body, role, ctx) : handleSend(sessionId, body, role, ctx));
-      result[1] = withDeviceReceipt(result[1], ctx); // 含业务错误回执（ok:false）也附实际设备
-      return send(res, ...result);
+      const [code, payload] = await (action === 'history' ? handleHistory(sessionId, body, role, ctx) : handleSend(sessionId, body, role, ctx));
+      return send(res, code, withDeviceReceipt(payload, ctx));
     }
     return send(res, 404, { ok: false, error: 'not-found' });
   } catch (error) {

@@ -165,6 +165,7 @@ test('服务端 → 客户端：大消息为压缩帧（可解压回原文且显
     const body = frame => JSON.parse(decode(frame)).payload;
     assert.deepEqual(client.frames.slice(1).map(frame => body(frame).zcode_type), ['frame-a', 'frame-b', 'frame-c']);
     assert.equal(client.frames[1].rsv1, true, '大消息应压缩');
+    assert.equal(client.frames[2].rsv1, false, '小型消息保序直发');
     assert.equal(endsWithTail(client.frames[1].payload), false, '线上形态：Z_SYNC_FLUSH 的 4 字节尾已去掉（带尾的帧会让 Node 内置 WebSocket 客户端丢下一条消息）');
     assert.ok(client.frames[1].payload.length < bigText.length / 20, `压缩后应显著变小（${client.frames[1].payload.length}B）`);
     assert.equal(body(client.frames[1]).text.length, 60000);

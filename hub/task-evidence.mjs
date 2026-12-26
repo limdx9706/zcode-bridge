@@ -1,5 +1,4 @@
 import { handleTask } from '../lib/collaboration/service.mjs';
-import { collectedOf } from '../lib/collaboration/task-files.mjs';
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const finished = entry => TERMINAL.has(entry?.state ?? entry?.status);
@@ -16,8 +15,8 @@ export function createTaskCollector({ entries, storeFor, engine, services, warn 
     try {
       store.settle(task.operation_id, entry, { ...entry, status: entry.state ?? entry.status });
       // 采集期间若已换到新尝试，旧执行的结论与证据都留在历史尝试里，不写进当前尝试。
-      const live = store.get(task.task_id);
-      if (live?.command_id !== task.command_id || live.status !== 'evidence_incomplete' || collectedOf(live)) return false;
+      const [live] = store.pendingEvidence(task.operation_id);
+      if (live?.command_id !== task.command_id || live.status !== 'evidence_incomplete') return false;
       await handleTask(store, 'zcode_task_inspect', { task_id: task.task_id, view: 'evidence' }, services(ref));
       // 成功与否由 handleTask 同次事务写入的 digest + evidence 决定：失败不写，留待 inspect/启动重试。
       return true;
@@ -32,9 +31,9 @@ export function createTaskCollector({ entries, storeFor, engine, services, warn 
     if (!finished(entry)) return;
     if (entry.target && entry.target !== ref) return;
     if (!store) { warn('target-store-missing'); return; }
-    const task = store.pendingEvidence().find(t => t.operation_id === operationId
-      && (!entry.session_id || t.session_id === entry.session_id));
-    if (task) await settle(ref, store, task, entry);
+    const [task] = store.pendingEvidence(operationId);
+    if (task && (!entry.session_id || task.session_id === entry.session_id))
+      await settle(ref, store, task, entry);
   }
   // 启动一次性对账：仍在运行、执行却已结束且没有证据的记录。每个目标独立隔离。
   async function reconcile() {
