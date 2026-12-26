@@ -19,7 +19,10 @@ export function reviewSession() {
     if (args.decision === 'abandoned') return {args};
     const matches = [...books.values()].filter(b => b.task === args.task_id &&
       (!args.device || b.device === args.device || b.alias === args.device));
-    if (matches.length !== 1) return {error:'read-evidence-first', next_action:'inspect_evidence'};
+    if (matches.length !== 1) return {
+      error: 'read-evidence-first', next_action: 'inspect_evidence',
+      inspect: { view: 'evidence', task_id: args.task_id, device: args.device },
+    };
     const [b] = matches;
     return {args:{...args,device:b.device ?? args.device,review_id:b.token}};
   }

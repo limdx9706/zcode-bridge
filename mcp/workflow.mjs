@@ -161,7 +161,8 @@ export async function workflow(bridge, name, args, report) {
           },
     );
     if (!task.ok) return task;
-    if (start && !task.replayed && task.task_id)
+    if (start && !task.replayed && task.task_id &&
+        (!task.device || task.device === args.device || await runsHere(bridge, task.device)))
       remember(bridge, task, {
         start,
         command: task.command_id,
@@ -189,14 +190,16 @@ export async function workflow(bridge, name, args, report) {
   while (task.status === 'queued' || (task.status === 'prepared' && task.queued_at)) {
     if (Date.now() + 2000 >= deadline) return { ...task, wait_timed_out: true, next_action: 'resume_wait' };
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    task = await call('zcode_task_inspect', { view: 'status', task_id: task.task_id });
+    task = await bridge.call('zcode_task_inspect', { view: 'status', task_id: task.task_id, device: task.device ?? device });
     if (!task.ok) return task;
   }
   if (task.status === 'tracking_lost') {
     // The wait engine stopped following this attempt, so Bridge rebuilds its
     // outcome from the session. While the desktop is still busy this call keeps waiting.
     for (;;) {
-      const pack = evidenceForOperation(task, await call('zcode_task_inspect', {view:'evidence', task_id:task.task_id}));
+      const pack = evidenceForOperation(task, await bridge.call('zcode_task_inspect', {
+        view: 'evidence', task_id: task.task_id, device: task.device ?? device,
+      }));
       if (pack.ok)
         return { ...await completeEvidence(bridge, pack), structured:true, status:'completed',
           verdict_source:'task-history' };

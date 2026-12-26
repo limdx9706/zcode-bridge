@@ -33,6 +33,29 @@ test('auto：新用户 direct；既有配对 hub；部分配对清晰失败而�
   assert.equal(createBridge({ config: config(), env: { ZCODE_TRANSPORT: 'hub' } }).selectedTransport(), 'hub');
 });
 
+test('lost task replies point to a read on the same device and perform one write', async context => {
+  const writes = [];
+  const url = await hub(context, (req, res) => {
+    if (req.method === 'GET') return json(res, {capabilities: {...CAPABILITIES, collaboration: true}});
+    writes.push(req.url);
+    res.writeHead(502);
+    res.end('Bad gateway');
+  });
+  const client = createBridge({ env: {}, config: config({ url }, 'token') });
+  context.after(() => client.close());
+  const target = { task_id: 'T1', device: 'desktop' };
+  for (const [tool, args] of [
+    ['zcode_task_submit', {session_id:sid, contract:{task:'fix', self_test:'test', acceptance:'confirm', baseline:{workspace:'/tmp'}}}],
+    ['zcode_task_review', {decision:'rework', review_id:'rev1', review:'found bug', fix:'repair'}],
+  ]) {
+    const receipt = await client.call(tool, {...target, ...args});
+    assert.equal(receipt.error, 'task-result-unconfirmed');
+    assert.equal(receipt.http_status, 502);
+    assert.deepEqual(receipt.inspect, {view: 'status', ...target});
+  }
+  assert.deepEqual(writes, ['/v1/tasks/submit','/v1/tasks/review']);
+});
+
 test('校验非法工具参数和传输值，网络调用之前拒绝', async () => {
   let calls = 0;
   const bridge = createBridge({ config: config(), env: {}, fetcher: () => calls++, connect: () => calls++ });

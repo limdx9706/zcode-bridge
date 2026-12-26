@@ -24,6 +24,6 @@ ZCode 收到工作目录、任务正文、累计修复要求和自测目标，�
 }
 ~~~
 
-默认一次调用等到结束。timeout_ms 留空。wait=false 后台派发，使用 zcode_task_inspect(view=wait, task_id) 恢复。自动压缩在记录保存后发起，auto_compact=false 可关闭。投递结果未知时用 view=reconcile 对账。model 和 effort 取自 view=models，原生 goal=true 沿用会话设置。
+默认一次调用等到结束。timeout_ms 留空。wait=false 后台派发，使用 zcode_task_inspect(view=wait, task_id) 恢复。自动压缩在记录保存后发起，auto_compact=false 可关闭。Hub 调用中断时，按回执的 inspect 参数查任务状态和尝试次数。桌面送达未确认时，按回执的 reconcile 参数对账。model 和 effort 取自 view=models，原生 goal=true 沿用会话设置。
 
 任务绑定设备、会话和工作目录。通过后才能推进严格模式下的依赖任务。中断时读取当前 version，再用原 task_id 与 session_id 恢复。审查方法见 [独立审查](REVIEW-PROTOCOL.md)。

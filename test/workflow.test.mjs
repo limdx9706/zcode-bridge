@@ -149,7 +149,7 @@ test('two sessions that reuse a task id keep their own increments, a remote devi
   const one=await repo(),two=await repo();
   t.after(()=>{for(const r of [one,two])fs.rmSync(r.cwd,{recursive:true,force:true})});
   // The hub keeps one task per session. Its evidence names the session.
-  const make=devices=>{
+  const make=(devices, acceptedDevice)=>{
     const reviews=new Map(),packs=new Map();let active;
     return {reviews,bridge:{async call(name,args){
       if(name==='zcode_list_devices')return devices();
@@ -160,7 +160,7 @@ test('two sessions that reuse a task id keep their own increments, a remote devi
         const file=session+'-'+attempt;
         fs.writeFileSync(path.join(r.cwd,file),'x');r.git('add','.');r.git('commit','-qm',file);
         const operation_id='op_'+file;active={session,operation_id};packs.set(operation_id,'rev_'+file);reviews.set(session,'rev_'+file);
-        return {ok:true,task_id:'t',session_id:session,device:args.device,operation_id,status:'running'};
+        return {ok:true,task_id:'t',session_id:session,device:acceptedDevice ?? args.device,operation_id,status:'running'};
       }
       if(name==='zcode_wait')return {ok:true,status:'completed'};
       return {ok:true,task_id:'t',...active,command_id:'cmd',status:'ready_for_review',review_id:packs.get(active.operation_id),
@@ -185,6 +185,11 @@ test('two sessions that reuse a task id keep their own increments, a remote devi
   const elsewhere=await workflow(remote.bridge,'zcode_task_submit',{task_id:'t',session_id:'sess_three',device:'dev-remote',
     contract:{baseline:one.baseline}},{ready:true});
   assert.deepEqual(elsewhere.evidence.increment,{source:'local-git',status:'inspect_repository'});
+  const changed = make(localDevices, 'dev-remote');
+  const routed = await workflow(changed.bridge, 'zcode_task_submit', {
+    task_id:'t', session_id:'sess_four', contract:{baseline:{workspace:one.cwd}},
+  }, {ready:true});
+  assert.deepEqual(routed.evidence.increment, {source:'local-git', status:'inspect_repository'});
 });
 
 test('a wait that ran out of budget is resumed with the whole budget on a host configured for it',async()=>{

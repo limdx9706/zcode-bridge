@@ -139,11 +139,11 @@ node bin/zcode-remote.mjs upgrade --yes            # 部署：目标校验 → S
 - 设备离线/连接超时：确认桌面 Web 远控已开启、链接有效。
 - 终端被替换：关闭重复的 direct/官方网页连接，或统一经 hub。
 - `sess_…` 是桌面对话 ID，可直接读取；独立 `zcode-executor` 的 `x_…` 是它自己的本地任务登记 ID。
-- 协议兼容性按桌面版本自动检测：`zcode_task_inspect` 的 status 与 devices 回执带 `compatibility`（supported / unverified / unsupported / unknown；表见 `lib/compat.mjs`，当前 4.1 与 4.2 为 supported）。非兼容时的处理流程：先 `node bin/zcode-remote.mjs upgrade --check` 看本地是否有可部署更新，再决定升级 hub 还是等协议包更新。跨平台 Chrome 路径分支经离线检查，真实桌面登录与对话验收在 Intel Mac / macOS 15 完成。
+- 协议兼容性按桌面版本自动检测：`zcode_task_inspect` 的 device_status 与 devices 回执带 `compatibility`（supported / unverified / unsupported / unknown；表见 `lib/compat.mjs`，当前 4.1 与 4.2 为 supported）。非兼容时的处理流程：先 `node bin/zcode-remote.mjs upgrade --check` 看本地是否有可部署更新，再决定升级 hub 还是等协议包更新。跨平台 Chrome 路径分支经离线检查，真实桌面登录与对话验收在 Intel Mac / macOS 15 完成。
 
 ## 版本发布
 
-版本号同时写在 `package.json`、`package-lock.json`、`bin/zcode-remote.mjs`、`hub/server.mjs`、`mcp/server.mjs`、`test/setup.test.mjs`、`.codex-plugin/plugin.json`、`.claude-plugin/plugin.json` 和 `.claude-plugin/marketplace.json`。改动推送到 main 后，推送同版本标签即可发布：
+版本号同时写在 `package.json`、`package-lock.json`、`bin/zcode-remote.mjs`、`hub/server.mjs`、`mcp/server.mjs`、`.codex-plugin/plugin.json`、`.claude-plugin/plugin.json` 和 `.claude-plugin/marketplace.json`。改动推送到 main 后，推送同版本标签即可发布：
 
 ```sh
 git tag v0.18.3 <提交> && git push origin refs/tags/v0.18.3
