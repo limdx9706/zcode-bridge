@@ -1,0 +1,1 @@
+import{n as e,t}from"./folder-minus-CPM4bJ-Y.js";export{e as __iconNode,t as default};

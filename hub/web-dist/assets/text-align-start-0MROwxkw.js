@@ -1,0 +1,1 @@
+import{n as e,t}from"./text-align-start-BAAJgWrH.js";export{e as __iconNode,t as default};

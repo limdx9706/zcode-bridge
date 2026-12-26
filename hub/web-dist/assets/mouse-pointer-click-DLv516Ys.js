@@ -1,0 +1,1 @@
+import{n as e,t}from"./mouse-pointer-click-UgnowM5y.js";export{e as __iconNode,t as default};

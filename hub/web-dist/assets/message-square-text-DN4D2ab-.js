@@ -1,0 +1,1 @@
+import{n as e,t}from"./message-square-text-DfbLgNLA.js";export{e as __iconNode,t as default};

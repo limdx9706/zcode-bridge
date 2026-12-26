@@ -1,1 +1,0 @@
-import{n as e,t}from"./thumbs-up-BH6YB9w2.js";export{e as __iconNode,t as default};

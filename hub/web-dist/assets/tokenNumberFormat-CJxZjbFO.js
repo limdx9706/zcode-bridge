@@ -1,0 +1,1 @@
+function e(e,t,n={}){if(!Number.isFinite(t))return``;let r=n.maximumFractionDigits??1,i=Math.abs(t);return new Intl.NumberFormat(e||void 0,{notation:i>=1e3?`compact`:`standard`,maximumFractionDigits:r,minimumFractionDigits:0}).format(t)}function t(t,n=`en-US`){return e(`en-US`,t)}export{t as n,e as t};

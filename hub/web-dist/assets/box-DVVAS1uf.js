@@ -1,0 +1,1 @@
+import{n as e,t}from"./box-CX5LAf4m.js";export{e as __iconNode,t as default};

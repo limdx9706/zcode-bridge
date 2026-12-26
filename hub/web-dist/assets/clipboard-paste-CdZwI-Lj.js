@@ -1,0 +1,1 @@
+import{n as e,t}from"./clipboard-paste-BUaX3Y3C.js";export{e as __iconNode,t as default};

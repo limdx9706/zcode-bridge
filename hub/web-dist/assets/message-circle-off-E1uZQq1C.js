@@ -1,0 +1,1 @@
+import{n as e,t}from"./message-circle-off-D0LYlj6K.js";export{e as __iconNode,t as default};

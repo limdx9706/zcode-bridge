@@ -1,0 +1,1 @@
+import{n as e,t}from"./graduation-cap-iXH4GLHG.js";export{e as __iconNode,t as default};

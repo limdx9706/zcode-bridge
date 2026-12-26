@@ -1,0 +1,1 @@
+import{n as e,t}from"./corner-down-left-DjX33DhC.js";export{e as __iconNode,t as default};

@@ -1,0 +1,1 @@
+import{n as e,t}from"./goal-BbanK2PF.js";export{e as __iconNode,t as default};

@@ -1,0 +1,1 @@
+import{n as e,t}from"./thumbs-down-wEt_lxin.js";export{e as __iconNode,t as default};

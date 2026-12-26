@@ -1,0 +1,1 @@
+import{n as e,t}from"./arrow-right-BBhzWYWP.js";export{e as __iconNode,t as default};

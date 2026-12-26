@@ -1,0 +1,1 @@
+import{n as e,t}from"./chevrons-up-down-DnUaolB5.js";export{e as __iconNode,t as default};

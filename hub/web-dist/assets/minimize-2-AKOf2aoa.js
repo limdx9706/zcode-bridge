@@ -1,0 +1,1 @@
+import{n as e,t}from"./minimize-2-D5mYq9ps.js";export{e as __iconNode,t as default};
