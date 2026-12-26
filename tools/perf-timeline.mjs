@@ -19,6 +19,7 @@ const argOf = (name, fallback = null) => { const i = argv.indexOf(name); return 
 const TOKEN = process.env.ZCODE_PHONE_TOKEN;
 if (!TOKEN) { console.error('用法：ZCODE_PHONE_TOKEN=… node tools/perf-timeline.mjs [--site <url>] [--device <正则>] [--task <正则>] [--search <搜索文本> [--file <文件名>]] [--label <名>] [--send <文本>]'); process.exit(1); }
 const SITE = argOf('--site', 'https://zcode-bridge.ldx9706.cloud').replace(/\/+$/, '');
+const SITE_ORIGIN = new URL(SITE).origin;
 const DEVICE_RX = argOf('--device');
 const TASK_RX = argOf('--task');
 const SEARCH = argOf('--search');
@@ -26,6 +27,10 @@ const FILE = argOf('--file');
 if (FILE && !SEARCH) throw new Error('--file 需要配合 --search');
 const LABEL = argOf('--label', 'run');
 const SEND = argOf('--send');
+if (SEND && (!DEVICE_RX || !(TASK_RX || SEARCH))) {
+  console.error('发送测试消息需要 --device 和明确的会话选择条件 --task 或 --search');
+  process.exit(2);
+}
 const SETTLE_MS = Number(argOf('--settle-ms', 1500));
 const OUT_DIR = path.resolve('.local/perf');
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -118,6 +123,7 @@ const assembly = new Map(); // dir|bridge|messageSeq -> {chunks[], ...}
 const rpcs = new Map();   // bridge|id -> 请求/响应配对
 const wsOrder = new Map();
 const http = [];          // 请求时延（/v1/* 与页面发出的其他接口）
+const assets = [];        // 同源构建资源的实际传输量，按请求完成时间对应首屏和会话
 const pendingHttp = new Map();
 const handshakes = [];    // ws 握手响应头里的扩展协商结果
 
@@ -197,12 +203,24 @@ try {
   cdp.on('Network.webSocketFrameReceived', onFrame('hub→page'));
   cdp.on('Network.requestWillBeSent', e => {
     const url = new URL(e.request.url);
+    if (url.origin === SITE_ORIGIN && url.pathname.startsWith('/assets/')) {
+      pendingHttp.set(e.requestId, { t: now(), asset: url.pathname.slice(8) });
+      return;
+    }
     if (!/\.(js|css|woff2?|png|svg|wasm|ttf|ico|webmanifest|map)$/.test(url.pathname) && !url.pathname.startsWith('/v1/assets/') && url.pathname.startsWith('/') && !url.pathname.includes(',') && !url.pathname.includes('%3c')) {
       pendingHttp.set(e.requestId, { t: now(), path: url.pathname, host: url.hostname });
     }
   });
-  cdp.on('Network.loadingFinished', e => { const row = pendingHttp.get(e.requestId); if (row) { http.push({ ...row, ms: now() - row.t }); pendingHttp.delete(e.requestId); } });
-  cdp.on('Network.loadingFailed', e => { const row = pendingHttp.get(e.requestId); if (row) { http.push({ ...row, ms: now() - row.t, failed: e.errorText }); pendingHttp.delete(e.requestId); } });
+  const finishRequest = e => {
+    const row = pendingHttp.get(e.requestId);
+    if (!row) return;
+    pendingHttp.delete(e.requestId);
+    const result = { ...row, ms: now() - row.t, failed: e.errorText };
+    if (row.asset) assets.push({ ...result, bytes: e.encodedDataLength ?? 0 });
+    else http.push(result);
+  };
+  cdp.on('Network.loadingFinished', finishRequest);
+  cdp.on('Network.loadingFailed', finishRequest);
   page.on('pageerror', e => { (report.pageerrors ??= []).push(String(e).slice(0, 200)); });
 
   // 页面已可操作时再统计首批 RPC。工作区按需加载，首个请求可以晚于点击数秒。
@@ -236,9 +254,9 @@ try {
   const cards = page.getByRole('listitem').getByRole('button');
   const names = (await cards.allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim());
   report.deviceCards = names.map(t => t.slice(0, 40));
-  const index = DEVICE_RX ? names.findIndex(t => new RegExp(DEVICE_RX).test(t)) : -1;
-  const card = cards.nth(index >= 0 ? index : 0);
-  report.pickedDevice = names[index >= 0 ? index : 0]?.slice(0, 40) ?? null;
+  const card = DEVICE_RX ? cards.filter({ hasText: new RegExp(DEVICE_RX) }) : cards.first();
+  if (await card.count() !== 1) throw Error('请用 --device 唯一指定设备');
+  report.pickedDevice = (await card.innerText()).replace(/\s+/g, ' ').trim().slice(0, 40);
 
   // 2. 选设备 → 首页任务列表 → 首轮加载落定
   const homeMark = mark('点击设备');
@@ -267,9 +285,9 @@ try {
     }
     mark('搜索会话');
     await input.fill(SEARCH);
-    row = dialog.getByText(TASK_RX ? new RegExp(TASK_RX) : SEARCH).first();
+    row = dialog.getByText(TASK_RX ? new RegExp(TASK_RX) : SEARCH);
   } else if (TASK_RX) {
-    row = page.getByText(new RegExp(TASK_RX)).first();
+    row = taskRows.filter({ hasText: new RegExp(TASK_RX) });
     for (let round = 0; round < 20 && !(await row.count()); round += 1) {
       const more = page.getByRole('button', { name: /显示更多/ }).first();
       if (!(await more.count())) break;
@@ -278,6 +296,7 @@ try {
   } else {
     row = taskRows.first();
   }
+  if (!SEND) row = row.first();
   await row.waitFor({ timeout: 30_000 });
   report.openedRow = (await row.innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 40);
   const sessionMark = mark('点击任务');
@@ -296,7 +315,7 @@ try {
     const before = rpcs.size;
     const sendMark = mark('发送消息');
     await composer.fill(SEND);
-    await page.getByRole('button', { name: /^发送$/ }).last().tap().catch(async () => page.keyboard.press('Enter'));
+    await page.getByRole('button', { name: /^发送$/ }).last().tap();
     await page.mouse.move(0, 0);
     const deadline = Date.now() + 120_000;
     let lastEventAt = sendMark;
@@ -373,6 +392,12 @@ for (const phase of ['home', 'file', 'search', 'session', 'send']) {
 }
 const bytesBy = dir => frames.filter(f => f.dir === dir).reduce((a, f) => a + (f.bytes ?? 0), 0);
 report.summary = {
+  assets: {
+    count: assets.length,
+    bytes: assets.reduce((sum, a) => sum + a.bytes, 0),
+    largest: [...assets].sort((a, b) => b.bytes - a.bytes).slice(0, 5),
+    failed: assets.filter(a => a.failed),
+  },
   milestones: milestones.map((m, i) => ({ name: m.name, atMs: m.t, sincePrevMs: m.t - (milestones[i - 1]?.t ?? m.t), ...(m.since !== undefined ? { sinceMarkMs: m.since } : {}) })),
   http: http.map(h => ({ path: h.path.replace(/\/sessions\/sess_[A-Za-z0-9-]+/, '/sessions/:id'), host: h.host, ms: h.ms, failed: h.failed })),
   frames: { total: frames.filter(f => f.kind && f.kind !== 'ws-open' && f.kind !== 'ws-close').length, pageToHubBytes: bytesBy('page→hub'), hubToPageBytes: bytesBy('hub→page') },
@@ -386,7 +411,8 @@ report.summary = {
 };
 delete report.sendAck; delete report.firstStreamFrame;
 report.handshakes = handshakes;
-if (report.error || report.homeSettle?.timedOut || report.sessionSettle?.timedOut || (SEARCH && (handshakes.length !== 1 || report.summary.fileSearch.indexReads ||
+if (report.error || report.pageerrors?.length || (SEND && report.summary.send?.ack?.status !== 'ok') ||
+    report.homeSettle?.timedOut || report.sessionSettle?.timedOut || (SEARCH && (handshakes.length !== 1 || report.summary.fileSearch.indexReads ||
     (FILE ? report.summary.fileSearch.queries < 1 : report.summary.fileSearch.queries > 0)))) {
   process.exitCode = 1;
 }
@@ -397,6 +423,7 @@ fs.writeFileSync(path.join(OUT_DIR, `${LABEL}.json`), JSON.stringify(report, nul
 const out = console.log;
 out(`== perf-timeline [${LABEL}] ${report.startedAt} ==`);
 if (report.error) out(`错误：${report.error}`);
+out('  静态资源', assets.length, '个，传输', report.summary.assets.bytes, '字节，失败', report.summary.assets.failed.length, '个');
 for (const m of report.summary.milestones) out(`  ${(m.atMs / 1000).toFixed(2).padStart(6)}s  +${String(m.sincePrevMs).padStart(5)}ms  ${m.name}${m.sinceMarkMs !== undefined ? `（自标记 ${m.sinceMarkMs}ms）` : ''}`);
 out(`  ws 握手：${report.handshakes.map(h => `#${h.ws} ${h.status}${h.extensions ? ` 扩展=${h.extensions}` : ' 无压缩扩展'}`).join('；') || '（无）'}`);
 for (const h of report.summary.http) out(`  HTTP ${h.host && h.host !== new URL(SITE).hostname ? `[${h.host}] ` : ''}${h.path} ${h.ms}ms${h.failed ? ` 失败:${h.failed}` : ''}`);
