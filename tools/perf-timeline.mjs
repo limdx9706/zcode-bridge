@@ -205,14 +205,18 @@ try {
   cdp.on('Network.loadingFailed', e => { const row = pendingHttp.get(e.requestId); if (row) { http.push({ ...row, ms: now() - row.t, failed: e.errorText }); pendingHttp.delete(e.requestId); } });
   page.on('pageerror', e => { (report.pageerrors ??= []).push(String(e).slice(0, 200)); });
 
-  /** 首轮加载落定：标记点后 3s 内发出的请求（首轮瀑布）全部有了响应。 */
+  // 页面已可操作时再统计首批 RPC。工作区按需加载，首个请求可以晚于点击数秒。
   const settle = async (afterT, timeoutMs, what) => {
-    const burstEnd = afterT + 3000;
+    const visible = now();
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const burst = [...rpcs.values()].filter(r => r.sentAt >= afterT && r.sentAt <= burstEnd && r.type === REQUEST.PROMISE);
+      const calls = [...rpcs.values()].filter(r => r.sentAt >= afterT && r.type === REQUEST.PROMISE);
+      const first = calls.reduce((t, r) => Math.min(t, r.sentAt), Infinity);
+      if (!calls.length && now() >= visible + SETTLE_MS) return { what, rpcs: 0 };
+      const burstEnd = first + 3000;
+      const burst = calls.filter(r => r.sentAt <= burstEnd);
       const unanswered = burst.filter(r => r.respAt === undefined);
-      if (burst.length > 0 && unanswered.length === 0) return { what, rpcs: burst.length };
+      if (now() >= burstEnd && !unanswered.length) return { what, rpcs: burst.length, firstRpcMs: first - afterT };
       if (Date.now() > deadline) return { what, timedOut: true, rpcs: burst.length, unanswered: unanswered.slice(0, 6).map(r => `${r.channel}.${r.method}`) };
       await page.waitForTimeout(100);
     }
@@ -247,7 +251,6 @@ try {
   mark('首页首条任务可见', { since: now() - homeMark });
   report.homeSettle = await settle(homeMark, 90_000, 'home');
   mark('首页首轮加载落定', { since: now() - homeMark, ...report.homeSettle });
-  const homeRpcs = rpcs.size;
   await page.screenshot({ path: path.join(OUT_DIR, `${LABEL}-home.png`) });
 
   // 3. 打开会话 → 输入框 → 会话首轮加载落定
@@ -337,7 +340,9 @@ const phaseOf = t => {
   const sessionClick = ms.find(m => m.name === '点击任务')?.t ?? Infinity;
   const sendAt = ms.find(m => m.name === '发送消息')?.t ?? Infinity;
   if (t >= sendAt) return 'send';
-  return t >= sessionClick ? 'session' : 'home';
+  if (t >= sessionClick) return 'session';
+  if (t >= (ms.find(m => m.name === '搜索会话')?.t ?? Infinity)) return 'search';
+  return t >= (ms.find(m => m.name === '搜索文件')?.t ?? Infinity) ? 'file' : 'home';
 };
 const stat = values => {
   if (!values.length) return null;
@@ -346,7 +351,7 @@ const stat = values => {
   return { n: sorted.length, sum, mean: Math.round(sum / sorted.length), p50: sorted[Math.floor(sorted.length * 0.5)], max: sorted.at(-1) };
 };
 const phases = {};
-for (const phase of ['home', 'session', 'send']) {
+for (const phase of ['home', 'file', 'search', 'session', 'send']) {
   const rows = answered.filter(r => phaseOf(r.sentAt) === phase);
   if (!rows.length && phase !== 'home' && phase !== 'session') continue;
   const span = rows.length ? Math.max(...rows.map(r => r.respAt)) - Math.min(...rows.map(r => r.sentAt)) : 0;
@@ -381,7 +386,7 @@ report.summary = {
 };
 delete report.sendAck; delete report.firstStreamFrame;
 report.handshakes = handshakes;
-if (report.error || (SEARCH && (handshakes.length !== 1 || report.summary.fileSearch.indexReads ||
+if (report.error || report.homeSettle?.timedOut || report.sessionSettle?.timedOut || (SEARCH && (handshakes.length !== 1 || report.summary.fileSearch.indexReads ||
     (FILE ? report.summary.fileSearch.queries < 1 : report.summary.fileSearch.queries > 0)))) {
   process.exitCode = 1;
 }
