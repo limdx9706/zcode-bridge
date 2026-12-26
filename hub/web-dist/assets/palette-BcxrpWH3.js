@@ -1,0 +1,1 @@
+import{n as e,t}from"./palette-TiLYUPu2.js";export{e as __iconNode,t as default};

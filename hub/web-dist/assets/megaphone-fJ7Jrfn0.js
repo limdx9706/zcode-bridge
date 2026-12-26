@@ -1,0 +1,1 @@
+import{n as e,t}from"./megaphone-MtBmNlQ6.js";export{e as __iconNode,t as default};

@@ -1,0 +1,1 @@
+import{n as e,t}from"./clipboard-pen-line-Dp1xJKQL.js";export{e as __iconNode,t as default};

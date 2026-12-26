@@ -1,0 +1,1 @@
+import{n as e,t}from"./briefcase-business-D8rZziC7.js";export{e as __iconNode,t as default};

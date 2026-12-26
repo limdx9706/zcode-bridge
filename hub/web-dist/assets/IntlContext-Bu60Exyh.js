@@ -1,0 +1,1 @@
+import{s as e}from"./chunk-Bj-mKKzh.js";import{t}from"./react-2mNrkt5S.js";var n=e(t(),1),r=(0,n.createContext)(null);function i(){let e=(0,n.useContext)(r);if(!e)throw Error(`useZCodeIntl 必须在 ZCodeIntlProvider 内使用`);return e}export{i as n,r as t};

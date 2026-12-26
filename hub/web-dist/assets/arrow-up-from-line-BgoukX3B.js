@@ -1,0 +1,1 @@
+import{n as e,t}from"./arrow-up-from-line-C4YzBYzd.js";export{e as __iconNode,t as default};

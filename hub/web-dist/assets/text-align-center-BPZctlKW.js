@@ -1,0 +1,1 @@
+import{n as e,t}from"./text-align-center-CRN9bmOM.js";export{e as __iconNode,t as default};

@@ -1,0 +1,1 @@
+import{n as e,t}from"./book-open-text-D7rOFep7.js";export{e as __iconNode,t as default};

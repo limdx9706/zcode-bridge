@@ -1,1 +1,0 @@
-import{n as e,t}from"./mouse-pointer-2-D6JPmbeg.js";export{e as __iconNode,t as default};

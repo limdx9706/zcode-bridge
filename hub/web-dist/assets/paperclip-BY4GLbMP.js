@@ -1,0 +1,1 @@
+import{n as e,t}from"./paperclip-COfaI7NC.js";export{e as __iconNode,t as default};

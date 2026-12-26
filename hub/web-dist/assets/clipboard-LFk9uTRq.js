@@ -1,0 +1,1 @@
+import{n as e,t}from"./clipboard-DXQW1SSJ.js";export{e as __iconNode,t as default};

@@ -1,0 +1,1 @@
+import{n as e,t}from"./square-kanban-CAY0Cqir.js";export{e as __iconNode,t as default};
